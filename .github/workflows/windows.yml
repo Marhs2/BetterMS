@@ -9,7 +9,18 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test
+
   build:
     runs-on: windows-latest
     timeout-minutes: 40
@@ -21,7 +32,6 @@ jobs:
             ~/.cargo/registry
             target
           key: windows-${{ hashFiles('Cargo.lock') }}
-      - run: cargo test --release
       - run: npx --yes @tauri-apps/cli@2 build
       # 진짜 창을 띄워 찍는다. 두 번째 실행은 같은 창의 탭으로 열려야 한다.
       - name: 실행 화면 확인
