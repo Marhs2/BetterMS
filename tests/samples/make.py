@@ -193,5 +193,80 @@ def pptx():
     text(s, 7.8, 2.6, 5, 1, "감사합니다", 44, True); b = text(s, 7.8, 3.8, 5, 1, "질문은 메일로 받습니다", 20); b.rotation = -3
     p.save(HERE / "발표.pptx")
 
-docx(); xlsx(); pptx()
-sheet()
+def deck():
+    """발표 기능: 단계별로 보이기, 전환, 노트, 의견, 구역, 숨긴 슬라이드, 링크, 영상과 소리. ffmpeg가 필요하다."""
+    import math, struct, subprocess, tempfile, wave
+    from lxml import etree
+    from pptx import Presentation
+    from pptx.util import Inches, Pt
+    from pptx.dml.color import RGBColor
+    from pptx.enum.shapes import MSO_SHAPE as M
+    from pptx.opc.package import Part
+    from pptx.opc.packuri import PackURI
+    from pptx.oxml import parse_xml
+    P, A, R = ("http://schemas.openxmlformats.org/" + x for x in ("presentationml/2006/main", "drawingml/2006/main", "officeDocument/2006/relationships"))
+    NS = f'xmlns:p="{P}" xmlns:a="{A}" xmlns:r="{R}"'
+    p = Presentation(); p.slide_width, p.slide_height = Inches(13.333), Inches(7.5)
+    def add(title, notes="", layout=5):
+        s = p.slides.add_slide(p.slide_layouts[layout]); s.shapes.title.text = title
+        if notes: s.notes_slide.notes_text_frame.text = notes
+        return s
+    def box(s, x, y, t, color="1F5FD0", w=2.6, h=1.2):
+        b = s.shapes.add_shape(M.ROUNDED_RECTANGLE, Inches(x), Inches(y), Inches(w), Inches(h)); b.text_frame.text = t
+        b.fill.solid(); b.fill.fore_color.rgb = RGBColor.from_string(color); b.line.fill.background(); return b
+    def fx(sh, cls, preset, node="clickEffect", para=None, sub=0, body="", dur=400):
+        txt = "" if para is None else f'<p:txEl><p:pRg st="{para}" end="{para}"/></p:txEl>'
+        tgt = f'<p:tgtEl><p:spTgt spid="{sh.shape_id}">{txt}</p:spTgt></p:tgtEl>'
+        body = body.replace("TGT", tgt) or f'<p:set><p:cBhvr><p:cTn dur="1" fill="hold"/>{tgt}</p:cBhvr></p:set><p:animEffect filter="fade"><p:cBhvr><p:cTn dur="{dur}"/>{tgt}</p:cBhvr></p:animEffect>'
+        return f'<p:par><p:cTn presetID="{preset}" presetClass="{cls}" presetSubtype="{sub}" fill="hold" nodeType="{node}"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst>{body}</p:childTnLst></p:cTn></p:par>'
+    def timing(s, *steps):
+        wrap = lambda x: f'<p:par><p:cTn fill="hold"><p:stCondLst><p:cond delay="indefinite"/></p:stCondLst><p:childTnLst><p:par><p:cTn fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst>{x}</p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par>'
+        s._element.append(parse_xml(f'<p:timing {NS}><p:tnLst><p:par><p:cTn id="1" dur="indefinite" restart="never" nodeType="tmRoot"><p:childTnLst><p:seq concurrent="1" nextAc="seek"><p:cTn id="2" dur="indefinite" nodeType="mainSeq"><p:childTnLst>{"".join(map(wrap, steps))}</p:childTnLst></p:cTn></p:seq></p:childTnLst></p:cTn></p:par></p:tnLst></p:timing>'))
+    def transition(s, xml): s._element.append(parse_xml(f'<p:transition {NS}>{xml}</p:transition>'))
+    def click(sh, action, rid=""): sh._element.xpath(".//p:cNvPr")[0].append(parse_xml(f'<a:hlinkClick {NS} r:id="{rid}" action="{action}"/>'))
+
+    one = add("발표 연습", "첫인사를 하고 오늘 다룰 세 가지를 말한다.\n질문은 끝에 받는다.")
+    two = add("오늘 다룰 것", "하나씩 눌러 보인다. 두 번째 항목에서 지난달 숫자를 말한다.", 1); transition(two, '<p:push dir="l"/>')
+    tf = two.placeholders[1].text_frame; tf.text = "첫째 항목"
+    for t in ("둘째 항목", "셋째 항목"): tf.add_paragraph().text = t
+    b = two.placeholders[1]
+    timing(two, fx(b, "entr", 10, para=0), fx(b, "entr", 22, para=1, sub=8), fx(b, "entr", 2, para=2, sub=4))
+    three = add("움직이는 도형"); transition(three, "<p:fade/>")
+    q, w, e = box(three, 1, 2.4, "저절로"), box(three, 5, 2.4, "사라짐", "C4461D"), box(three, 9, 2.4, "옮겨 감", "0E7A48")
+    move = '<p:animMotion path="M 0 0 L 0 0.3" pathEditMode="relative"><p:cBhvr><p:cTn dur="500"/>TGT</p:cBhvr></p:animMotion>'
+    timing(three, fx(q, "entr", 1, "afterEffect"), fx(w, "exit", 10) + fx(e, "path", 42, "withEffect", body=move), fx(q, "emph", 6))
+    four = add("예비 자료", "질문이 나오면 보인다."); four._element.set("show", "0")
+    five = add("영상과 소리", "\n".join(f"{i}번째 줄. 노트가 길면 이 칸 안에서 스크롤된다." for i in range(1, 25)))
+    with tempfile.TemporaryDirectory() as d:
+        d = pathlib.Path(d)
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=160x90:rate=10:duration=2", "-c:v", "libvpx", "-b:v", "40k", str(d / "a.webm")], check=True)
+        with wave.open(str(d / "a.wav"), "wb") as f:
+            f.setnchannels(1); f.setsampwidth(2); f.setframerate(8000)
+            f.writeframes(b"".join(struct.pack("<h", int(6000 * math.sin(i / 8000 * 440 * 2 * math.pi))) for i in range(8000)))
+        (d / "a.wmv").write_bytes(b"\x30\x26\xb2\x75" + bytes(60))
+        five.shapes.add_movie(str(d / "a.webm"), Inches(.8), Inches(1.7), Inches(6.4), Inches(3.6), picture(), "video/webm")
+        s = five.shapes.add_movie(str(d / "a.wav"), Inches(8.4), Inches(1.9), Inches(1), Inches(1), picture(), "audio/wav")
+        v = s._element.xpath(".//a:videoFile")[0]; v.tag = v.tag.replace("videoFile", "audioFile")
+        five.shapes.add_movie(str(d / "a.wmv"), Inches(8), Inches(4), Inches(4.2), Inches(2), picture(), "video/x-ms-wmv")
+    for t in five._element.findall(f"{{{P}}}timing"): five._element.remove(t)
+    six = add("마지막 슬라이드")
+
+    go = box(one, 1, 3, "예비 자료로"); click(go, "ppaction://hlinksldjump", one.part.relate_to(four.part, R + "/slide"))
+    click(box(one, 5, 3, "다음으로", "0E7A48"), "ppaction://hlinkshowjump?jump=nextslide")
+    t = one.shapes.add_textbox(Inches(1), Inches(5), Inches(8), Inches(.6)).text_frame; r = t.paragraphs[0].add_run(); r.text = "example.com 열기"; r.font.size = Pt(24); r.hyperlink.address = "https://example.com/"
+    click(box(six, 1, 3, "처음으로"), "ppaction://hlinkshowjump?jump=firstslide"); click(box(six, 5, 3, "발표 끝내기", "C4461D"), "ppaction://hlinkshowjump?jump=endshow")
+
+    def part(owner, name, rel, xml):
+        x = Part(PackURI(name), "application/xml", p.part.package, ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' + xml).encode()); owner.relate_to(x, rel)
+    part(p.part, "/ppt/commentAuthors.xml", R + "/commentAuthors", f'<p:cmAuthorLst {NS}><p:cmAuthor id="0" name="김하늘" initials="김" lastIdx="1" clrIdx="0"/></p:cmAuthorLst>')
+    part(six.part, "/ppt/comments/comment1.xml", R + "/comments", f'<p:cmLst {NS}><p:cm authorId="0" dt="2026-11-03T09:20:00.000" idx="1"><p:pos x="10" y="10"/><p:text>끝맺는 말을 더 짧게</p:text></p:cm></p:cmLst>')
+    M8, MR = 'xmlns:p188="http://schemas.microsoft.com/office/powerpoint/2018/8/main"', "http://schemas.microsoft.com/office/2018/10/relationships"
+    body = lambda t: f"<p188:txBody><a:bodyPr/><a:p><a:r><a:t>{t}</a:t></a:r></a:p></p188:txBody>"
+    part(p.part, "/ppt/authors.xml", MR + "/authors", f'<p188:authorLst {M8}><p188:author id="{{A1}}" name="박서준" initials="박" userId="x" providerId="None"/></p188:authorLst>')
+    part(two.part, "/ppt/comments/modernComment_1.xml", MR + "/comments", f'<p188:cmLst {NS} {M8}><p188:cm id="{{C1}}" authorId="{{A1}}" created="2026-11-04T01:00:00.000"><p188:replyLst><p188:reply id="{{C2}}" authorId="{{A1}}" created="2026-11-04T02:00:00.000">{body("둘째 항목으로 옮겼습니다")}</p188:reply></p188:replyLst>{body("순서를 바꾸면 어떨까요?")}</p188:cm></p188:cmLst>')
+    ids = [i.get("id") for i in p.part._element.sldIdLst]
+    sec = lambda name, l: f'<p14:section name="{name}" id="{{{name}}}"><p14:sldIdLst>{"".join(f"""<p14:sldId id="{i}"/>""" for i in l)}</p14:sldIdLst></p14:section>'
+    p.part._element.append(parse_xml(f'<p:extLst {NS}><p:ext uri="{{521415D9-36F7-43E2-AB2F-B90AF26B5E84}}"><p14:sectionLst xmlns:p14="http://schemas.microsoft.com/office/powerpoint/2010/main">{sec("도입", ids[:2])}{sec("본론", ids[2:])}</p14:sectionLst></p:ext></p:extLst>'))
+    p.save(HERE / "발표연습.pptx")
+
+docx(); xlsx(); pptx(); sheet(); deck()

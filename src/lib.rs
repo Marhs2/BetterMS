@@ -69,7 +69,7 @@ pub struct Reply {
 }
 
 /// 문서에서 온 HTML이 섞이므로 스크립트는 우리 파일만 허용한다.
-const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self'; font-src 'self'; connect-src 'self'; frame-src 'self'";
+const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self'; connect-src 'self'; frame-src 'self'";
 /// 문서 안의 파일(SVG 포함)은 어떤 것도 실행하지 못한다.
 const CSP_MEDIA: &str = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox";
 
@@ -89,7 +89,7 @@ pub fn handle(path: &str, body: &[u8]) -> Reply {
         "/" => "/index.html",
         p => p,
     };
-    let file = ui!(path; "index.html" "app.css" "doc.css" "book.css" "show.css" "plain.css" "app.js" "base.js" "frame.js" "word.js" "deck.js" "book.js" "plain.js" "text.js" "md.js" "find.js" "print.js" "start.js" "panels.js" "match.js" "pretendard.woff2");
+    let file = ui!(path; "index.html" "app.css" "doc.css" "book.css" "show.css" "plain.css" "app.js" "base.js" "frame.js" "word.js" "deck.js" "show.js" "aside.html" "aside.js" "aside.css" "book.js" "plain.js" "text.js" "md.js" "find.js" "print.js" "start.js" "panels.js" "match.js" "pretendard.woff2");
     if let Some(b) = file {
         let mime = match path.rsplit('.').next() {
             Some("html") => "text/html; charset=utf-8",
@@ -182,7 +182,8 @@ fn media(path: &str) -> Option<Reply> {
 
 fn part_of(p: &Package, part: &str) -> Option<Reply> {
     let path = ooxml::url_decode(part);
-    let mime = image_mime(path.rsplit('.').next()?)?;
+    let ext = path.rsplit('.').next()?;
+    let mime = image_mime(ext).or(media_mime(ext))?;
     Some(Reply { csp: CSP_MEDIA, ..reply(mime, p.read(&path)?) })
 }
 
@@ -195,6 +196,18 @@ fn image_mime(ext: &str) -> Option<&'static str> {
         "bmp" => "image/bmp",
         "ico" => "image/x-icon",
         "svg" => "image/svg+xml",
+        _ => return None,
+    })
+}
+
+/// 웹뷰가 재생할 수 있는 영상·소리.
+fn media_mime(ext: &str) -> Option<&'static str> {
+    Some(match ext.to_ascii_lowercase().as_str() {
+        "mp4" | "m4v" | "mov" => "video/mp4",
+        "webm" => "video/webm",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "m4a" => "audio/mp4",
         _ => return None,
     })
 }
