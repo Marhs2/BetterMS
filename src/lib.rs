@@ -3,7 +3,12 @@
 mod chart;
 mod docx;
 mod drawing;
+mod hwp;
+mod hwp5;
+mod hwpdraw;
+mod hwpx;
 mod numfmt;
+mod ole;
 mod ooxml;
 mod pptx;
 mod xlsx;
@@ -19,6 +24,7 @@ use std::time::UNIX_EPOCH;
 enum Doc {
     Pack(Package),
     Book(Box<xlsx::Book>),
+    Hwp(hwp5::Media),
     /// CSV 원본. 화면이 시트를 달라고 할 때 JSON으로 바꾼다.
     Table(Vec<u8>),
     /// 브라우저가 직접 그리는 파일 (PDF·이미지)
@@ -39,7 +45,7 @@ fn store() -> std::sync::MutexGuard<'static, Store> {
 /// 열 수 있는 확장자. 파일 선택 창과 화면이 함께 쓴다.
 pub const EXTENSIONS: &[&str] = &[
     "docx", "docm", "dotx", "xlsx", "xlsm", "xltx", "pptx", "pptm", "ppsx", "potx", "csv", "tsv", "pdf", "png", "jpg", "jpeg", "gif",
-    "webp", "bmp", "svg", "txt", "md", "log", "json", "xml",
+    "webp", "bmp", "svg", "txt", "md", "log", "json", "xml", "hwp", "hwpx",
 ];
 
 /// 화면이 아이콘과 색을 고르는 종류.
@@ -48,6 +54,7 @@ fn kind(ext: &str) -> &'static str {
         "docx" | "docm" | "dotx" => "docx",
         "xlsx" | "xlsm" | "xltx" | "csv" | "tsv" => "xlsx",
         "pptx" | "pptm" | "ppsx" | "potx" => "pptx",
+        "hwp" | "hwpx" => "hwp",
         "pdf" => "pdf",
         e if image_mime(e).is_some() => "image",
         _ => "text",
@@ -86,12 +93,13 @@ pub fn handle(path: &str, body: &[u8]) -> Reply {
         "/" => "/index.html",
         p => p,
     };
-    let file = ui!(path; "index.html" "app.css" "doc.css" "book.css" "show.css" "plain.css" "app.js" "base.js" "frame.js" "word.js" "deck.js" "book.js" "plain.js" "find.js" "print.js" "start.js" "panels.js" "pretendard.woff2");
+    let file = ui!(path; "index.html" "app.css" "doc.css" "book.css" "show.css" "plain.css" "app.js" "base.js" "frame.js" "word.js" "deck.js" "book.js" "plain.js" "find.js" "print.js" "start.js" "panels.js" "pretendard.woff2" "hwp.ttf");
     if let Some(b) = file {
         let mime = match path.rsplit('.').next() {
             Some("html") => "text/html; charset=utf-8",
             Some("css") => "text/css; charset=utf-8",
             Some("js") => "text/javascript; charset=utf-8",
+            Some("ttf") => "font/ttf",
             _ => "font/woff2",
         };
         return reply(mime, b);
@@ -162,16 +170,17 @@ fn media(path: &str) -> Option<Reply> {
             let csp = if *mime == "application/pdf" { "" } else { CSP_MEDIA };
             Some(Reply { csp, ..reply(mime, b.clone()) })
         }
-        Doc::Pack(p) => part_of(p, part),
-        Doc::Book(b) => part_of(&b.pkg, part),
+        Doc::Pack(p) => part_of(part, |f| p.read(f)),
+        Doc::Book(b) => part_of(part, |f| b.pkg.read(f)),
+        Doc::Hwp(m) => part_of(part, |f| m.read(f)),
         Doc::Table(_) => None,
     }
 }
 
-fn part_of(p: &Package, part: &str) -> Option<Reply> {
+fn part_of(part: &str, read: impl Fn(&str) -> Option<Vec<u8>>) -> Option<Reply> {
     let path = ooxml::url_decode(part);
     let mime = image_mime(path.rsplit('.').next()?)?;
-    Some(Reply { csp: CSP_MEDIA, ..reply(mime, p.read(&path)?) })
+    Some(Reply { csp: CSP_MEDIA, ..reply(mime, read(&path)?) })
 }
 
 fn image_mime(ext: &str) -> Option<&'static str> {
@@ -215,7 +224,6 @@ fn open(v: &Value) -> Res<Value> {
     })?;
     if !known && !looks_like_text(&bytes) {
         return Err(match ext.as_str() {
-            "hwp" | "hwpx" => "한글 문서는 아직 지원하지 않습니다.".into(),
             "" => "확장자가 없어 형식을 알 수 없습니다.".into(),
             _ => format!(".{ext} 파일은 지원하지 않습니다."),
         });
@@ -245,6 +253,10 @@ fn open(v: &Value) -> Res<Value> {
 
 /// 문서 정보 창에 보일 [이름, 값] 목록.
 fn info(p: &Package) -> Vec<(&'static str, String)> {
+    let hwp = hwpx::info(p);
+    if !hwp.is_empty() {
+        return hwp;
+    }
     let core = p.xml("docProps/core.xml").unwrap_or_default();
     let app = p.xml("docProps/app.xml").unwrap_or_default();
     let at = |x: &ooxml::El, n: &str| x.c(n).map(|e| e.text.trim().to_string()).filter(|t| !t.is_empty());
@@ -282,6 +294,19 @@ fn load(id: u32, bytes: Vec<u8>, ext: &str, name: &str, ask: &Value) -> Res<(Doc
         "xlsx" | "xlsm" | "xltx" => {
             let (b, v) = xlsx::Book::open(pack(bytes)?)?;
             (Doc::Book(Box::new(b)), v)
+        }
+        // 확장자를 바꿔 저장한 파일이 흔하므로 내용으로 가른다.
+        "hwp" | "hwpx" => {
+            if bytes.starts_with(ole::MAGIC) {
+                let (m, v) = hwp5::open(id, ole::Ole::open(bytes).ok_or("파일이 손상되어 열 수 없습니다.")?)?;
+                return Ok((Doc::Hwp(m), v));
+            }
+            if bytes.starts_with(b"HWP Document File V") {
+                return Err("한글 97 이전 형식으로 저장된 문서입니다. 한글에서 새 형식으로 다시 저장해 주세요.".into());
+            }
+            let p = Package::open(id, bytes)?;
+            let v = hwpx::open(&p)?;
+            (Doc::Pack(p), v)
         }
         "csv" | "tsv" => (Doc::Table(bytes), xlsx::csv_meta(name)),
         "pdf" => (Doc::Raw(bytes, "application/pdf"), json!({ "type": "pdf" })),

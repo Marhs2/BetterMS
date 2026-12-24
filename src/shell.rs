@@ -113,6 +113,7 @@ fn win(w: &WebviewWindow, v: &Value) -> Option<Value> {
                 .add_filter("Word", &["docx", "docm", "dotx"])
                 .add_filter("Excel", &["xlsx", "xlsm", "xltx", "csv", "tsv"])
                 .add_filter("PowerPoint", &["pptx", "pptm", "ppsx", "potx"])
+                .add_filter("한글", &["hwp", "hwpx"])
                 .pick_files();
             Some(json!({ "files": picked.unwrap_or_default() }))
         }

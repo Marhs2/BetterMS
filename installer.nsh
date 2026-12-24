@@ -8,6 +8,8 @@
   !insertmacro ${DO} "pptm"
   !insertmacro ${DO} "ppsx"
   !insertmacro ${DO} "csv"
+  !insertmacro ${DO} "hwp"
+  !insertmacro ${DO} "hwpx"
   !insertmacro ${DO} "pdf"
 !macroend
 !macro AddExt EXT

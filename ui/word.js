@@ -6,9 +6,10 @@ import { domFind } from '/find.js';
 const GAP = 24;
 
 export async function pagesView(el, v) {
+  await document.fonts.load('1em hwp');
   const view = await frame(el, { side: 'outline', body: root => layoutPages(root, v) });
   const at = e => (e.getBoundingClientRect().top - view.root.getBoundingClientRect().top) / view.scale();
-  view.find = domFind(view, () => view.root.querySelectorAll('.flow'), node => `${view.pageAt(at(node)) + 1}쪽`);
+  view.find = domFind(view, () => view.root.querySelectorAll('.flow, .pg > .anc'), node => `${view.pageAt(at(node)) + 1}쪽`);
   // 문서 안 책갈피와 각주
   view.root.addEventListener('click', e => {
     const h = e.target.closest?.('a[href^="#"]')?.getAttribute('href');
@@ -71,7 +72,7 @@ function layoutPages(root, v) {
         d.className = kind === 'header' ? 'hd' : 'ft';
         d.style.cssText = `left:${s.ml}px;right:${s.mr}px;${kind === 'header' ? 'top:' + s.hd : 'bottom:' + s.ft}px`;
         d.innerHTML = html;
-        d.querySelectorAll('.pn').forEach(e => e.textContent = no);
+        d.querySelectorAll('.pn').forEach(e => e.textContent = e.dataset.list?.split(' ')[no - 1] ?? no);
         pg.append(d);
       }
       box.append(pg);

@@ -1,9 +1,10 @@
 /* ── 쪽·슬라이드 ── */
+@font-face { font-family: hwp; src: url(/hwp.ttf); font-display: block; }
 .reader { display: grid; grid-template-columns: auto minmax(0, 1fr); min-height: 0; }
 .scroll { overflow: auto; min-width: 0; padding: 28px 40px 96px; outline: 0; }
 .zoomer { margin: 0 auto; position: relative; }
 .scaled { transform-origin: 0 0; position: absolute; inset: 0 auto auto 0; user-select: text; cursor: auto; }
-.pages { position: relative; isolation: isolate; margin-bottom: 24px; color: #000; }
+.pages { position: relative; isolation: isolate; margin: 0 auto 24px; color: #000; }
 .pg { position: absolute; left: 0; right: 0; background: #fff; outline: 1px solid #1a1f2820; border-radius: 1px; }
 .pg.front { background: none; outline: 0; z-index: 3; pointer-events: none; }
 .pg .hd, .pg .ft { position: absolute; z-index: 1; }
