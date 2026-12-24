@@ -20,6 +20,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
       - uses: actions/cache@v4
         with:
           path: |
@@ -28,6 +29,11 @@ jobs:
           key: test-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
           restore-keys: test-
       - run: cargo test
+      # 화면 시험. playwright는 저장소 밖에 받고, 브라우저는 러너에 있는 Chrome을 쓴다.
+      - run: |
+          cargo build --example serve
+          (cd "$RUNNER_TEMP" && bun add playwright@1.63.0)
+          NODE_PATH="$RUNNER_TEMP/node_modules" node tests/ui/run.js
 
   build:
     runs-on: windows-latest

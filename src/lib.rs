@@ -43,7 +43,7 @@ pub const EXTENSIONS: &[&str] = &[
 ];
 
 /// 화면이 아이콘과 색을 고르는 종류.
-fn kind(ext: &str) -> &'static str {
+pub fn kind(ext: &str) -> &'static str {
     match ext {
         "docx" | "docm" | "dotx" => "docx",
         "xlsx" | "xlsm" | "xltx" | "csv" | "tsv" => "xlsx",
