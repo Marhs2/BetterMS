@@ -233,8 +233,9 @@ fn draw(x: &El, theme: &Theme, w: f64, h: f64) -> Option<String> {
         let all = groups.iter().flat_map(|g| &g.series).flat_map(|s| s.xs.iter().flatten().copied());
         nice(all.clone().fold(f64::MAX, f64::min), all.fold(f64::MIN, f64::max), x_ax)
     });
-    // 항목 이름은 값이 시작하는 쪽에 붙는다. 뒤집은 축에서는 위(오른쪽)이고, 값의 끝에 두라고 정해 두었으면 도로 아래(왼쪽)이다.
-    let far = scale1.flip && x_ax.and_then(|a| a.val("crosses")) != Some("max");
+    // 항목 이름은 값이 시작하는 쪽에 붙고, 정해 두었으면 값의 끝 쪽에 붙는다. 뒤집은 축에서는 시작이 위(오른쪽)이다.
+    let place = |n: &str| x_ax.and_then(|a| a.val(n));
+    let far = scale1.flip != (place("tickLblPos") == Some("high") || place("crosses") == Some("max") && place("tickLblPos") != Some("low"));
     if horizontal {
         if shown(x_ax) {
             let names = (widest(&cats) + fs * 0.6).min(w * 0.4);
@@ -346,15 +347,15 @@ fn draw(x: &El, theme: &Theme, w: f64, h: f64) -> Option<String> {
                     pts.push(None);
                     continue;
                 };
+                let text = say(i, v, cats.get(i).map_or("", String::as_str), None);
                 if g.kind == "scatter" {
                     let xs = x_scale.unwrap_or(Scale { lo: 0.0, hi: count as f64 + 1.0, step: 1.0, log: false, flip: false });
                     let xv = se.xs.get(i).copied().flatten().unwrap_or(i as f64 + 1.0);
                     let x = l + xs.at(xv) * pw;
                     pts.push(Some((x, pos(v), v)));
-                    put(x, pos(v) - fs * 0.6, say(i, v, &numfmt::format(xv, "General", false).0, None), ink);
+                    put(x, pos(v) - fs * 0.6, text, ink);
                     continue;
                 }
-                let text = say(i, v, cats.get(i).map_or("", String::as_str), None);
                 let sv = if pct && total[i] > 0.0 { v / total[i] } else { v };
                 let from = if stacked {
                     let acc = if sv >= 0.0 { &mut up[i] } else { &mut down[i] };
@@ -562,14 +563,19 @@ fn point_labels<'a>(g: &Group<'a>, s: &'a Series<'a>) -> impl Fn(usize, f64, &st
         let (code, both) = (own_format(get("numFmt")), share.is_some() && show("showVal") && show("showPercent"));
         let part = |n: &str| match n {
             "SERIESNAME" | "showSerName" => Some(s.name.clone()),
-            "CATEGORYNAME" | "XVALUE" | "showCatName" => Some(cat.to_string()),
+            "CATEGORYNAME" | "XVALUE" | "showCatName" => Some(s.xs.get(i).copied().flatten().map_or(cat.into(), |x| numfmt::format(x, "General", false).0)),
             "VALUE" | "YVALUE" | "showVal" => Some(numfmt::format(v, code.filter(|c| !(both && c.contains('%'))).unwrap_or(&s.fmt), false).0),
             "PERCENTAGE" | "showPercent" => share.map(|p| numfmt::format(p, code.filter(|c| c.contains('%')).unwrap_or("0%"), false).0),
             _ => None,
         };
         // 직접 적은 글. 값이 들어갈 자리를 모두 알 때만 쓴다.
         let line = |p: &El| {
-            p.kids.iter().map(|k| if k.name == "fld" { part(k.a("type")?) } else { Some(k.c("t").map_or("", |t| t.text.as_str()).into()) }).collect::<Option<String>>()
+            let one = |k: &El| match k.name.as_str() {
+                "fld" => part(k.a("type")?),
+                "br" => Some(" ".into()),
+                _ => Some(k.c("t").map_or("", |t| t.text.as_str()).into()),
+            };
+            p.kids.iter().map(one).collect::<Option<String>>()
         };
         let typed = match own.and_then(|d| d.at("tx/rich")) {
             Some(r) => r.cs("p").map(line).collect::<Option<Vec<_>>>().map(|l| l.join(" ")),
@@ -756,6 +762,22 @@ mod tests {
     }
 
     #[test]
+    fn category_names_stay_where_the_axis_puts_them() {
+        // 이름이 그림의 위쪽에 있는가
+        let above = |flip: bool, more: &str| {
+            let turn = if flip { "maxMin" } else { "minMax" };
+            let ser = "<ser><cat><strLit><ptCount val=\"1\"/><pt idx=\"0\"><v>봄</v></pt></strLit></cat><val><numLit><ptCount val=\"1\"/><pt idx=\"0\"><v>3</v></pt></numLit></val></ser>";
+            let axes = format!("<catAx><axId val=\"1\"/>{more}</catAx><valAx><axId val=\"2\"/><scaling><orientation val=\"{turn}\"/></scaling></valAx>");
+            let x = format!("<chartSpace><chart><autoTitleDeleted val=\"1\"/><plotArea><lineChart>{ser}<axId val=\"1\"/><axId val=\"2\"/></lineChart>{axes}</plotArea></chart></chartSpace>");
+            let svg = draw(&parse_xml(&x).unwrap(), &Theme::default(), 480.0, 360.0).unwrap();
+            let at = svg.split("<text ").find(|t| t.contains(">봄<")).and_then(|t| num(t.split("y=\"").nth(1)?.split('"').next()?)).unwrap();
+            at < 180.0
+        };
+        let (high, max) = ("<tickLblPos val=\"high\"/>", "<crosses val=\"max\"/>");
+        assert_eq!([above(false, ""), above(true, ""), above(true, high), above(true, max), above(false, high)], [false, true, false, false, true]);
+    }
+
+    #[test]
     fn labels_follow_their_format_and_single_points() {
         let texts = |labels: &str| -> Vec<String> {
             let pts: String = (0..3).map(|i| format!("<pt idx=\"{i}\"><v>{}</v></pt>", (i + 1) as f64 / 8.0)).collect();
@@ -768,7 +790,7 @@ mod tests {
         assert_eq!(texts(&format!("{pct}{on}")), ["12.5%", "25.0%", "37.5%"]);
         assert_eq!(texts(&format!("<numFmt formatCode=\"0.0%\" sourceLinked=\"1\"/>{on}")), ["0.125", "0.25", "0.375"]);
         let one = |i: u8, x: &str| format!("<dLbl><idx val=\"{i}\"/>{x}</dLbl>");
-        let rich = "<tx><rich><p><r><t>목표 </t></r><fld type=\"VALUE\"><t>[값]</t></fld></p></rich></tx>";
+        let rich = "<tx><rich><p><r><t>목표</t></r><br/><fld type=\"VALUE\"><t>[값]</t></fld></p></rich></tx>";
         assert_eq!(texts(&format!("{}{off}", one(2, &format!("{rich}{pct}{on}")))), ["목표 37.5%"]);
         assert_eq!(texts(&format!("{}{}{on}", one(0, "<delete val=\"1\"/>"), one(1, "<showSerName val=\"1\"/>"))), ["몫 0.25", "0.375"]);
     }

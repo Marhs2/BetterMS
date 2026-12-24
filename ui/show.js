@@ -413,7 +413,7 @@ function listen() {
     S.mouse = e;
     if (S.tool === 'dot') spotlight(e);
     if (!line && (e.movementX || e.movementY)) wake();
-    if (!from) return;
+    if (!from || S.veil) return;
     if (line) { for (const c of e.getCoalescedEvents?.() ?? [e]) line.p.push(point(c)); line.el.setAttribute('d', curve(line.p)); }
     else if (S.tool === 'rub') rub(point(e));
     else if (S.zoom.k > 1 && !S.tool) {
@@ -435,13 +435,13 @@ function listen() {
       if (e.detail && S && !S.all && !$('.keys', box)) box.focus();
       return;
     }
-    // 누른 링크도 마찬가지다. 펜을 들었으면 누른 자리가 링크로 잡히지 않아 초점을 본다.
-    if (e.detail && document.activeElement.closest('#show a')) box.focus();
     if (S.mute || ['pen', 'rub'].includes(S.tool)) return e.preventDefault();
     if (a) { e.preventDefault(); const to = aim(S.v, a.dataset.go, S.at, S.was); return to == null ? end() : go(to, { by: { next: 1, prev: -1 }[a.dataset.go] }); }
     if ($('.keys', box)) return help();
     if (free(e) && S.zoom.k === 1) step(1);
   });
+  // 마우스로 누른 링크는 어느 단추로 눌렀든 초점을 받지 않는다. 초점이 남으면 스페이스는 듣지 않고 Enter는 링크를 또 연다.
+  on('mousedown', e => { if (e.target.closest('a')) { e.preventDefault(); box.focus(); } });
   on('dragstart', e => e.preventDefault());
   on('contextmenu', e => {
     e.preventDefault();
@@ -505,8 +505,8 @@ async function end() {
     box.hidden = true;
     box.className = box.innerHTML = '';
     to.style.viewTransitionName = 'slide';
-    // 발표하는 동안 다른 문서가 열렸으면 그 문서가 앞에 있다.
-    $('.view.cur')?.focus();
+    // 발표하는 동안 다른 문서가 열렸으면 그 문서가 앞에 있다. 암호를 묻고 있을 수도 있다.
+    ($('.view.cur .fail input') ?? $('.view.cur'))?.focus();
   });
   to.style.viewTransitionName = '';
 }

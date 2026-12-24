@@ -126,8 +126,11 @@ module.exports = {
     await press(p, 'Home');
     await Promise.all([p.waitForRequest(r => /"url":"https:\/\/example.com\/"/.test(r.postData() ?? '')), p.click('#show .slide:not(.near) a[href^="https://example.com"]')]);
     t.equal(await at(p), '1 / 6');
-    // 누른 링크가 다음 스페이스를 가로채지 않는다.
+    // 누른 링크가 다음 스페이스를 가로채지 않는다. 오른쪽 단추로 눌렀어도 같다.
     await press(p, 'Space'); t.equal(await at(p), '2 / 6');
+    await press(p, 'Home');
+    await p.click('#show .slide:not(.near) a[href^="https://example.com"]', { button: 'right' });
+    await press(p, 'Escape', 'Space'); t.equal(await at(p), '2 / 6');
     await press(p, 'End');
     await p.click('#show .slide:not(.near) .hot[data-go=end]');
     await t.until(p, () => document.querySelector('#show').hidden);
@@ -161,6 +164,11 @@ module.exports = {
     await press(p, 'PageUp'); t.equal(await n(), 1);
     // 가린 화면에서는 보이지 않는 선이 그어지지 않는다.
     await press(p, 'p', 'b'); await line(500); t.equal(await n(), 1);
+    // 긋는 도중에 가려도 거기서 멎는다.
+    const last = () => p.evaluate(() => document.querySelector('#show .ink path:last-of-type').getAttribute('d'));
+    await press(p, 'b'); await p.mouse.move(300, 500); await p.mouse.down(); await press(p, 'b');
+    const was = await last();
+    await p.mouse.move(600, 500, { steps: 4 }); await p.mouse.up(); t.equal(await last(), was);
     await press(p, 'b', 'e'); t.equal(await n(), 0);
     await press(p, 'Escape'); t.ok(await showing(p));
   },
@@ -240,11 +248,15 @@ module.exports = {
   },
   async '발표하는 동안 다른 문서가 열리면, 끝낸 뒤 그 문서가 글쇠를 듣는다'(t) {
     const p = await t.open(t.sample(DECK));
-    await start(t, p);
-    await p.evaluate(f => bms.drop([f]), t.sample('보고서.docx'));
-    await t.until(p, () => document.querySelector('.view.cur .pages'));
-    await press(p, 'Escape');
-    await t.until(p, () => document.querySelector('#show').hidden && document.activeElement.matches('.view.cur .scroll'));
+    for (const [f, seen, to] of [['보고서.docx', '.view.cur .pages', '.view.cur .scroll'], ['잠금2010.xlsx', '.view.cur .fail input', '.view.cur .fail input']]) {
+      await press(p, 'Control+1');
+      await t.until(p, () => document.activeElement.matches('.view.cur .scroll') && document.querySelector('.view.cur .deck'));
+      await start(t, p);
+      await p.evaluate(f => bms.drop([f]), t.sample(f));
+      await t.until(p, s => document.querySelector(s), seen);
+      await press(p, 'Escape');
+      await t.until(p, s => document.querySelector('#show').hidden && document.activeElement.matches(s), to);
+    }
   },
   async '슬라이드의 글은 속성처럼 생겨도 그대로 보인다'(t) {
     await t.ctx.route('**/api/open', async r => {
