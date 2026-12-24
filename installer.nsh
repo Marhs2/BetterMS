@@ -2,12 +2,18 @@
 !macro EachExt DO
   !insertmacro ${DO} "docx"
   !insertmacro ${DO} "docm"
+  !insertmacro ${DO} "dotx"
   !insertmacro ${DO} "xlsx"
   !insertmacro ${DO} "xlsm"
+  !insertmacro ${DO} "xltx"
   !insertmacro ${DO} "pptx"
   !insertmacro ${DO} "pptm"
   !insertmacro ${DO} "ppsx"
+  !insertmacro ${DO} "potx"
+  !insertmacro ${DO} "hwp"
+  !insertmacro ${DO} "hwpx"
   !insertmacro ${DO} "csv"
+  !insertmacro ${DO} "tsv"
   !insertmacro ${DO} "pdf"
 !macroend
 !macro AddExt EXT
