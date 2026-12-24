@@ -7,6 +7,10 @@ use std::fmt::Write;
 pub struct Code {
     general: bool,
     pub date: bool,
+    /// 날짜가 보이는 형식. 시각만 적는 형식과 가른다.
+    pub day: bool,
+    /// 하루를 넘는 시간을 이어 세는 형식 (`[h]`)
+    span: bool,
     conds: Vec<Option<(String, f64)>>,
     parts: Vec<(Vec<T>, Option<&'static str>)>,
     /// 문자열에 적용할 `@` 구역
@@ -16,10 +20,14 @@ pub struct Code {
 impl Code {
     pub fn new(code: &str) -> Code {
         let parts = sections(code);
+        let first = tokens(&parts[0]);
+        let has = |f: fn(&str) -> bool| first.iter().any(|t| matches!(t, T::Date(k) if f(k)));
         let at = if parts.len() > 3 { Some(&parts[3]) } else { parts.iter().find(|p| p.contains('@')) };
         Code {
             general: code.is_empty() || code.eq_ignore_ascii_case("general"),
-            date: is_date(code),
+            date: has(|_| true),
+            day: has(|k| k.starts_with(['y', 'd', 'e']) || k.starts_with("mmm") || k.starts_with("aaa")),
+            span: has(|k| k.starts_with('[')),
             conds: parts.iter().map(|p| condition(p)).collect(),
             text: at.map(|p| tokens(p)),
             parts: parts.iter().map(|p| (tokens(p), color_of(p))).collect(),
@@ -43,6 +51,20 @@ impl Code {
             return (general(v), None);
         }
         pick(v, &self.conds, &self.parts, date1904)
+    }
+    /// 형식이 감추거나 줄인 것까지 모두 적은 값: 지수 없는 15자리 수, 날짜는 연-월-일 시:분:초.
+    pub fn full(&self, v: f64, date1904: bool) -> String {
+        if !self.date || !(0.0..2_958_466.0).contains(&v) {
+            return plain(v);
+        }
+        let secs = (v * 86_400.0).round() as i64;
+        let (h, m, s) = (secs / 3600, secs / 60 % 60, secs % 60);
+        if !self.day && (v < 1.0 || self.span) {
+            return format!("{h}:{m:02}:{s:02}");
+        }
+        let (y, mo, d) = civil(secs / 86_400, date1904);
+        let time = if secs % 86_400 == 0 { String::new() } else { format!(" {:02}:{m:02}:{s:02}", h % 24) };
+        format!("{y:04}-{mo:02}-{d:02}{time}")
     }
 }
 
@@ -84,28 +106,45 @@ fn pick(v: f64, conds: &[Option<(String, f64)>], parts: &[(Vec<T>, Option<&'stat
     (text, color)
 }
 
-fn is_date(code: &str) -> bool {
-    tokens(&sections(code)[0]).iter().any(|t| matches!(t, T::Date(_)))
-}
-
-pub fn general(v: f64) -> String {
-    if v == 0.0 {
-        return "0".into();
-    }
+fn general(v: f64) -> String {
     let a = v.abs();
     if a < 1e11 && v.fract() == 0.0 {
         return (v as i64).to_string();
     }
-    if !(1e-9..1e11).contains(&a) {
-        let s = format!("{v:.5E}");
-        let (m, e) = s.split_once('E').unwrap();
-        let m = if m.contains('.') { m.trim_end_matches('0').trim_end_matches('.') } else { m };
-        let e: i32 = e.parse().unwrap_or(0);
-        return format!("{m}E{}{:02}", if e < 0 { '-' } else { '+' }, e.abs());
+    if a >= 1e11 {
+        return sci(v, 5);
+    }
+    if a < 1e-4 {
+        let s = plain(v);
+        return if s.trim_start_matches('-').len() <= 11 { s } else { sci(v, 5) };
     }
     let int = a.log10().floor().max(0.0) as usize + 1;
     let s = format!("{:.*}", 10usize.saturating_sub(int), v);
     if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').into() } else { s }
+}
+
+/// 15자리로 정리한 값을 지수 없이 적는다. 0이 끝없이 이어질 만큼 크거나 작은 수만 지수로 적는다.
+fn plain(v: f64) -> String {
+    let a = v.abs();
+    if a < 1e15 && v.fract() == 0.0 {
+        return (v as i64).to_string();
+    }
+    if !(1e-15..1e21).contains(&a) {
+        return sci(v, 14);
+    }
+    let s = v.to_string();
+    if s.len() <= 15 {
+        return s;
+    }
+    format!("{v:.14e}").parse::<f64>().unwrap_or(v).to_string()
+}
+
+fn sci(v: f64, places: usize) -> String {
+    let s = format!("{v:.places$E}");
+    let (m, e) = s.split_once('E').unwrap_or((&s, "0"));
+    let m = m.trim_end_matches('0').trim_end_matches('.');
+    let e: i32 = e.parse().unwrap_or(0);
+    format!("{m}E{}{:02}", if e < 0 { '-' } else { '+' }, e.abs())
 }
 
 /// 따옴표·대괄호 안의 `;`를 무시하고 구역을 나눈다.
@@ -129,6 +168,15 @@ fn sections(code: &str) -> Vec<String> {
             }
         }
         out.last_mut().unwrap().push(c);
+    }
+    // Windows에 정해 둔 긴 날짜와 시각을 따르라는 형식이라 뒤에 적힌 영어식 모양은 쓰지 않는다.
+    for s in &mut out {
+        let lang = brackets(s).find_map(|b| b.strip_prefix("$-")).unwrap_or("").to_lowercase();
+        match lang.as_str() {
+            "f800" | "x-sysdate" => *s = "yyyy\"년\" m\"월\" d\"일\" aaaa".into(),
+            "f400" | "x-systime" => *s = "AM/PM h:mm:ss".into(),
+            _ => {}
+        }
     }
     out
 }
@@ -182,6 +230,8 @@ fn tokens(sec: &str) -> Vec<T> {
     let mut o = vec![];
     let mut i = 0;
     let lower: String = sec.to_lowercase();
+    // `[$-409]`처럼 언어를 밝힌 형식: 한국어인가
+    let mut ko = None;
     let dateish = !lower.contains(['0', '#', '?']) || lower.contains(['y', 'd', 'h']) || lower.contains("ss");
     while i < c.len() {
         let ch = c[i];
@@ -205,7 +255,10 @@ fn tokens(sec: &str) -> Vec<T> {
                 let b: String = c[i + 1..end.max(i + 1)].iter().collect();
                 let bl = b.to_lowercase();
                 if let Some(cur) = b.strip_prefix('$') {
-                    let sym = cur.split('-').next().unwrap_or("");
+                    let (sym, lang) = cur.split_once('-').unwrap_or((cur, ""));
+                    if !lang.is_empty() {
+                        ko = Some(lang.ends_with("412") || lang.starts_with("ko"));
+                    }
                     if !sym.is_empty() {
                         o.push(T::Lit(sym.into()));
                     }
@@ -227,12 +280,16 @@ fn tokens(sec: &str) -> Vec<T> {
             _ if dateish && "ymdhsaeYMDHSAE".contains(ch) => {
                 let rest: String = c[i..].iter().collect::<String>().to_lowercase();
                 if let Some(k) = ["am/pm", "a/p"].iter().find(|k| rest.starts_with(**k)) {
-                    o.push(T::Date(k.to_string()));
+                    o.push(T::Date(if ko == Some(false) { k.to_uppercase() } else { k.to_string() }));
                     i += k.len() - 1;
                 } else {
                     let l = ch.to_ascii_lowercase();
                     let n = c[i..].iter().take_while(|x| x.to_ascii_lowercase() == l).count();
-                    o.push(T::Date(l.to_string().repeat(n)));
+                    match (l, n) {
+                        ('d', 3..) if ko == Some(true) => o.push(T::Date("a".repeat(n.min(4)))),
+                        ('m', 3..) if ko == Some(true) => o.extend([T::Date("m".into()), T::Lit(if n == 4 { "월" } else { "" }.into())]),
+                        _ => o.push(T::Date(l.to_string().repeat(n))),
+                    }
                     i += n - 1;
                 }
             }
@@ -298,7 +355,11 @@ fn numeric_text(v: f64, toks: &[T]) -> String {
     }
     let s = round_text(a, decs);
     let (ip, fp) = s.split_once('.').unwrap_or((&s, ""));
-    let mut ip = if ip == "0" && min_int == 0 { String::new() } else { format!("{ip:0>min_int$}") };
+    // 남는 자리 중 `0`인 자리에만 0을 적는다.
+    let digit = if ip == "0" { "" } else { ip };
+    let slots = digits(int_toks);
+    let pad = int_toks.iter().filter(|t| is_digit(t)).take(slots.saturating_sub(digit.len())).filter(|t| **t == T::Digit('0')).count();
+    let mut ip = "0".repeat(pad) + digit;
     if group {
         ip = thousands(&ip);
     }
@@ -321,8 +382,7 @@ fn numeric_text(v: f64, toks: &[T]) -> String {
         o.push('-');
     }
     // 정수 자리 사이에 끼인 글자(전화번호 형식 등)를 위해 뒤에서부터 채운다.
-    let slots = digits(int_toks);
-    let chars: Vec<char> = ip.chars().collect();
+    let chars: Vec<char> = digit.chars().collect();
     let plain = !group && int_toks[first.min(int_end)..].iter().any(|t| matches!(t, T::Lit(_)))
         && int_toks.iter().rposition(is_digit).is_some_and(|l| int_toks[first.min(l)..l].iter().any(|t| matches!(t, T::Lit(_))));
     let (mut used, mut slot, mut int_done) = (0, 0, false);
@@ -333,6 +393,9 @@ fn numeric_text(v: f64, toks: &[T]) -> String {
             T::Digit(_) if i < int_end => {
                 if plain {
                     let upto = (chars.len() as i64 - (slots - slot - 1) as i64).max(used as i64) as usize;
+                    if upto == 0 && *t == T::Digit('0') {
+                        o.push('0');
+                    }
                     o.extend(&chars[used..upto.min(chars.len())]);
                     used = upto;
                     slot += 1;
@@ -376,7 +439,11 @@ fn thousands(s: &str) -> String {
 
 fn fraction(v: f64, toks: &[T], slash: usize) -> String {
     let a = v.abs();
-    let tail: String = toks[slash + 1..].iter().filter_map(|t| if let T::Lit(l) = t { Some(l.as_str()) } else { None }).collect();
+    let tail: String = toks[slash + 1..].iter().filter_map(|t| match t {
+        T::Lit(l) => Some(l.as_str()),
+        T::Digit('0') => Some("0"),
+        _ => None,
+    }).collect();
     let mixed = toks[..slash].iter().filter(|t| matches!(t, T::Digit(_))).count() > 1
         && toks[..slash].iter().any(|t| matches!(t, T::Lit(l) if l == " "));
     let whole = if mixed { a.floor() } else { 0.0 };
@@ -436,7 +503,7 @@ fn date(v: f64, toks: &[T], date1904: bool) -> Option<String> {
         "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December",
     ];
     let ko = ["일", "월", "화", "수", "목", "금", "토"][dow];
-    let ampm = toks.iter().any(|t| matches!(t, T::Date(k) if k == "am/pm" || k == "a/p"));
+    let ampm = toks.iter().any(|t| matches!(t, T::Date(k) if matches!(k.to_lowercase().as_str(), "am/pm" | "a/p")));
     let h12 = if ampm { (h + 11) % 12 + 1 } else { h };
     let dates: Vec<(usize, &str)> =
         toks.iter().enumerate().filter_map(|(i, t)| if let T::Date(k) = t { Some((i, k.as_str())) } else { None }).collect();
@@ -485,7 +552,8 @@ fn date(v: f64, toks: &[T], date1904: bool) -> Option<String> {
                     "s" => write!(o, "{s}"),
                     "ss" => write!(o, "{s:02}"),
                     "am/pm" => write!(o, "{}", if h < 12 { "오전" } else { "오후" }),
-                    "a/p" => write!(o, "{}", if h < 12 { "A" } else { "P" }),
+                    "AM/PM" => write!(o, "{}", if h < 12 { "AM" } else { "PM" }),
+                    "a/p" | "A/P" => write!(o, "{}", if h < 12 { "A" } else { "P" }),
                     k if k.starts_with("[h") => write!(o, "{:0w$}", secs / 3600, w = k.len() - 2),
                     k if k.starts_with("[m") => write!(o, "{:0w$}", secs / 60, w = k.len() - 2),
                     k if k.starts_with("[s") => write!(o, "{:0w$}", secs, w = k.len() - 2),
@@ -530,11 +598,51 @@ mod tests {
             (0.5 + 1.5 / 86400.0, "mm:ss.0", "00:01.5"),
             (60.0, "yyyy-mm-dd", "1900-02-29"),
             (1.0, "yyyy-mm-dd", "1900-01-01"),
+            (1.5e-9, "General", "1.5E-09"),
+            (0.0000123456, "General", "1.23456E-05"),
+            (-0.00012, "General", "-0.00012"),
+            (0.000001, "General", "0.000001"),
+            (1.3, "# ?/10", "1 3/10"),
+            (0.25, "# ??/100", "25/100"),
+            (0.25, "# 0/0", "1/4"),
+            (1012345678.0, "[<=99999999]####\\-####;\\(0##\\)\\ ####\\-####", "(010) 1234-5678"),
+            (212345678.0, "[<=99999999]####\\-####;\\(0##\\)\\ ####\\-####", "(02) 1234-5678"),
+            (5.0, "000-####", "000-5"),
+            (0.0, "000-0000", "000-0000"),
+            (5.0, "0##", "05"),
+            (5.0, "0,000", "0,005"),
+            (45000.0, "[$-F800]dddd\\,\\ mmmm\\ dd\\,\\ yyyy", "2023년 3월 15일 수요일"),
+            (45000.0, "[$-412]mmmm d\"일\" dddd", "3월 15일 수요일"),
+            (45000.0, "[$-409]mmmm d, dddd", "March 15, Wednesday"),
+            (0.75, "[$-409]h:mm AM/PM", "6:00 PM"),
+            (0.75, "[$-F400]h:mm:ss AM/PM", "오후 6:00:00"),
         ] {
             assert_eq!(format(v, code, false).0, want, "{v} / {code}");
         }
         assert_eq!(format(-3.0, "0;[Red]0", false), ("3".into(), Some("#ff0000")));
         assert_eq!(Code::new("@\" 님\"").text("김"), "김 님");
-        assert!(is_date("yyyy-mm-dd") && !is_date("#,##0") && !is_date("[Red]0"));
+        let date = |c: &str| (Code::new(c).date, Code::new(c).day);
+        assert_eq!([date("yyyy-mm-dd"), date("h:mm"), date("#,##0"), date("[Red]0")], [(true, true), (true, false), (false, false), (false, false)]);
+    }
+
+    #[test]
+    fn full_values() {
+        for (v, code, want) in [
+            (8801234567890.0, "General", "8801234567890"),
+            (1234567890123456.0, "0", "1234567890123460"),
+            (std::f64::consts::PI, "0.00", "3.14159265358979"),
+            (0.1 + 0.2, "0", "0.3"),
+            (-1.5e-9, "General", "-0.0000000015"),
+            (1e100, "General", "1E+100"),
+            (-0.0, "0", "0"),
+            (46380.0, "m\"월\" d\"일\"", "2026-12-24"),
+            (46380.0 + 47101.0 / 86400.0, "m\"월\" d\"일\"", "2026-12-24 13:05:01"),
+            (46380.75, "h:mm", "2026-12-24 18:00:00"),
+            (0.75, "h:mm AM/PM", "18:00:00"),
+            (1.5, "[h]:mm", "36:00:00"),
+            (-3.0, "yyyy-mm-dd", "-3"),
+        ] {
+            assert_eq!(Code::new(code).full(v, false), want, "{v} / {code}");
+        }
     }
 }

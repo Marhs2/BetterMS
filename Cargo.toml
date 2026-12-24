@@ -8,10 +8,11 @@ description = "Word · Excel · PowerPoint · 한글 문서를 한 창에서 보
 aes = "0.8"
 encoding_rs = "0.8"
 flate2 = "1"
-office-crypto = "0.4"
 quick-xml = "0"
 serde = "1"
 serde_json = "1"
+sha1 = "0.10"
+sha2 = "0.10"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [target.'cfg(windows)'.dependencies]

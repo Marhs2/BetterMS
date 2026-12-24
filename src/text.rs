@@ -151,8 +151,10 @@ fn room<'a>(bytes: impl Iterator<Item = &'a u8>) -> Option<usize> {
 /// 끝에서 쓰다 만 글자를 뺀 길이. 나머지는 파일이 늘어났을 때 이어서 읽는다.
 fn whole(b: &[u8], enc: &'static Encoding) -> usize {
     if enc == UTF_8 {
-        return match std::str::from_utf8(b) {
-            Err(e) if e.error_len().is_none() => e.valid_up_to(),
+        // 앞쪽에 깨진 글자가 있을 수 있으므로 마지막 글자만 본다.
+        let last = b.iter().rposition(|c| c & 0xc0 != 0x80).unwrap_or(0);
+        return match std::str::from_utf8(&b[last..]) {
+            Err(e) if e.error_len().is_none() => last,
             _ => b.len(),
         };
     }
@@ -167,7 +169,14 @@ fn whole(b: &[u8], enc: &'static Encoding) -> usize {
 pub fn detect(head: &[u8], b: &[u8]) -> &'static Encoding {
     let bom = Encoding::for_bom(head).map(|(e, _)| e);
     bom.or_else(|| utf16(&head[..head.len().min(64 << 10)])).unwrap_or_else(|| match std::str::from_utf8(b) {
-        Err(e) if e.error_len().is_some() => EUC_KR,
+        // 몇 글자만 깨진 UTF-8을 통째로 CP949로 읽지 않도록, 처음 깨진 곳 둘레를 두 가지로 풀어 덜 깨지는 쪽을 고른다.
+        Err(e) if e.error_len().is_some() => {
+            let at = e.valid_up_to();
+            let from = (at.saturating_sub(64 << 10)..at).find(|i| b[*i] & 0xc0 != 0x80).unwrap_or(at);
+            let part = &b[from..b.len().min(at + (1 << 20))];
+            let bad = |e: &'static Encoding| e.decode_without_bom_handling(part).0.matches('\u{fffd}').count();
+            if bad(UTF_8) < bad(EUC_KR) { UTF_8 } else { EUC_KR }
+        }
         _ => UTF_8,
     })
 }
@@ -311,6 +320,15 @@ mod tests {
         let half = &"로그 한 줄".as_bytes()[..13];
         assert_eq!((detect(half, half), whole(half, UTF_8)), (UTF_8, 11));
         assert_eq!(whole(&EUC_KR.encode("한글").0[..3], EUC_KR), 2);
+        // 한 글자가 깨져도 나머지는 읽힌다. 깨진 곳이 뒤쪽이거나 끝 글자가 또 잘려도 같다.
+        let line = "2026-12-24 정상 로그 한글 메시지\n";
+        for lines in [3, 5000] {
+            let torn = [line.repeat(lines).as_bytes(), &[0xed, 0x95, b'\n'], line.as_bytes(), &"끝".as_bytes()[..2]].concat();
+            assert_eq!((detect(&torn[..99], &torn), whole(&torn, UTF_8)), (UTF_8, torn.len() - 2));
+            let text = line.repeat(lines);
+            let torn = [&EUC_KR.encode(&text).0[..], b"\xff\n", &EUC_KR.encode(&text).0[..]].concat();
+            assert_eq!(detect(&torn[..99], &torn), EUC_KR);
+        }
     }
 
     #[test]

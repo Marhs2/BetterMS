@@ -1,6 +1,7 @@
 //! BetterMS 문서 엔진. 창과 무관하게 `handle` 하나로 요청을 받아 응답을 돌려준다.
 
 mod chart;
+mod crypt;
 mod docx;
 mod drawing;
 mod hwp;
@@ -129,7 +130,6 @@ pub fn handle(path: &str, body: &[u8]) -> Reply {
 
 /// 암호를 물어야 하는 문서. 화면은 `locked`를 보고 암호 칸을 띄운다.
 const LOCKED: &str = "암호가 걸린 문서입니다.";
-const WRONG: &str = "암호가 맞지 않습니다.";
 
 fn api(body: &[u8], f: impl FnOnce(Value) -> Res<String> + Send) -> Reply {
     let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
@@ -138,7 +138,7 @@ fn api(body: &[u8], f: impl FnOnce(Value) -> Res<String> + Send) -> Reply {
         let t = std::thread::Builder::new().stack_size(64 << 20).spawn_scoped(s, || f(v));
         t.map_err(|e| e.to_string())?.join().map_err(|_| "문서를 해석하는 중 문제가 생겼습니다.".to_string())?
     });
-    reply("application/json; charset=utf-8", out.unwrap_or_else(|e| json!({ "locked": e == LOCKED || e == WRONG, "error": e }).to_string()))
+    reply("application/json; charset=utf-8", out.unwrap_or_else(|e| json!({ "locked": e == LOCKED || e == crypt::WRONG, "error": e }).to_string()))
 }
 
 /// 바뀌었는지 알아보는 표시: [고친 시각(ms), 크기]
@@ -368,23 +368,46 @@ fn load(id: u32, bytes: Vec<u8>, ext: &str, name: &str, ask: &Value) -> Res<(Doc
 
 /// 암호가 걸린 Office 파일은 ZIP이 아니라 OLE 컨테이너다. 메모리에서만 풀고 암호는 남기지 않는다.
 fn unlock(bytes: Vec<u8>, password: Option<&str>) -> Res<Vec<u8>> {
-    if !bytes.starts_with(&[0xd0, 0xcf, 0x11, 0xe0]) {
+    if !bytes.starts_with(ole::MAGIC) {
         return Ok(bytes);
     }
-    let mark: Vec<u8> = "EncryptedPackage".encode_utf16().flat_map(u16::to_le_bytes).collect();
-    if !bytes.windows(mark.len()).any(|w| w == mark) {
-        return Err("확장자와 달리 옛 형식으로 저장된 파일입니다. Office에서 새 형식으로 다시 저장해 주세요.".into());
-    }
-    let password = password.ok_or(LOCKED)?;
-    match office_crypto::decrypt_from_bytes(bytes, password) {
-        Ok(b) if b.starts_with(b"PK") => Ok(b),
-        Err(office_crypto::DecryptError::Unimplemented(_)) => Err("이 암호 방식은 아직 풀 수 없습니다. Office에서 암호를 풀고 다시 저장해 주세요.".into()),
-        _ => Err(WRONG.into()),
-    }
+    let o = ole::Ole::open(bytes).ok_or(crypt::BROKEN)?;
+    let data = o.read("EncryptedPackage").ok_or("확장자와 달리 옛 형식으로 저장된 파일입니다. Office에서 새 형식으로 다시 저장해 주세요.")?;
+    let info = o.read("EncryptionInfo").ok_or(crypt::UNKNOWN)?;
+    crypt::open(&info, &data, password.ok_or(LOCKED)?)
 }
 
 /// 한국어 Excel의 CSV는 대개 CP949다.
 fn decode(b: &[u8]) -> (Cow<'_, str>, &'static str) {
     let enc = text::detect(b, b);
     (enc.decode_with_bom_removal(b).0, enc.name())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn locked_office_files() {
+        // 2010은 AES-128·SHA-1의 agile, 2007은 standard 방식으로 잠갔다.
+        for file in [&include_bytes!("../tests/samples/잠금2010.xlsx")[..], include_bytes!("../tests/samples/잠금2007.xlsx")] {
+            let open = |b: &[u8], password| unlock(b.to_vec(), password);
+            assert!(open(file, Some("비밀번호1!")).unwrap().starts_with(b"PK"));
+            assert_eq!(open(file, Some("비밀번호1")).unwrap_err(), crypt::WRONG);
+            assert_eq!(open(file, None).unwrap_err(), LOCKED);
+            for n in (0..file.len()).step_by(499) {
+                let _ = open(&file[..n], Some("x"));
+            }
+            // 다룰 줄 모르는 방식을 틀린 암호라고 하지 않는다.
+            let odd = |from: &[u8], to: &[u8]| {
+                let mut b = file.to_vec();
+                while let Some(i) = b.windows(from.len()).position(|w| w == from) {
+                    b[i..i + from.len()].copy_from_slice(to);
+                }
+                open(&b, Some("비밀번호1!")).unwrap_err()
+            };
+            let e = if file.windows(4).any(|w| w == b"SHA1") { odd(b"SHA1", b"MD5 ") } else { odd(&[0x0e, 0x66, 0, 0], &[1, 0x68, 0, 0]) };
+            assert_eq!(e, crypt::UNKNOWN);
+        }
+    }
 }
