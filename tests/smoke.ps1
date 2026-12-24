@@ -110,7 +110,8 @@ Check '붙여넣어 찾기' '/ 40'
 Shot '3-find'
 Keys '{ESC}'
 Keys '^k'
-Until '검색 상자에 초점이 있어야 한다' { (Focused) -eq '검색' }
+# 글을 치는 동안에도 낭독기에는 골라 둔 결과가 초점으로 읽힌다.
+Until '검색 상자의 결과에 초점이 있어야 한다' { try { $uia::FocusedElement.Current.ControlType.ProgrammaticName -eq 'ControlType.ListItem' } catch { } }
 Keys 'pptx'
 Start-Sleep 1
 Shot '4-search'
