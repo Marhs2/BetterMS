@@ -147,7 +147,7 @@ export async function imageView(el, v, d) {
 
 /** PDF는 WebView2에 들어 있는 뷰어가 맡는다. 확대·찾기 단추도 그 안에 있다. */
 export function pdfView(el, v) {
-  el.innerHTML = `<iframe src="/m/${v.id}/file.pdf" title="${esc(v.name)}"></iframe>`;
+  el.innerHTML = `<iframe src="/m/${v.id}/${encodeURIComponent(v.name)}" title="${esc(v.name)}"></iframe>`;
   const f = $('iframe', el);
   return {
     focus: () => f.focus(),

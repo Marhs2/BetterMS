@@ -20,7 +20,7 @@ main h2 { margin: 0 0 8px; font-size: 13px; font-weight: 600; color: #c0c7d1; }
 #notes > header { display: flex; align-items: center; margin-bottom: 4px; }
 #notes h2 { flex: 1; margin: 0; }
 #notes .ib { margin: 0; font-size: 14px; color: #e6e9ee; }
-#notes .text { overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; font-size: var(--fs, 26px); user-select: text; }
+#notes .text { overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; word-break: keep-all; line-height: 1.55; font-size: var(--fs, 26px); user-select: text; }
 #notes .text.none { color: #c0c7d1; font-size: 16px; }
 footer { display: grid; justify-content: center; padding: 6px 24px 16px; }
 footer .bar button { min-width: 44px; height: 42px; padding: 0 14px; }
