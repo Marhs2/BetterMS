@@ -9,7 +9,7 @@
 //   goto(): 쪽으로 이동 창, back(): 앞서 보던 자리, side(): 옆 목록, present(처음부터)
 //   print() → { css, html }   인쇄할 쪽
 //   commands() → [{ name, key, also, run, on, off }]   이 화면에만 있는 기능
-//   menu(e) → [{ name, key, run, on, off } | null]     오른쪽 클릭 자리에 맞는 항목
+//   menu(e) → [{ name, key, run, on, off } | null]     오른쪽 클릭 자리에 맞는 항목. Ctrl+C 항목이 있으면 공통 '복사'는 빠진다
 //   keys: [[단축키, 설명]]   화면이 스스로 처리하는 단축키 (도움말에만 쓴다)
 //   facts() → [[이름, 값, 주의?]]   문서 정보 창에 더할 것. 주의가 참이면 위쪽에 따로 알린다
 //   goPage(i), page(), count()   있으면 검색 상자에서 쪽 번호로 간다
@@ -107,7 +107,7 @@ function refresh() {
   cur?.tab.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: calm.matches ? 'auto' : 'smooth' });
   panels.follow(cur);
   // 아무것도 열지 않고 닫으면 지난번 목록을 남겨 둔다.
-  if (began ||= docs.length > 0) save('session', { paths: docs.map(d => d.path), cur: cur?.path });
+  if (began ||= docs.length > 0) save('session', { paths: [...new Set(docs.map(d => d.path))], cur: cur?.path });
 }
 let began = false;
 /** 마지막 탭의 끝. scrollWidth에는 아직 미끄러지는 중인 표시 막대까지 들어간다. */
@@ -430,6 +430,8 @@ export async function openPath(path, from, { peek, back } = {}) {
   const same = docs.find(d => d.path === path);
   if (same) { if (!peek) settle(same); return show(same); }
   if (peek) {
+    // 옆 화면에 있는 미리 보기를 돌려쓰면 그쪽 화면이 닫힌다.
+    if (cur && !cur.peek) panes.forEach(settle);
     const old = docs.find(d => d.peek), d = add(path, { at: old || cur ? docs.indexOf(old ?? cur) + (back ? 0 : 1) : undefined, peek });
     if (old) d.tab.style.animation = 'none';
     show(d);
@@ -463,6 +465,7 @@ export async function reload(d = cur, more) {
   // 처음 그리는 중이면 아직 화면이 없다.
   if (d.busy || !d.view) return;
   d.busy = true;
+  const held = $('#menu:popover-open');
   try {
     keepPlace(d);
     const v = await ask(d, { ...d.more, ...more });
@@ -470,6 +473,8 @@ export async function reload(d = cur, more) {
     const old = d.id;
     d.more = { ...d.more, ...more };
     Object.assign(d, { id: v.id, stamp: v.stamp, info: v.info });
+    // 읽는 사이에 연 메뉴는 곧 사라질 화면에 대고 일한다.
+    if (!held && panes.includes(d)) $('#menu').hidePopover();
     d.view.destroy?.();
     await draw(d, v);
     api('close', { id: old }).catch(() => {});
@@ -506,6 +511,8 @@ async function watch() {
     // 로그처럼 뒤에 덧붙기만 한 글은 쓰는 도중이라도 덧붙은 만큼만 읽는다.
     if (prefs.reload && view?.grow && s[1] > d.stamp[1]) return void view.grow().then(ok => { if (ok) d.stamp = s; else view.grow = null; });
     if (d.next !== key) return void (d.next = key);
+    // 열어 둔 메뉴와 쪽 번호 칸도 지금 화면에 대고 일하므로 다 쓴 다음에 읽는다.
+    if (prefs.reload && $('#menu:popover-open, .view input:is(.n, .at)')) return;
     const was = d.stamp;
     d.stamp = s;
     if (prefs.reload) reload(d).then(ok => {
@@ -527,7 +534,7 @@ export function remember(d) {
 }
 
 // ───────── 명령·단축키 ─────────
-const turn = by => { if (docs.length) show(docs[(docs.indexOf(cur) + by + docs.length) % docs.length]); };
+const turn = by => { if (docs.length) show(docs.at((cur ? docs.indexOf(cur) + by : Math.min(by, 0)) % docs.length)); };
 const v = name => cur?.view?.[name];
 export const reveal = d => win('reveal', { path: d.path });
 function tabMenu(d) {
@@ -557,7 +564,7 @@ export const commands = () => [
   { group: '파일', name: '같은 폴더의 다음 파일', key: 'Alt+PageDown', off: !cur, run: () => panels.neighbor(1) },
   { group: '파일', name: '같은 폴더의 이전 파일', key: 'Alt+PageUp', off: !cur, run: () => panels.neighbor(-1) },
   { group: '파일', name: '인쇄 또는 PDF로 저장', key: 'Ctrl+P', off: !v('print'), run: () => print(cur) },
-  { group: '파일', name: '다시 불러오기', key: 'Ctrl+R', off: !cur, run: () => reload() },
+  { group: '파일', name: '다시 불러오기', key: 'Ctrl+R', off: !cur, run: () => { $('#menu').hidePopover(); reload(); } },
   { group: '파일', name: '문서 정보', key: 'Ctrl+I', off: !cur, run: () => panels.info(cur) },
   { group: '탭', name: '탭 닫기', key: 'Ctrl+W', also: ['Ctrl+F4'], off: !cur, run: () => close(cur) },
   { group: '탭', name: '닫은 탭 다시 열기', key: 'Ctrl+Shift+T', off: !closed.length, run: reopen },
@@ -628,18 +635,21 @@ addEventListener('wheel', e => {
 }, { passive: false });
 tabs.addEventListener('wheel', e => { if (!e.ctrlKey) tabs.scrollLeft += e.deltaY || e.deltaX; }, { passive: true });
 // 창뿐 아니라 옆에 파일 목록이 열리고 닫힐 때도 크기가 바뀐다.
-new ResizeObserver(() => { panes.forEach(d => d.view?.resize?.()); marks(); }).observe(stage);
+new ResizeObserver(() => { panes.forEach(d => d.view?.resize?.()); marks(); cur?.tab.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }).observe(stage);
 addEventListener('contextmenu', e => {
   if (e.defaultPrevented || typing(e)) return;
   e.preventDefault();
   const d = panes.find(p => p.el.contains(e.target));
   if (!d?.view || e.target.closest('.dock, #find')) return;
-  const text = getSelection().toString().trim(), short = text && text.length < 60 && !text.includes('\n'), all = commands();
+  const s = getSelection(), on = !s.isCollapsed && d.el.contains(s.anchorNode), text = on ? s.toString().trim() : '', short = text && text.length < 60 && !text.includes('\n'), all = commands();
+  // 고른 글 없이 화면이 스스로 복사하는 것(모두 고른 큰 글)은 화면의 복사 처리기에서 받아 온다.
+  const grab = () => { const c = new ClipboardEvent('copy', { clipboardData: new DataTransfer(), bubbles: true, cancelable: true }); e.target.dispatchEvent(c); return c.clipboardData.getData('text/plain'); };
+  const own = d.view.menu?.(e) ?? [], copy = on ? () => toast(document.execCommand('copy') ? '복사했습니다' : '클립보드에 복사하지 못했습니다', { key: 'copy', ms: 1800 }) : s.isCollapsed && grab() && (() => copyText(grab()));
   menu([
-    ...(text ? [{ name: '복사', key: 'Ctrl+C', run: () => copyText(text) }] : []),
+    ...(copy && !own.some(x => x?.key === 'Ctrl+C') ? [{ name: '복사', key: 'Ctrl+C', run: copy }] : []),
     ...(short && d.view.find ? [{ name: `'${text.length > 20 ? text.slice(0, 20) + '…' : text}' 찾기`, run: () => finder.open(d, text) }] : []),
     null,
-    ...(d.view.menu?.(e) ?? []),
+    ...own,
     null,
     ...all.filter(c => ['Ctrl+F', 'Ctrl+P', 'Ctrl+I'].includes(c.key) && !c.off),
   ], e);
@@ -668,7 +678,7 @@ theme();
 $('#home').onclick = () => show(null);
 $('#add').onclick = pick;
 $('#split').onclick = toggleSplit;
-$('#split').oncontextmenu = grip.oncontextmenu = e => { e.preventDefault(); e.stopPropagation(); menu(splitMenu(), e); };
+$('#split').oncontextmenu = grip.oncontextmenu = e => { e.preventDefault(); e.stopPropagation(); if (cur) menu(splitMenu(), e); };
 $('#more').onclick = e => menu(docs.map(d => ({ name: d.name, kind: d.kind, on: d === cur, run: () => show(d) })), e);
 $('#search').onclick = () => panels.palette();
 $('#look').onclick = e => menu(panels.lookMenu(), e);

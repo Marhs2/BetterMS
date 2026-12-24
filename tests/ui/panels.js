@@ -103,6 +103,17 @@ module.exports = {
     await t.until(p, () => document.querySelector('.view.cur .txt'));
     t.deepEqual(await tabs(p), ['하나.txt', '둘.txt']);
     t.equal(await name(p), '하나.txt');
+    // 같은 문서를 양쪽에 놓아도 한 번만 센다
+    await p.keyboard.press('Control+w');
+    await p.keyboard.press('Control+Backslash');
+    t.equal((await tabs(p)).length, 2);
+    t.equal(await p.evaluate(() => JSON.parse(localStorage.session).paths.length), 1);
+  },
+  async '처음 화면: 빈 곳을 눌러도 바로 쳐서 찾는다'(t) {
+    const p = await home(t, ['a.txt', 'b.txt']);
+    await p.mouse.click(1200, 790);
+    await p.keyboard.press('b');
+    t.equal(await p.inputValue('#sift'), 'b');
   },
   async '처음 쓰는 화면은 여는 형식과 약속을 말한다'(t) {
     const p = await t.open();
@@ -143,6 +154,12 @@ module.exports = {
     await p.evaluate(f => bms.drop([f]), t.file('b.txt', 'b'));
     await t.until(p, () => document.title.startsWith('b.txt'));
     await p.waitForSelector('#over', { state: 'hidden' });
+    // 좁은 창에서는 글이 그림 옆에 있다
+    await p.click('#home');
+    await p.setViewportSize({ width: 760, height: 600 });
+    await p.evaluate(() => bms.drag(true));
+    await p.waitForTimeout(700);
+    t.ok(await p.evaluate(() => document.querySelector('.fan .p').getBoundingClientRect().right < document.querySelector('#drop .go').getBoundingClientRect().left), '종이가 글을 가리지 않는다');
   },
 
   async '검색: 쓴 기능을 앞에 두고, 켜짐을 보이고, 쪽으로 간다'(t) {
@@ -171,6 +188,17 @@ module.exports = {
     await open('');
     await p.keyboard.press('Control+w');
     t.equal((await tabs(p)).length, 2);
+  },
+  async '창에서 다른 창으로 바꿔도 바로 친다'(t) {
+    const p = await t.open(t.file('a.txt', 'a'));
+    for (const [from, to] of [['Control+Comma', 'Control+k'], ['F1', 'Control+k'], ['Control+k', 'F1'], ['Control+i', 'Control+k']]) {
+      await p.keyboard.press(from);
+      await p.keyboard.press(to);
+      await p.keyboard.type('ab');
+      t.equal(await p.inputValue('#panel input'), 'ab', `${from} ${to}`);
+      await p.keyboard.press('Escape');
+      await t.until(p, () => !document.querySelector('#panel').open);
+    }
   },
   async '단축키: 모든 키를 묶어 보이고 찾는다'(t) {
     const p = await t.open(t.sample('매출.xlsx'));
@@ -239,6 +267,11 @@ module.exports = {
     t.deepEqual(await list(), ['10번.txt']);
     await p.keyboard.press('Escape');
     t.equal((await list()).length, 3);
+    // 이름을 쳐서 Enter로 열어도 문서로 간다
+    await p.fill('#folder input[type=text]', '2');
+    await p.keyboard.press('Enter');
+    await shown('2번.txt');
+    await t.until(p, () => document.activeElement.closest('.view.cur'));
     await p.keyboard.press('Control+Shift+E');
     t.equal(await p.locator('#folder').isVisible(), false);
   },
@@ -290,6 +323,18 @@ module.exports = {
     t.deepEqual((await tabs(p)).sort(), ['1.txt', '2.txt', '3.txt']);
   },
 
+  async '나란히 보며 양쪽을 번갈아 넘겨도 옆 화면이 닫히지 않는다'(t) {
+    const files = ['1.txt', '2.txt', '3.txt', '4.txt'].map(n => t.file(n, n)), p = await t.open(files[0], files[3]);
+    const shown = l => t.until(p, l => [...document.querySelectorAll('.view:not([hidden]) .txt')].map(e => e.textContent).sort().join() === l, l);
+    await p.keyboard.press('Control+Backslash');
+    await shown('1.txt,4.txt');
+    await p.keyboard.press('Alt+PageDown');
+    await shown('2.txt,4.txt');
+    await p.locator('.view:not([hidden], .cur)').click();
+    await p.keyboard.press('Alt+PageUp');
+    await shown('2.txt,3.txt');
+    t.deepEqual(await p.locator('.tab.peek').evaluateAll(l => l.map(e => e.ariaLabel)), ['3.txt']);
+  },
   async '탭: 끌어 옮기고, 자판으로 오가고, 넘치면 목록을 준다'(t) {
     const files = Array.from({ length: 25 }, (_, i) => t.file(`문서 ${i + 1}.txt`, `${i + 1}`)), p = await t.open(...files);
     t.equal(await p.locator('#more span').innerText(), '25');

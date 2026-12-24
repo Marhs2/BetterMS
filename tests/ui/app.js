@@ -142,6 +142,92 @@ module.exports = {
     await p.keyboard.press('Escape');
     await t.until(p, () => document.activeElement.closest('.view.cur > *'));
   },
+  async '메뉴를 열어 둔 동안에는 저절로 다시 읽지 않는다'(t) {
+    await t.ctx.addInitScript(() => { const every = setInterval; window.setInterval = (f, ms) => every(f, ms / 15); });
+    const f = t.dir + '/검토.docx';
+    fs.copyFileSync(t.sample('검토.docx'), f);
+    const p = await t.open(f), save = s => fs.utimesSync(f, s, s), shut = () => t.until(p, () => !document.querySelector('#menu').matches(':popover-open'));
+    let asked = 0, go;
+    p.on('request', r => { asked += r.url().endsWith('/api/stat'); });
+    await p.click('.dock .z');
+    save(1e9);
+    for (const was = asked; asked < was + 5;) await p.waitForTimeout(20);
+    await p.click('#menu >> text=200%');
+    await p.waitForSelector('.toast >> text=바뀐 내용을 불러왔습니다');
+    await t.until(p, () => document.querySelector('.dock .z').textContent === '200%' && document.querySelector('.scaled').style.transform === 'scale(2)');
+    // 읽는 사이에 연 메뉴는 닫힌다
+    await t.ctx.route('**/api/open', async r => { await new Promise(ok => { go = ok; }); await r.continue(); });
+    save(2e9);
+    while (!go) await p.waitForTimeout(20);
+    await p.click('.dock .z');
+    await p.waitForSelector('#menu:popover-open');
+    go();
+    await shut();
+    await t.ctx.unroute('**/api/open');
+    await p.evaluate(async () => { const { docs } = await import('/app.js'); while (docs[0].busy) await new Promise(requestAnimationFrame); });
+    // 다시 읽기 전에 연 검색 상자도 새 화면에 대고 일한다
+    await p.keyboard.press('Control+k');
+    await p.keyboard.type('두 쪽씩');
+    await reload(p);
+    await p.keyboard.press('Enter');
+    await p.waitForFunction(() => { const [a, b] = document.querySelectorAll('.pg'); return a.offsetTop === b.offsetTop; });
+  },
+  async '오른쪽 클릭의 복사는 Ctrl+C와 같은 것을 복사한다'(t) {
+    await t.ctx.grantPermissions(['clipboard-read', 'clipboard-write']);
+    const long = `    들여 쓴 줄\n${'가'.repeat(25000)}\n끝`, big = lines(30000);
+    const p = await t.open(t.file('a.py', long), t.file('b.log', big), t.sample('보고서.docx'), t.sample('매출.xlsx'));
+    const items = () => p.locator('#menu button', { hasText: 'Ctrl+C' });
+    const copied = async (type = 'text/plain') => {
+      await p.evaluate(() => document.querySelector('#toasts').replaceChildren());
+      await items().click();
+      await p.waitForSelector('.toast >> text=복사했습니다');
+      return p.evaluate(async type => (await (await navigator.clipboard.read())[0].getType(type)).text(), type);
+    };
+    for (const [i, s] of [[1, long], [2, big]]) {
+      await p.keyboard.press(`Control+${i}`);
+      await p.waitForSelector('.view.cur .txt');
+      await p.keyboard.press('Control+a');
+      await p.locator('.view.cur .txt').click({ button: 'right', position: { x: 200, y: 100 } });
+      t.ok(await copied() === s, `${i}번째`);
+    }
+    await p.keyboard.press('Control+3');
+    await p.waitForSelector('.view.cur table');
+    await p.evaluate(() => { const r = document.createRange(); r.selectNode(document.querySelector('.view.cur table')); getSelection().removeAllRanges(); getSelection().addRange(r); });
+    await p.locator('.view.cur table').first().click({ button: 'right' });
+    t.match(await copied('text/html'), /<table/);
+    // 옆 문서에서 고른 글은 시트의 메뉴에 끼어들지 않는다
+    await p.keyboard.press('Control+Backslash');
+    await p.click('#split', { button: 'right' });
+    await p.click('#menu >> text=매출.xlsx');
+    await p.locator('.sc').click({ button: 'right', position: { x: 200, y: 120 } });
+    t.deepEqual(await p.evaluate(() => getSelection().isCollapsed), false);
+    t.equal(await items().count(), 1);
+    t.equal(await copied(), await p.evaluate(() => document.querySelector('.fx .v').textContent));
+  },
+  async '메뉴에서 Tab을 누르면 닫히고 초점이 돌아온다'(t) {
+    const p = await t.open(t.file('a.txt', 'a'));
+    await p.locator('#look').focus();
+    await p.keyboard.press('Enter');
+    await p.waitForSelector('#menu:popover-open');
+    await p.keyboard.press('Tab');
+    await t.until(p, () => !document.querySelector('#menu').matches(':popover-open') && document.activeElement.id === 'look');
+  },
+  async '처음 화면에서도 탭 차례가 맞고, 옆에 볼 문서를 고르는 메뉴는 나오지 않는다'(t) {
+    const p = await t.open(...['a', 'b', 'c'].map(n => t.file(n + '.txt', n)));
+    for (const [key, to] of [['Control+Shift+Tab', 'c.txt'], ['Control+Tab', 'a.txt']]) {
+      await p.click('#home');
+      await p.click('#split', { button: 'right', force: true });
+      t.equal(await p.locator('#menu').isVisible(), false);
+      await p.keyboard.press(key);
+      await t.until(p, to => document.title.startsWith(to), to);
+    }
+  },
+  async '창이 좁아져도 지금 탭이 보인다'(t) {
+    const p = await t.open(...Array.from({ length: 7 }, (_, i) => t.file(`문서 ${i + 1}.txt`, 'a')));
+    await p.keyboard.press('Control+9');
+    await p.setViewportSize({ width: 760, height: 820 });
+    await t.until(p, () => { const r = document.querySelector('.tab[aria-selected=true]').getBoundingClientRect(), b = document.querySelector('#tabs').getBoundingClientRect(); return innerWidth === 760 && r.left >= b.left - 1 && r.right <= b.right + 1; });
+  },
   async '찾기 상자를 연 채 열지 못한 옆 문서로 옮긴다'(t) {
     const p = await t.open(t.file('a.txt', 'a'), t.file('b.docx', 'x'));
     await p.keyboard.press('Control+Backslash');
