@@ -103,9 +103,13 @@ export function toast(msg, { act, key = msg, ms = act ? 7000 : 3200 } = {}) {
   t.innerHTML = `<span></span>${act ? `<button class="act">${esc(act[0])}</button>` : ''}<button class="x" aria-label="알림 닫기">${icon('x')}</button>`;
   // 한 문장짜리 알림에는 마침표를 찍지 않는다.
   t.firstChild.textContent = /[.] /.test(msg) ? msg : msg.replace(/[.]$/, '');
-  let id;
+  let id, from;
+  // 눌러도 문서가 초점을 지킨다. 자판으로 들어온 초점은 알림이 사라질 때 돌려준다.
+  t.onmousedown = e => e.preventDefault();
+  t.addEventListener('focusin', e => { if (!t.contains(e.relatedTarget)) from = e.relatedTarget; });
   const end = () => {
     clearTimeout(id);
+    if (t.contains(document.activeElement)) from?.focus({ preventScroll: true });
     t.inert = true;
     t.animate([{}, { opacity: 0, transform: 'translateY(12px)' }], { duration: calm.matches ? 1 : 160, easing: 'ease-in', fill: 'forwards' }).finished.then(() => t.remove());
   };

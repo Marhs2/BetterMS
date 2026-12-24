@@ -75,7 +75,7 @@ function drop(gone, said) {
   const was = recent(), paths = gone.map(r => r.path);
   save('recent', was.filter(r => !paths.includes(r.path)));
   draw();
-  toast(said, { key: 'recent', act: ['되돌리기', () => { const now = recent(); save('recent', [...now.filter(r => !was.some(w => w.path === r.path)), ...was]); draw(); }] });
+  toast(said, { key: 'recent', act: ['되돌리기', () => { const now = recent(); save('recent', [...now.filter(r => !was.some(w => w.path === r.path)), ...was]); draw(); sift.focus(); }] });
 }
 function remove(li) {
   const i = +li.dataset.i, r = recent().find(x => x.path === list[i].path);

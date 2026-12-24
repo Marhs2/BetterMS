@@ -79,6 +79,14 @@ module.exports = {
     await p.reload();
     await t.until(p, () => document.querySelectorAll('#rows li').length === 4);
   },
+  async '처음 화면: 되돌린 뒤에도 바로 쳐서 찾는다'(t) {
+    const p = await home(t, ['a.txt', 'b.txt']);
+    await p.locator('#rows li').first().hover();
+    await p.locator('#rows .rm').first().click();
+    await p.click('.toast .act');
+    await p.keyboard.type('b');
+    t.equal(await p.inputValue('#sift'), 'b');
+  },
   async '처음 화면: 지난번 문서를 알려 주고 다시 연다'(t) {
     const files = ['하나.txt', '둘.txt'].map(n => t.file(n, n)), p = await t.open(...files);
     await p.goto(new URL('/', p.url()).href);
@@ -106,6 +114,26 @@ module.exports = {
       await p.locator('#intro dl > :last-child').scrollIntoViewIfNeeded();
       t.equal(await p.locator('#intro dl > :last-child').isVisible(), true);
     }
+  },
+  async '좁은 창에서도 글이 낱말 안에서 끊기지 않고 단추에 닿는다'(t) {
+    const long = '2026년 상반기 지점별 매출 보고서 최종 검토본 (영업본부 수정)_v3.txt', tall = s => p.locator(s).evaluate(e => { const r = document.createRange(); r.selectNodeContents(e); return new Set([...r.getClientRects()].map(b => Math.round(b.top))).size; });
+    const files = ['보고서.docx', '매출.xlsx'].map(t.sample);
+    await t.ctx.addInitScript(o => { for (const k in o) localStorage[k] ??= JSON.stringify(o[k]); }, { recent: files.map(path => ({ path, name: path.split('/').pop(), kind: 'docx', t: 1 })), session: { paths: files } });
+    const p = await t.open();
+    for (const [width, height] of [[480, 320], [554, 369], [720, 480], [1280, 820]]) {
+      await p.setViewportSize({ width, height });
+      t.equal(await tall('#drop .idle'), 1, `제목 ${width}`);
+      const [drop, again] = [await p.locator('#drop').boundingBox(), await p.locator('#again').boundingBox()];
+      t.ok(again.x >= 0 && again.x + again.width <= width && drop.x >= 0, `지난번 문서 ${width}`);
+      t.ok((await p.locator('#rows li').first().boundingBox()).y < height, `최근 문서 ${width}`);
+      await p.evaluate(async n => (await import('/base.js')).toast(n, { act: ['되돌리기', () => {}], key: 'k' }), long);
+      t.equal(await tall('.toast .act'), 1, `알림 단추 ${width}`);
+    }
+    await t.ctx.route('**/api/open', r => r.fulfill({ json: { error: '암호가 맞지 않습니다. 다시 입력해 주세요.', locked: true } }));
+    const q = await t.open(t.file('가'.repeat(70) + '.docx', 'x'));
+    await q.setViewportSize({ width: 480, height: 320 });
+    await q.click('.lock .end');
+    t.equal(await q.locator('.tab').count(), 0);
   },
   async '파일을 끌어 오면 놓을 자리를 알린다'(t) {
     const p = await t.open(t.file('a.txt', 'a'));
@@ -213,6 +241,33 @@ module.exports = {
     t.equal((await list()).length, 3);
     await p.keyboard.press('Control+Shift+E');
     t.equal(await p.locator('#folder').isVisible(), false);
+  },
+  async '파일 목록: 생기거나 없어진 파일을 창으로 돌아올 때 알아챈다'(t) {
+    const [a, b] = ['1.txt', '2.txt', '3.txt'].map(n => t.file(n, n)), p = await t.open(a);
+    await p.keyboard.press('Control+Shift+E');
+    await p.waitForSelector('#folder [aria-current]');
+    const has = l => t.until(p, l => [...document.querySelectorAll('#folder li .mid')].map(e => e.textContent).join() === l, l);
+    await has('1.txt,2.txt,3.txt');
+    fs.rmSync(b);
+    t.file('4.txt', '4');
+    await p.evaluate(() => dispatchEvent(new Event('focus')));
+    await has('1.txt,3.txt,4.txt');
+    t.equal(await p.evaluate(() => document.activeElement.title), '1.txt');
+    // 앞뒤 파일로 넘길 때 읽은 목록도 그대로 쓴다
+    t.file('2.txt', '2');
+    await p.keyboard.press('Alt+PageDown');
+    await has('1.txt,2.txt,3.txt,4.txt');
+    await t.until(p, () => document.querySelector('#folder [aria-current]').title === '2.txt');
+    // 거르던 글을 지워도 초점이 목록에 남는다
+    await p.fill('#folder input[type=text]', '3');
+    await p.keyboard.press('ArrowDown');
+    await p.keyboard.press('Escape');
+    t.equal(await p.evaluate(() => !!document.activeElement.closest('#folder li')), true);
+    // 처음 화면에 다녀오는 사이에 바뀐 것도 보인다
+    await p.click('#home');
+    fs.rmSync(t.dir + '/4.txt');
+    await p.keyboard.press('Control+1');
+    await has('1.txt,2.txt,3.txt');
   },
   async '앞뒤 파일로 넘기고 끝을 알린다'(t) {
     const [a] = ['1.txt', '2.txt', '3.txt', '4.txt'].map(n => t.file(n, n)), p = await t.open(a);

@@ -63,7 +63,8 @@ let keepT;
 stage.addEventListener('scroll', e => {
   clearTimeout(keepT);
   keepT = setTimeout(() => panes.forEach(keepPlace), 400);
-  if (together && panes.length > 1) follow(e.target);
+  // 따로 움직인 자리도 적어 두어야 다시 켰을 때 한꺼번에 따라가지 않는다.
+  if (together && panes.length > 1) follow(e.target); else seen.set(e.target, [e.target.scrollTop, e.target.scrollLeft]);
 }, { capture: true, passive: true });
 addEventListener('pagehide', () => panes.forEach(keepPlace));
 
@@ -109,16 +110,18 @@ function refresh() {
   if (began ||= docs.length > 0) save('session', { paths: docs.map(d => d.path), cur: cur?.path });
 }
 let began = false;
+/** 마지막 탭의 끝. scrollWidth에는 아직 미끄러지는 중인 표시 막대까지 들어간다. */
+const tail = () => { const t = docs.at(-1)?.tab; return t ? t.offsetLeft + t.offsetWidth : 0; };
 function marks() {
   const more = $('#more'), was = more.hidden;
   glide($('.glide', tabs), cur?.tab);
-  more.hidden = tabs.scrollWidth <= tabs.clientWidth + (was ? 1 : more.offsetWidth);
+  more.hidden = tail() <= tabs.clientWidth + (was ? 1 : more.offsetWidth);
   $('span', more).textContent = docs.length;
   more.title = more.ariaLabel = `열린 문서 ${docs.length}개`;
   fade();
 }
 /** 가려진 탭이 있는 쪽 끝을 흐린다. */
-const fade = perFrame(() => { tabs.classList.toggle('l', tabs.scrollLeft > 1); tabs.classList.toggle('r', tabs.scrollLeft + tabs.clientWidth < tabs.scrollWidth - 1); });
+const fade = perFrame(() => { tabs.classList.toggle('l', tabs.scrollLeft > 1); tabs.classList.toggle('r', tabs.scrollLeft + tabs.clientWidth < tail() - 1); });
 tabs.addEventListener('scroll', fade, { passive: true });
 // 탭이 자라나는 동안이나 글꼴이 오기 전에 잰 폭은 틀리므로 끝나면 다시 잰다.
 tabs.addEventListener('animationend', marks);
@@ -131,15 +134,30 @@ function flip(f, but) {
   const easing = getComputedStyle(root).getPropertyValue('--spring');
   for (const [d, x] of was) if (d !== but && d.tab.isConnected && x !== d.tab.offsetLeft) d.tab.animate([{ transform: `translateX(${x - d.tab.offsetLeft}px)` }, {}], { duration: 500, easing });
 }
-/** 초점을 문서로. 파일 목록이나 탭을 자판으로 훑는 동안에는 빼앗지 않는다. */
-function enter(d) {
+/** 초점을 지금 문서로. 읽는 중이거나 열지 못한 문서는 누를 곳이나 화면 자체에 둔다. */
+export function focus() {
+  if (!cur) $('#sift').focus({ preventScroll: true });
+  else if (cur.view?.focus) cur.view.focus();
+  else ($('.fail input, .fail .main', cur.el) ?? cur.el).focus();
+}
+/** 초점이 있던 자리(box)가 사라졌으면 문서로 돌린다. */
+export function regain(box) {
   const at = document.activeElement;
-  if (tabs.contains(at)) d?.tab.focus({ preventScroll: true });
-  else if (!$('#folder').contains(at)) d?.view?.focus?.();
+  if (at === document.body || box.contains(at)) focus();
+}
+/** 화면이 바뀐 뒤 초점을 문서로. 파일 목록이나 탭, 메뉴를 자판으로 훑는 동안에는 빼앗지 않는다. */
+function enter() {
+  const at = document.activeElement;
+  if (tabs.contains(at)) cur?.tab.focus({ preventScroll: true });
+  else if (!$('#folder').contains(at) && !$('#menu').contains(at)) focus();
 }
 
 export function show(d) {
-  if (d && panes.includes(d)) { if (cur !== d) { cur = d; refresh(); finder.moved(); } return void enter(d); }
+  // 여는 사이에 닫은 문서는 보이지 않는다.
+  if (d?.gone) return;
+  // 떠나는 문서의 메뉴를 남기면 닫힐 때 초점이 그 문서로 돌아간다.
+  $('#menu').hidePopover();
+  if (d && panes.includes(d)) { if (cur === d) refresh(); else focusPane(d); return enter(); }
   panes.forEach(keepPlace);
   if (!d) panes = [];
   else {
@@ -154,22 +172,23 @@ export function show(d) {
   if (d?.status === 'idle') fill(d);
   d?.view?.shown?.();
   panes.forEach(p => p.view?.resize?.());
-  enter(d);
+  enter();
 }
 
-export async function toggleSplit() {
-  if (panes.length > 1) { split = false; panes = [cur]; }
-  else {
-    if (!cur) return;
-    const other = used.find(d => d !== cur) ?? docs.find(d => d !== cur) ?? add(cur.path, { twin: true });
-    split = true;
-    panes = [cur, other];
-    panes.forEach(settle);
-    if (other.status === 'idle') fill(other);
-  }
+/** 나란히 놓을 문서를 정한다. at: 조작할 문서 */
+function lay(list, at = cur) {
+  split = list.length > 1;
+  panes = list;
+  if (split) panes.forEach(settle);
+  focusPane(at);
+  for (const p of panes) if (p.status === 'idle') fill(p);
   refresh();
-  panes.forEach(d => { d.view?.shown?.(); d.view?.resize?.(); });
-  cur?.view?.focus?.();
+  panes.forEach(p => { p.view?.shown?.(); p.view?.resize?.(); });
+  enter();
+}
+export function toggleSplit() {
+  if (panes.length > 1) lay([cur]);
+  else if (cur) lay([cur, used.find(d => d !== cur) ?? docs.find(d => d !== cur) ?? add(cur.path, { twin: true })]);
 }
 /** 나란히 보기 단추와 경계를 오른쪽 클릭했을 때 */
 const splitMenu = () => [
@@ -179,13 +198,9 @@ const splitMenu = () => [
 ];
 function partner(d) {
   if (panes.length < 2 || panes.includes(d)) return beside(d, cur);
-  panes = panes.map(p => p === cur ? p : d);
-  settle(d);
-  if (d.status === 'idle') fill(d);
-  refresh();
-  panes.forEach(p => { p.view?.shown?.(); p.view?.resize?.(); });
+  lay(panes.map(p => p === cur ? p : d));
 }
-const swap = () => { panes.reverse(); refresh(); };
+const swap = () => lay(panes.toReversed());
 grip.ondblclick = () => { stage.style.removeProperty('--cut'); panes.forEach(d => d.view?.resize?.()); };
 grip.onpointerdown = e => {
   grip.setPointerCapture(e.pointerId);
@@ -210,10 +225,14 @@ export function close(d) {
   if (d.id) api('close', { id: d.id }).catch(() => {});
   d.view?.destroy?.();
   d.el.remove();
+  const seen = panes.includes(d);
   panes = panes.filter(p => p !== d);
   if (panes.length < 2) split = false;
   if (cur === d) show(panes[0] ?? used[0] ?? docs[Math.min(i, docs.length - 1)] ?? null);
   else refresh();
+  // 남은 문서가 넓어진 자리에 다시 맞춘다.
+  if (seen) panes.forEach(p => p.view?.resize?.());
+  regain(d.el);
 }
 const closeAll = list => { for (const d of list) if (d !== cur) close(d); if (list.includes(cur)) close(cur); };
 function reopen() {
@@ -233,9 +252,10 @@ export function add(path, { at = docs.length, twin, peek } = {}) {
   const name = path.split(/[\\/]/).pop().normalize('NFC');
   const d = { path, name, kind: kindOf(name), status: 'idle', state: places[path]?.s, was: !!places[path], peek };
   if (twin) d.twin = true;
-  d.el = Object.assign(document.createElement('section'), { className: 'view', id: `view-${++made}`, role: 'tabpanel' });
+  d.el = Object.assign(document.createElement('section'), { className: 'view', id: `view-${++made}`, role: 'tabpanel', tabIndex: -1, hidden: true });
   d.el.addEventListener('pointerdown', () => { settle(d); focusPane(d); }, true);
-  d.el.addEventListener('focusin', () => focusPane(d));
+  // 화면 자체에 온 초점은 자판이 듣는 곳으로 넘긴다.
+  d.el.addEventListener('focusin', e => { focusPane(d); if (e.target === d.el) d.view?.focus?.(); });
   d.tab = document.createElement('div');
   d.tab.className = peek ? 'tab peek' : 'tab';
   d.tab.role = 'tab';
@@ -250,8 +270,8 @@ export function add(path, { at = docs.length, twin, peek } = {}) {
   d.tab.onkeydown = e => {
     const i = docs.indexOf(d), to = { ArrowRight: docs[i + 1], ArrowLeft: docs[i - 1], Home: docs[0], End: docs.at(-1) }[e.key];
     if (to) { show(to); to.tab.focus({ preventScroll: true }); }
-    else if (e.key === 'Enter' || e.key === ' ') { show(d); d.view?.focus?.(); }
-    else if (e.key === 'Delete') { close(d); cur?.tab.focus(); }
+    else if (e.key === 'Enter' || e.key === ' ') { show(d); focus(); }
+    else if (e.key === 'Delete') { close(d); (cur ?? docs[0])?.tab.focus(); }
     else return;
     e.preventDefault();
     e.stopPropagation();
@@ -329,6 +349,7 @@ async function fill(d, { seed, ...more } = {}) {
     if (d.status !== 'loading' || d.gone || $('.lock', d.el)) return;
     d.el.innerHTML = `<div class="wait" role="status">${icon(d.kind, 'fi')}<span>${esc(d.name)} 여는 중</span><i></i><button class="btn">취소</button></div>`;
     $('button', d.el).onclick = () => close(d);
+    if (d === cur) regain(d.el);
   });
   const { v, error } = await job;
   if (d.gone) return void (v && api('close', { id: v.id }).catch(() => {}));
@@ -343,9 +364,10 @@ async function fill(d, { seed, ...more } = {}) {
 }
 
 async function draw(d, v, seed) {
-  let first;
+  let first, typing;
   const paint = async () => {
     if (seed) { seed.style.viewTransitionName = ''; if (!panes.includes(d)) show(d); }
+    typing = $('#find', d.el)?.contains(document.activeElement);
     d.el.innerHTML = '';
     try {
       d.view = await VIEWS[v.type](d.el, v, d);
@@ -357,16 +379,18 @@ async function draw(d, v, seed) {
     }
     first = seed && $('.pg, .slide, .cv, .pic, .txt', d.el);
     if (first) first.style.viewTransitionName = 'paper';
-    if (d === cur) enter(d);
+    if (d === cur) enter();
   };
   if (seed) {
     seed.style.viewTransitionName = 'paper';
     await morph(paint);
     if (first) first.style.viewTransitionName = '';
   } else await paint();
+  if (d.gone) return d.view?.destroy?.();
   if (d.status !== 'ready') return;
   refresh();
-  finder.moved();
+  finder.moved(d);
+  if (typing) $('#find input', d.el)?.focus();
   if (!d.peek) remember(d);
   if (d.was && !d.peek && d === cur && d.state && d.view.away?.()) toast('지난번에 보던 곳입니다', { key: 'place', ms: 4500, act: ['처음으로', () => { d.view.top?.(); d.view.focus?.(); }] });
   d.was = false;
@@ -380,6 +404,7 @@ function failed(d, e) {
   $('.end', d.el).onclick = () => close(d);
   if (native) $('.launch', d.el).onclick = () => win('launch', { path: d.path });
   refresh();
+  if (d === cur) enter();
 }
 
 function locked(d, e) {
@@ -396,7 +421,7 @@ function locked(d, e) {
     fill(d, { password });
   };
   refresh();
-  if (d === cur) $('input', d.el).focus();
+  if (d === cur) enter();
   if (again && !calm.matches) $('input', d.el).animate([{ transform: 'translateX(-6px)' }, { transform: 'translateX(5px)' }, { transform: 'none' }], 220);
 }
 
@@ -435,7 +460,8 @@ export async function pick() {
 export async function reload(d = cur, more) {
   if (!d) return;
   if (d.status !== 'ready') return void (d.status !== 'loading' && fill(d));
-  if (d.busy) return;
+  // 처음 그리는 중이면 아직 화면이 없다.
+  if (d.busy || !d.view) return;
   d.busy = true;
   try {
     keepPlace(d);
@@ -447,7 +473,7 @@ export async function reload(d = cur, more) {
     d.view.destroy?.();
     await draw(d, v);
     api('close', { id: old }).catch(() => {});
-    return true;
+    return d.status === 'ready';
   } catch (e) {
     toast(e.locked ? `${d.name}: 암호가 걸린 문서입니다. 탭을 닫고 다시 열어 주세요.` : `${d.name}: ${e.message}`, { key: 'reload' + d.path });
   } finally { d.busy = false; }
@@ -480,8 +506,13 @@ async function watch() {
     // 로그처럼 뒤에 덧붙기만 한 글은 쓰는 도중이라도 덧붙은 만큼만 읽는다.
     if (prefs.reload && view?.grow && s[1] > d.stamp[1]) return void view.grow().then(ok => { if (ok) d.stamp = s; else view.grow = null; });
     if (d.next !== key) return void (d.next = key);
+    const was = d.stamp;
     d.stamp = s;
-    if (prefs.reload) reload(d).then(ok => ok && toast(`${d.name}: 바뀐 내용을 불러왔습니다`, { key: 'reload' + d.path }));
+    if (prefs.reload) reload(d).then(ok => {
+      if (ok) toast(`${d.name}: 바뀐 내용을 불러왔습니다`, { key: 'reload' + d.path });
+      // 저장하는 프로그램이 잠깐 붙들고 있을 수 있다. 망가진 파일을 끝없이 읽지 않도록 다섯 번까지만 다시 읽는다.
+      else if ((d.tries = d.bad === key ? d.tries + 1 : 1) < 5) { d.bad = key; d.stamp = was; }
+    });
     else toast(`${d.name}: 파일이 바뀌었습니다`, { key: 'reload' + d.path, ms: 12000, act: ['다시 불러오기', () => reload(d)] });
   });
 }
@@ -516,14 +547,7 @@ function tabMenu(d) {
 }
 function beside(d, stay = d) {
   const other = d === cur ? used.find(x => x !== d) ?? docs.find(x => x !== d) : cur;
-  if (!other) return;
-  split = true;
-  panes = [other, d];
-  panes.forEach(settle);
-  cur = stay;
-  if (d.status === 'idle') fill(d);
-  refresh();
-  panes.forEach(p => { p.view?.shown?.(); p.view?.resize?.(); });
+  if (other) lay([other, d], stay);
 }
 
 /** 지금 쓸 수 있는 모든 명령. 단축키, 검색 상자(Ctrl+K), 도움말(F1)이 이 목록 하나를 본다. */
@@ -583,7 +607,7 @@ addEventListener('keydown', e => {
   if (e.defaultPrevented || e.isComposing || !$('#show').hidden) return;
   // 창이 떠 있는 동안에는 뒤에 있는 문서를 건드리지 않는다.
   if ($('#panel').open) return panels.keydown(e);
-  if (e.key === 'Escape' && cur && $('#bar').contains(document.activeElement)) return void cur.view?.focus?.();
+  if (e.key === 'Escape' && cur && $('#bar').contains(document.activeElement)) return focus();
   const k = combo(e), mod = /^(Ctrl|Alt)|^(Shift\+)?F\d/.test(k);
   if (!mod && typing(e)) return;
   if (/^Ctrl\+[1-9]$/.test(k)) { const d = k.endsWith('9') ? docs.at(-1) : docs[+k.at(-1) - 1]; if (d) show(d); }
@@ -609,7 +633,7 @@ addEventListener('contextmenu', e => {
   if (e.defaultPrevented || typing(e)) return;
   e.preventDefault();
   const d = panes.find(p => p.el.contains(e.target));
-  if (d?.status !== 'ready' || e.target.closest('.dock, #find')) return;
+  if (!d?.view || e.target.closest('.dock, #find')) return;
   const text = getSelection().toString().trim(), short = text && text.length < 60 && !text.includes('\n'), all = commands();
   menu([
     ...(text ? [{ name: '복사', key: 'Ctrl+C', run: () => copyText(text) }] : []),
@@ -628,6 +652,10 @@ addEventListener('click', e => {
   const h = a.getAttribute('href');
   if (!h.startsWith('#')) link(h);
 });
+// 화면 전환이 도는 동안 누른 것은 모두 뿌리 요소에 떨어진다. 그 때문에 초점까지 잃지는 않게 한다.
+root.addEventListener('mousedown', e => { if (e.target === root) e.preventDefault(); });
+// 메뉴를 부른 것이 그사이 다시 그려져 사라졌으면 초점이 돌아갈 곳이 없다.
+$('#menu').addEventListener('toggle', e => { if (e.newState === 'closed') setTimeout(() => { if (!e.target.matches(':popover-open')) regain(e.target); }); });
 // PDF 화면(iframe)을 누르면 이쪽에는 아무 이벤트도 오지 않으므로 초점이 옮겨 간 것으로 안다.
 addEventListener('blur', () => setTimeout(() => { const d = panes.find(p => p.el.contains(document.activeElement)); if (d) focusPane(d); }));
 
@@ -667,5 +695,5 @@ $('#win').hidden = !native;
 if (prefs.ui !== 1) win('scale', { ui: prefs.ui });
 const files = hello?.files ?? new URLSearchParams(location.search).getAll('open');
 if (files.length) openAll(files);
-else if (prefs.restore && last.paths.length) openLast();
-else show(null);
+// 여기까지 오는 사이에 끌어다 놓은 문서가 있으면 그것을 본다.
+else if (!docs.length) { if (prefs.restore && last.paths.length) openLast(); else show(null); }

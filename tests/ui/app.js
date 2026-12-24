@@ -1,5 +1,11 @@
 const fs = require('fs');
 const name = p => p.evaluate(() => document.title.replace(' - BetterMS', ''));
+const lines = (n, what = '줄') => Array.from({ length: n }, (_, i) => `${i}번째 ${what}`).join('\n');
+/** 열린 문서 i를 다시 읽는다. 1.5초마다 살피는 것을 기다리지 않는다. */
+const reload = (p, i = 0) => p.evaluate(async i => { const a = await import('/app.js'); await a.reload(a.docs[i]); }, i);
+const run = (p, what) => p.evaluate(async what => (await import('/app.js')).commands().find(c => c.name === what).run(), what);
+/** 초점이 어디에 있나: 자판으로 움직일 수 있는 지금 문서, 찾기 칸, 그 밖의 이름 */
+const at = p => p.evaluate(() => { const a = document.activeElement; return a.closest('#find') ? '찾기' : a.closest('.view.cur > *') ? '문서' : a.id || a.nodeName; });
 
 module.exports = {
   // 스타일 파일이 여럿이라 짧은 클래스 이름이 겹치면 엉뚱한 화면에 스타일이 걸린다.
@@ -102,5 +108,224 @@ module.exports = {
       const keys = await p.evaluate(async () => (await import('/app.js')).commands().flatMap(c => [c.key, ...(c.also ?? [])]).filter(Boolean));
       t.deepEqual(keys.filter((k, i) => keys.indexOf(k) !== i), [], f);
     }
+  },
+  async '옆에 나란히 보기: 아직 읽지 않은 문서도 읽는다'(t) {
+    const p = await t.open(...['a', 'b', 'c'].map(n => t.file(n + '.txt', n)));
+    await p.locator('.tab').first().click({ button: 'right' });
+    await p.click('#menu >> text=옆에 나란히 보기');
+    await t.until(p, () => document.querySelectorAll('.view:not([hidden]) .txt').length === 2);
+    t.equal(await at(p), '문서');
+    // 다른 탭을 옆에 놓으면 그 문서로 초점이 간다
+    await p.locator('.tab').last().click({ button: 'right' });
+    await p.click('#menu >> text=옆에 나란히 보기');
+    await t.until(p, () => document.querySelector('.view.cur .txt')?.textContent === 'c');
+    t.equal(await at(p), '문서');
+  },
+  async '찾기 상자가 다시 읽는 동안에도 치던 글을 지킨다'(t) {
+    const p = await t.open(t.file('a.txt', lines(300)), t.file('b.txt', 'b'));
+    await p.keyboard.press('Control+Backslash');
+    await t.until(p, () => document.querySelectorAll('.view:not([hidden]) .txt').length === 2);
+    await p.keyboard.press('Control+f');
+    await p.keyboard.type('번');
+    await reload(p, 1);
+    t.equal(await at(p), '찾기');
+    await reload(p, 0);
+    t.equal(await at(p), '찾기');
+    await p.keyboard.type('째');
+    t.equal(await p.inputValue('#find input'), '번째');
+  },
+  async '메뉴를 연 채 다시 읽어도 메뉴와 초점이 남는다'(t) {
+    const p = await t.open(t.file('a.txt', 'a'));
+    await p.locator('.scroll').click({ button: 'right' });
+    await reload(p);
+    t.equal(await at(p), 'menu');
+    await p.keyboard.press('Escape');
+    await t.until(p, () => document.activeElement.closest('.view.cur > *'));
+  },
+  async '찾기 상자를 연 채 열지 못한 옆 문서로 옮긴다'(t) {
+    const p = await t.open(t.file('a.txt', 'a'), t.file('b.docx', 'x'));
+    await p.keyboard.press('Control+Backslash');
+    await p.waitForSelector('.fail');
+    await p.keyboard.press('Control+f');
+    await p.click('.fail h2');
+    t.equal(await name(p), 'b.docx');
+    t.equal(await p.locator('#find').count(), 0);
+    await p.keyboard.press('Control+w');
+    t.equal(await name(p), 'a.txt');
+    // 배치를 바꾸느라 찾기 상자를 닫을 때는 보던 문서로 돌아온다
+    const q = await t.open(t.sample('검토.docx'));
+    await q.keyboard.press('Control+f');
+    await q.keyboard.press('Control+Shift+m');
+    await t.until(q, () => !document.querySelector('#find'));
+    t.equal(await at(q), '문서');
+  },
+  async '나란히 보기에서 한쪽을 닫거나 좌우를 바꾸면 폭에 다시 맞춘다'(t) {
+    const p = await t.open(t.sample('보고서.docx'), t.sample('발표.pptx')), z = i => p.locator('.view:not([hidden]) .z').nth(i).innerText();
+    const alone = await z(0);
+    await p.keyboard.press('Control+Backslash');
+    await t.until(p, () => document.querySelectorAll('.view:not([hidden]) .dock').length === 2);
+    await p.evaluate(() => document.querySelector('#stage').style.setProperty('--cut', '70%'));
+    await run(p, '나란히 보기 좌우 바꾸기');
+    const swapped = [await z(0), await z(1)];
+    await p.setViewportSize({ width: 1279, height: 820 });
+    await p.waitForTimeout(100);
+    t.deepEqual(swapped, [await z(0), await z(1)]);
+    await p.setViewportSize({ width: 1280, height: 820 });
+    await p.locator('.tab', { hasText: '발표' }).locator('button').click();
+    t.equal(await z(0), alone);
+  },
+  async '최근 문서에서 여는 중에 닫은 탭은 다시 나타나지 않는다'(t) {
+    const f = t.file('a.txt', 'a');
+    await t.ctx.addInitScript(l => { localStorage.recent ??= l; }, JSON.stringify([{ path: f, name: 'a.txt', kind: 'text', t: 1 }]));
+    let go;
+    await t.ctx.route('**/api/open', async r => { await new Promise(ok => { go = ok; }); await r.continue(); });
+    const p = await t.open();
+    // openPath는 0.4초를 기다렸다가 탭을 보인다. 그 전에 닫는다
+    await p.evaluate(() => { document.querySelector('#rows .open').click(); document.querySelector('.tab button').click(); });
+    await p.waitForTimeout(450);
+    t.deepEqual(await p.evaluate(() => [document.title, document.querySelector('#start').hidden]), ['BetterMS', false]);
+    go();
+  },
+  async '같이 스크롤을 껐다 켜도 맞춰 둔 자리를 지킨다'(t) {
+    const p = await t.open(t.file('a.txt', lines(2000)), t.file('b.txt', lines(2000)));
+    await p.keyboard.press('Control+Backslash');
+    await t.until(p, () => document.querySelectorAll('.view:not([hidden]) .txt').length === 2);
+    // 스크롤 이벤트는 그리기 전에 오므로 두 번 그릴 때까지 기다린다
+    const by = y => p.evaluate(async y => { const l = [...document.querySelectorAll('.view:not([hidden]) .scroll')]; l[0].scrollTop += y; for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame); return l.map(e => Math.round(e.scrollTop)); }, y);
+    const sync = () => run(p, '나란히 보기 같이 스크롤');
+    await by(100); await sync();
+    t.deepEqual(await by(100), [200, 100]);
+    await sync();
+    t.deepEqual(await by(5000), [5200, 100]);
+    await sync();
+    t.deepEqual(await by(100), [5300, 200]);
+  },
+  async '바뀐 파일을 바로 읽지 못하면 다시 읽어 본다'(t) {
+    await t.ctx.addInitScript(() => { const every = setInterval; window.setInterval = (f, ms) => every(f, ms / 15); });
+    const f = t.file('a.txt', '하나 둘 셋'), p = await t.open(f);
+    let left = 2;
+    await t.ctx.route('**/api/open', r => left-- > 0 ? r.fulfill({ json: { error: '다른 프로그램이 파일을 쓰고 있습니다.' } }) : r.continue());
+    fs.writeFileSync(f, '넷');
+    await t.until(p, () => document.querySelector('.txt').textContent === '넷');
+    t.equal(left, -1);
+    // 끝내 읽지 못하는 파일을 언제까지나 붙들지는 않는다
+    left = 1e9;
+    fs.writeFileSync(f, '다섯째');
+    await t.until(p, () => document.querySelector('.toast')?.innerText.includes('쓰고 있습니다'));
+    await p.waitForTimeout(1500);
+    t.equal(1e9 - left, 5);
+  },
+  async '알림 단추를 누르거나 창을 닫아도 초점이 문서에 있다'(t) {
+    let go;
+    const p = await t.open(t.file('a.txt', lines(300)));
+    t.file('b.txt', lines(300));
+    for (const press of [() => p.click('.toast .x'), async () => { await p.locator('.toast .x').focus(); await p.keyboard.press('Enter'); }]) {
+      await p.evaluate(async () => (await import('/base.js')).toast('알림'));
+      await press();
+      t.equal(await at(p), '문서');
+      await p.waitForSelector('.toast', { state: 'detached' });
+    }
+    // 처음 읽는 동안과 다시 읽는 동안 모두
+    await t.ctx.route('**/api/open', async r => { await new Promise(ok => { go = ok; }); await r.continue(); });
+    for (const start of [f => p.evaluate(async f => { (await import('/app.js')).openPath(f); }, f), () => { reload(p, 1).catch(() => {}); }]) {
+      go = null;
+      await start(t.dir + '/b.txt');
+      while (!go) await p.waitForTimeout(20);
+      await p.keyboard.press('F1');
+      await p.waitForSelector('#panel[open]');
+      await p.evaluate(() => { window.old = document.querySelector('.view.cur .txt'); });
+      go();
+      await t.until(p, () => { const e = document.querySelector('.view.cur .txt'); return e && e !== window.old; });
+      await p.keyboard.press('Escape');
+      await t.until(p, () => document.activeElement.closest('.view.cur > *'));
+    }
+  },
+  async '열지 못한 문서와 암호를 묻는 문서도 초점을 받는다'(t) {
+    await t.ctx.route('**/api/open', r => r.request().postData().includes('locked') ? r.fulfill({ json: { error: '암호가 걸린 문서입니다.', locked: true } }) : r.continue());
+    const p = await t.open(t.file('locked.docx', 'x'), t.file('bad.docx', 'x'), t.file('a.txt', 'a'));
+    t.equal(await p.evaluate(() => document.activeElement.type), 'password');
+    await p.keyboard.press('Control+2');
+    await p.waitForSelector('.view.cur .fail');
+    t.equal(await p.evaluate(() => document.activeElement.className), 'btn main again');
+    await p.keyboard.press('Control+1');
+    t.equal(await p.evaluate(() => document.activeElement.type), 'password');
+  },
+  async '보고 있는 문서와 함께 놓은 파일은 탭만 생긴다'(t) {
+    const [a, b, c] = ['a', 'b', 'c'].map(n => t.file(n + '.txt', n)), p = await t.open(a);
+    await p.evaluate(l => bms.drop(l), [a, b, c]);
+    t.deepEqual([await p.locator('.tab').count(), await p.locator('.view:not([hidden])').count(), await name(p)], [3, 1, 'a.txt']);
+    t.equal(await p.evaluate(() => JSON.parse(localStorage.session).paths.length), 3);
+    // 처음 화면에서 남은 탭을 닫아도 초점이 사라지지 않는다
+    await p.click('#home');
+    for (const close of [() => p.keyboard.press('Delete'), () => p.locator('.tab button').first().click(), () => p.keyboard.press('Delete')]) {
+      await p.locator('.tab').first().focus();
+      await close();
+    }
+    t.equal(await p.locator('.tab').count(), 0);
+    t.equal(await at(p), 'sift');
+  },
+  async '창 바깥을 누르거나 화면이 바뀌는 중에 눌러도 초점이 문서에 있다'(t) {
+    const p = await t.open(t.file('a.txt', 'a'));
+    await p.keyboard.press('F1');
+    await p.waitForSelector('#panel[open]');
+    await p.mouse.click(5, 400);
+    await t.until(p, () => !document.querySelector('#panel').open && document.activeElement.closest('.view.cur > *'));
+    await p.evaluate(async () => (await import('/base.js')).setPref('tone', 'grey'));
+    await p.mouse.click(500, 20);
+    t.equal(await at(p), '문서');
+  },
+  async '메뉴를 연 채 옆 문서로 옮기면 메뉴가 닫히고 초점도 옮겨 간다'(t) {
+    const p = await t.open(t.file('a.txt', 'a'), t.file('b.txt', 'b'));
+    await p.keyboard.press('Control+Backslash');
+    await p.locator('.view.cur').click({ button: 'right', position: { x: 200, y: 300 } });
+    await p.waitForSelector('#menu:popover-open');
+    const was = await name(p);
+    await p.keyboard.press(was === 'a.txt' ? 'Control+2' : 'Control+1');
+    await t.until(p, () => !document.querySelector('#menu').matches(':popover-open'));
+    t.notEqual(await name(p), was);
+    t.equal(await at(p), '문서');
+  },
+  async '탭을 닫아도 필요 없는 열린 문서 단추가 생기지 않는다'(t) {
+    const p = await t.open(...['a', 'b', 'c'].map(n => t.file(n + '.txt', n)));
+    await p.keyboard.press('Control+9');
+    for (let left = 2; left >= 0; left--) {
+      await p.keyboard.press('Control+w');
+      t.equal(await p.locator('.tab').count(), left);
+      t.equal(await p.locator('#more').isVisible(), false, `${left}개 남음`);
+      // 끝을 흐리는 표시도 막대가 다 미끄러지면 없어진다
+      if (left) await t.until(p, () => !document.querySelector('#tabs').className);
+    }
+  },
+  async '결과 목록이 지금 결과를 가리지 않는다'(t) {
+    const docs = [[t.sample('보고서.docx'), '이전에는 지점'], [t.file('a.txt', Array.from({ length: 300 }, (_, i) => 'x'.repeat(95) + (i % 3 ? '' : ' 찾을말')).join('\n')), '찾을말']];
+    for (const [f, q] of docs) {
+      const p = await t.open(f);
+      await p.keyboard.press('Control+f');
+      await p.keyboard.type(q);
+      await t.until(p, () => /^\d+ \//.test(document.querySelector('#find output').textContent));
+      await p.click('#find .all');
+      for (let i = 0; i < 8; i++) {
+        const n = await p.locator('#find output').innerText();
+        // 옮겨 가는 일은 비동기라 두 번 그릴 때까지 기다린다
+        t.deepEqual(await p.evaluate(async () => {
+          for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame);
+          const r = [...CSS.highlights.get('find-at')][0].getBoundingClientRect(), b = document.querySelector('#find').getBoundingClientRect(), s = document.querySelector('.view.cur .scroll').getBoundingClientRect();
+          return [r.right > b.left && r.left < b.right && r.bottom > b.top && r.top < b.bottom, r.top >= s.top && r.bottom <= s.bottom];
+        }), [false, true], n);
+        await p.keyboard.press('F3');
+        await t.until(p, n => document.querySelector('#find output').textContent !== n, n);
+      }
+      await p.close();
+    }
+  },
+  async '켜지는 사이에 연 문서를 처음 화면으로 덮지 않는다'(t) {
+    let go;
+    await t.ctx.route('**/api/win', async r => { if (r.request().postData().includes('hello')) await new Promise(ok => { go = ok; }); await r.continue(); });
+    const p = await t.open();
+    await p.evaluate(f => bms.drop([f]), t.file('a.txt', 'a'));
+    await p.waitForSelector('.txt');
+    go();
+    await p.waitForTimeout(150);
+    t.deepEqual([await name(p), await p.locator('#start').isVisible()], ['a.txt', false]);
   },
 };

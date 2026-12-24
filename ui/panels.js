@@ -1,6 +1,6 @@
 // 앱 위에 잠깐 뜨는 창(검색, 단축키, 설정, 문서 정보)과 옆에 붙는 파일 목록.
 import { $, esc, icon, api, win, toast, prefs, setPref, load, save, sleep, clamp, combo, caps, kbd, copyText, mid, lit, size, dirOf } from '/base.js';
-import { commands, docs, cur, used, recent, show, openPath, forget, native, version } from '/app.js';
+import { commands, docs, cur, used, recent, show, openPath, forget, native, version, focus, regain } from '/app.js';
 import { drawStart } from '/start.js';
 import { match } from '/match.js';
 import { print } from '/print.js';
@@ -15,7 +15,10 @@ function open(cls, name, html) {
   if (!box.open) box.showModal();
   return box;
 }
-box.onpointerdown = e => { if (e.target === box) box.close(); };
+// 누른 자리로 초점이 옮겨 가지 않아야 문서로 돌아간다.
+box.onmousedown = e => { if (e.target === box) { e.preventDefault(); box.close(); } };
+// 창이 떠 있는 동안 문서가 다시 그려졌으면 초점이 돌아갈 곳이 없다.
+box.onclose = () => { if (!box.open) regain(box); };
 /** 창이 떠 있을 때의 단축키: 다른 창으로 바꾸는 것만 받고, 뒤의 문서와 브라우저 기본 동작은 막는다. */
 export function keydown(e) {
   const k = combo(e);
@@ -169,12 +172,13 @@ export function folder() {
   setPref('folder', !prefs.folder);
   dir = '';
   follow(cur, true);
-  if (!prefs.folder) cur?.view?.focus?.();
+  if (!prefs.folder) focus();
 }
 /** 보는 문서를 따라 목록을 바꾸고 표시한다. app.js가 화면을 바꿀 때마다 부른다. */
-export async function follow(d, focus) {
+export async function follow(d, enter) {
   side.hidden = !d || !prefs.folder;
-  if (side.hidden) return;
+  // 감춘 사이에 바뀔 수 있으므로 다시 보일 때 새로 읽는다.
+  if (side.hidden) return void (dir = '');
   const at = dirOf(d.path), me = ++turn;
   if (at !== dir) {
     dir = at;
@@ -182,10 +186,22 @@ export async function follow(d, focus) {
     try { l = await read(d.path); } catch (e) { l = []; toast(e.message); }
     if (me !== turn && at !== dir) return;
     files = l;
+    enter ||= side.contains(document.activeElement);
     frame();
   }
-  mark(cur, focus);
+  mark(cur, enter);
 }
+/** 보이는 폴더를 다시 읽은 목록이 달라졌으면 바꿔 그린다. */
+function fresh(l) {
+  if (side.hidden || !$('ul', side) || JSON.stringify(l) === JSON.stringify(files)) return;
+  files = l;
+  list();
+}
+// 다른 프로그램에서 파일을 만들거나 지우고 돌아왔을 때
+addEventListener('focus', async () => {
+  const at = dir, l = !side.hidden && await read(cur.path).catch(() => null);
+  if (l && at === dir) fresh(l);
+});
 function frame() {
   side.innerHTML = `<header><h2 title="${esc(dir)}">${esc(dir.split(/[\\/]/).pop() || dir)}</h2><button class="ib" aria-label="파일 목록 닫기" title="닫기 (Ctrl+Shift+E)">${icon('x')}</button></header>
     <div class="tools"><input type="text" placeholder="이름으로 찾기" aria-label="이 폴더에서 찾기" spellcheck="false" autocomplete="off"><div class="seg" role="radiogroup" aria-label="차례">${[['name', '이름'], ['t', '날짜']].map(([v, l]) => `<label><input type="radio" name="order" value="${v}"${(prefs.order ?? 'name') === v ? ' checked' : ''}><span>${l}</span></label>`).join('')}</div></div>
@@ -197,17 +213,17 @@ function frame() {
 }
 const short = new Intl.DateTimeFormat('ko', { year: '2-digit', month: 'numeric', day: 'numeric' });
 function list() {
-  const q = $('.tools input', side).value.trim(), ul = $('ul', side);
+  const q = $('.tools input', side).value.trim(), ul = $('ul', side), on = ul.contains(document.activeElement);
   ul.innerHTML = files.map((f, i) => ({ f, i, m: q ? match(q, f.name) : {} })).filter(x => x.m).map(({ f, i, m }) => `<li><button data-i="${i}" data-kind="${esc(f.kind)}" title="${esc(f.name)}" tabindex="-1">${icon(f.kind, 'fi')}<span>${mid(f.name, undefined, m.at)}<small>${short.format(f.t)}<span>${size(f.size)}</span></small></span></button></li>`).join('')
     || `<li class="none">${q ? '맞는 파일이 없습니다' : '열 수 있는 파일이 없습니다'}</li>`;
-  mark(cur);
+  mark(cur, on);
 }
-function mark(d, focus) {
+function mark(d, enter) {
   $('[aria-current]', side)?.removeAttribute('aria-current');
   const all = side.querySelectorAll('ul button'), b = d && dirOf(d.path) === dir && [...all].find(b => files[b.dataset.i].name === d.name);
   if (b) { b.ariaCurrent = 'true'; b.scrollIntoView({ block: 'nearest' }); }
   if (!$('ul button[tabindex="0"]', side)?.contains(document.activeElement)) roving(b || all[0]);
-  if (focus) (b || $('.tools input', side))?.focus();
+  if (enter) (b || $('.tools input', side))?.focus();
 }
 function roving(b) {
   side.querySelectorAll('ul [tabindex="0"]').forEach(x => { x.tabIndex = -1; });
@@ -234,7 +250,7 @@ side.onkeydown = e => {
   }
   else if (e.key === 'Enter' && i >= 0) { clearTimeout(later); settled(all[i]); }
   else if (e.key === 'Enter' && e.target === find && all[0]) settled(all[0]);
-  else if (e.key === 'Escape') { if (find.value) { find.value = ''; list(); } else cur?.view?.focus?.(); }
+  else if (e.key === 'Escape') { if (find.value) { find.value = ''; list(); } else focus(); }
   else return;
   e.preventDefault();
 };
@@ -247,8 +263,9 @@ export async function neighbor(by) {
   going = true;
   try {
     while (want && cur) {
-      const n = want, l = await read(cur.path), i = l.findIndex(f => f.name === cur.name), to = l[clamp(i + n, 0, l.length - 1)];
+      const n = want, at = dir, l = await read(cur.path), i = l.findIndex(f => f.name === cur.name), to = l[clamp(i + n, 0, l.length - 1)];
       want -= n;
+      if (at === dir) fresh(l);
       if (!to || to.name === cur.name) { toast(n > 0 ? '폴더의 마지막 파일입니다' : '폴더의 첫 파일입니다', { key: 'neighbor' }); want = 0; }
       else { await openPath(to.path, null, { peek: true, back: n < 0 }); if (side.contains(document.activeElement)) mark(cur, true); await sleep(90); }
     }
