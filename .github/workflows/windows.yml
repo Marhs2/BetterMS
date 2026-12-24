@@ -52,7 +52,7 @@ jobs:
         with:
           path: |
             ~/.cargo/registry
-            ${{ matrix.tool == 'forge' && '~/.forge/store' || 'target' }}
+            target
           key: windows-${{ matrix.tool }}-${{ env.FORGE_VERSION }}-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
       - name: Forge 설치
         if: matrix.tool == 'forge'
@@ -68,7 +68,7 @@ jobs:
         with:
           path: |
             ~/.cargo/registry
-            ${{ matrix.tool == 'forge' && '~/.forge/store' || 'target' }}
+            target
           key: ${{ steps.cache.outputs.cache-primary-key }}
       # 진짜 창을 띄워 찍는다. 두 번째 실행은 같은 창의 탭으로 열려야 한다.
       - name: 실행 화면 확인

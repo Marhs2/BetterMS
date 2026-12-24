@@ -31,9 +31,11 @@ function Title($want) {
 function All {
   $uia::FromHandle($app.MainWindowHandle).FindAll('Descendants', [System.Windows.Automation.Condition]::TrueCondition)
 }
+# PDF 글자는 띄어쓰기 없이 읽히므로 공백을 빼고 견준다.
 function Find($text) {
+  $text = $text -replace '\s'
   foreach ($i in 1..30) {
-    try { $e = All | Where-Object { $_.Current.Name -like "*$text*" } | Select-Object -First 1; if ($e) { return $e } } catch { }
+    try { $e = All | Where-Object { ($_.Current.Name -replace '\s') -like "*$text*" } | Select-Object -First 1; if ($e) { return $e } } catch { }
     Start-Sleep -Milliseconds 500
   }
 }
@@ -76,3 +78,13 @@ $close = All | Where-Object { $_.Current.Name -eq '닫기' } | Select-Object -La
 $close.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
 if (-not $app.WaitForExit(10000)) { Fail '창이 닫혀야 한다' }
 '확인: 닫기'
+
+# 첫 실행은 WebView2가 프로필을 새로 만든다. 평소 속도는 다시 켜서 잰다.
+foreach ($i in 1..3) {
+  Start-Sleep 2
+  $app = Start-Process $exe -PassThru
+  Title 'BetterMS'
+  "측정: 다시 켤 때 창이 보일 때까지 $([math]::Round(((Get-Date) - $app.StartTime).TotalMilliseconds))ms"
+  $app.CloseMainWindow() | Out-Null
+  if (-not $app.WaitForExit(10000)) { Fail '창이 닫혀야 한다' }
+}
