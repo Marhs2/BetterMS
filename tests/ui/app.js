@@ -346,6 +346,26 @@ module.exports = {
     await p.keyboard.press('Control+f');
     t.equal(await at(p), '찾기');
   },
+  async '나란히 보기를 켜고 꺼도 보던 자리가 밀리지 않는다'(t) {
+    const p = await t.open(t.sample('시트.xlsx'), t.sample('발표연습.pptx'), t.sample('보고서.docx'));
+    const top = () => p.evaluate(() => { const v = document.querySelector('.view.cur'); return Math.round(v.querySelector('.scroll').scrollTop / parseFloat(v.querySelector('.dock .z').textContent) * 100); });
+    for (const key of ['Control+2', 'Control+3']) {
+      await p.keyboard.press(key);
+      await p.waitForSelector('.view.cur .dock .n');
+      await p.waitForTimeout(600);
+      for (const y of [0, 900]) {
+        await p.evaluate(y => { document.querySelector('.view.cur .scroll').scrollTop = y; }, y);
+        await p.waitForTimeout(50);
+        const at = await top();
+        for (let i = 0; i < 2; i++) {
+          await p.keyboard.press('Control+Backslash');
+          await p.waitForTimeout(600);
+          const to = await top();
+          t.ok(Math.abs(to - at) < 12, `${key} ${y}: ${at} → ${to}`);
+        }
+      }
+    }
+  },
   async '켜지는 사이에 연 문서를 처음 화면으로 덮지 않는다'(t) {
     let go;
     await t.ctx.route('**/api/win', async r => { if (r.request().postData().includes('hello')) await new Promise(ok => { go = ok; }); await r.continue(); });

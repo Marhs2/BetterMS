@@ -273,7 +273,7 @@ module.exports = {
     // 파일에 적힌 150행은 너무 많아 열만 고정한다.
     t.deepEqual(await held(), [false, true]);
     await go(p, 'B190');
-    t.ok((await rows(p)).includes(190));
+    await t.until(p, () => [...document.querySelectorAll('.ly.left .hh')].some(h => h.textContent === '190'));
     await run(p, '여기서 틀 고정');
     t.match(await p.locator('.toast').last().innerText(), /고정하지 않았습니다/);
     await go(p, 'B11');

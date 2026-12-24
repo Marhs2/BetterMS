@@ -160,7 +160,8 @@ $many = '보고서.docx', '매출.xlsx', '발표.pptx'
 foreach ($f in $many) { Start-Process $exe -ArgumentList "`"$samples\$f`"" }
 Until '하나만 남아야 한다' { @(Get-Process betterms -ErrorAction SilentlyContinue).Count -eq 1 }
 $app = Get-Process betterms
-Until '창이 떠야 한다' { $app.Refresh(); $app.MainWindowHandle -ne 0 }
+# 본 창보다 먼저 생기는 숨은 창(한 번만 켜지게 하는 것)을 본 창으로 알지 않도록 제목까지 본다.
+Until '창이 떠야 한다' { $app.Refresh(); $app.MainWindowTitle -like '*BetterMS' }
 foreach ($f in $many) { Check "한꺼번에 연 $f" $f }
 Shot '6-many'
 $app.CloseMainWindow() | Out-Null

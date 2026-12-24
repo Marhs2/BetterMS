@@ -60,7 +60,8 @@ export async function frame(el, { side, fit = 'width', unit = '쪽', tools = '',
     track();
   };
   const reflow = () => { root.style.transform = ''; c.flow(z); h = root.scrollHeight; size(); };
-  const refit = o => { if (mode || c.flow) setZoom(mode ? fitted() : z, o); };
+  // 저절로 맞출 때는 보던 첫 줄을 지킨다. 가운데를 지키면 줄었다 커지는 사이에 맨 위에 있던 문서도 밀려 내려간다.
+  const refit = o => { if (mode || c.flow) setZoom(mode ? fitted() : z, { y: PAD, ...o }); };
   const setMode = m => { mode = m; first = false; refit(); };
 
   // ───────── 자리 ─────────
