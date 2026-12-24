@@ -1,0 +1,136 @@
+"""샘플 문서 생성기. pip install python-docx openpyxl python-pptx pillow"""
+import io, datetime, pathlib
+from PIL import Image, ImageDraw
+
+HERE = pathlib.Path(__file__).parent
+
+def picture():
+    im = Image.new("RGB", (480, 270), "#dfeaf7"); d = ImageDraw.Draw(im)
+    d.polygon([(0, 270), (150, 90), (260, 220), (350, 130), (480, 270)], fill="#1f5fd0"); d.ellipse((370, 30, 430, 90), fill="#f2b33d")
+    b = io.BytesIO(); im.save(b, "PNG"); b.seek(0); return b
+
+def docx():
+    from docx import Document
+    from docx.shared import Pt, Cm, RGBColor
+    from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_TAB_ALIGNMENT, WD_TAB_LEADER
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+    d = Document()
+    st = d.styles["Normal"]; st.font.name = "맑은 고딕"; st.font.size = Pt(10.5)
+    st.element.rPr.rFonts.set(qn("w:eastAsia"), "맑은 고딕")
+    s = d.sections[0]; s.page_width, s.page_height = Cm(21), Cm(29.7)
+    s.header.paragraphs[0].text = "2026년 하반기 운영 보고"
+    f = s.footer.paragraphs[0]; f.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    def field(p, instr):
+        for t, x in (("begin", None), (None, instr), ("separate", None), ("txt", "9"), ("end", None)):
+            r = p.add_run()._r
+            if t == "txt": e = OxmlElement("w:t"); e.text = x
+            elif t: e = OxmlElement("w:fldChar"); e.set(qn("w:fldCharType"), t)
+            else: e = OxmlElement("w:instrText"); e.text = x
+            r.append(e)
+    field(f, "PAGE"); f.add_run(" / "); field(f, "NUMPAGES")
+    d.add_heading("하반기 운영 보고서", 0)
+    p = d.add_paragraph("이 문서는 "); p.add_run("굵게").bold = True; p.add_run(", "); p.add_run("기울임").italic = True
+    p.add_run(", "); r = p.add_run("빨간 밑줄"); r.underline = True; r.font.color.rgb = RGBColor(0xC0, 0, 0)
+    p.add_run(" 서식과 H"); r = p.add_run("2"); r.font.subscript = True; p.add_run("O, x"); r = p.add_run("2"); r.font.superscript = True; p.add_run(" 를 담고 있다.")
+    for t, n in (("1. 개요", 1), ("2. 분기별 실적", 2), ("3. 다음 단계", 4)):
+        p = d.add_paragraph(t + "\t" + str(n)); p.paragraph_format.tab_stops.add_tab_stop(Cm(14.6), WD_TAB_ALIGNMENT.RIGHT, WD_TAB_LEADER.DOTS)
+    d.add_heading("개요", 1)
+    body = "창고 세 곳의 입출고 기록을 하나로 합치면서 재고 차이를 찾는 데 걸리던 시간이 줄었다. 이전에는 지점마다 다른 양식을 썼기 때문에 월말마다 담당자가 숫자를 옮겨 적어야 했다. 지금은 같은 표를 함께 쓴다. "
+    for i in range(4): d.add_paragraph(body * 3).alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+    for t in ("입고 기록 통합", "출고 승인 절차 정리", "월말 점검 자동화"): d.add_paragraph(t, style="List Bullet")
+    for t in ("담당자 지정", "양식 배포", "교육"): d.add_paragraph(t, style="List Number")
+    d.add_picture(picture(), width=Cm(9)); d.paragraphs[-1].alignment = WD_ALIGN_PARAGRAPH.CENTER
+    d.add_heading("분기별 실적", 1)
+    t = d.add_table(rows=1, cols=4); t.style = "Light Grid Accent 1"
+    for c, x in zip(t.rows[0].cells, ("지점", "3분기", "4분기", "증감")): c.text = x
+    for row in (("서울", "1,240", "1,385", "+145"), ("부산", "980", "1,012", "+32"), ("광주", "610", "588", "-22")):
+        for c, x in zip(t.add_row().cells, row): c.text = x
+    m = d.add_table(rows=3, cols=3); m.style = "Table Grid"
+    m.cell(0, 0).merge(m.cell(0, 1)).text = "가로 병합"; m.cell(1, 0).merge(m.cell(2, 0)).text = "세로 병합"; m.cell(2, 2).text = "끝"
+    d.add_heading("세부 내용", 2)
+    for i in range(9): d.add_paragraph(body * 3)
+    d.add_page_break()
+    d.add_heading("다음 단계", 1); d.add_paragraph("쪽 나누기 뒤의 문단이다.")
+    d.save(HERE / "보고서.docx")
+
+def xlsx():
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+    from openpyxl.chart import BarChart, LineChart, PieChart, Reference
+    from openpyxl.worksheet.table import Table, TableStyleInfo
+    from openpyxl.formatting.rule import ColorScaleRule, DataBarRule, CellIsRule
+    wb = Workbook(); ws = wb.active; ws.title = "매출"
+    ws.merge_cells("A1:F1"); ws["A1"] = "2026년 지점별 매출"; ws["A1"].font = Font(name="맑은 고딕", size=16, bold=True, color="FFFFFF")
+    ws["A1"].fill = PatternFill("solid", fgColor="0E7A48"); ws["A1"].alignment = Alignment(horizontal="center", vertical="center"); ws.row_dimensions[1].height = 32
+    head = ["날짜", "지점", "수량", "단가", "금액", "달성률"]
+    thin = Side(style="thin", color="888888")
+    for i, h in enumerate(head, 1):
+        c = ws.cell(2, i, h); c.font = Font(bold=True); c.fill = PatternFill("solid", fgColor="DDEFE5"); c.border = Border(bottom=thin, top=thin); c.alignment = Alignment(horizontal="center")
+    shops = ["서울", "부산", "광주", "대전"]
+    for r in range(3, 403):
+        q, u = 40 + (r * 37) % 160, 1200 + (r * 53) % 900
+        for i, (v, f) in enumerate(((datetime.date(2026, 1, 1) + datetime.timedelta(r - 3), "yyyy-mm-dd"), (shops[r % 4], None), (q, "#,##0"), (u, '"₩"#,##0'), (q * u, '"₩"#,##0'), (q / 160, "0.0%")), 1):
+            c = ws.cell(r, i, v)
+            if f: c.number_format = f
+    ws.freeze_panes = "B3"
+    for c, w in zip("ABCDEF", (12.5, 9, 9, 11, 14, 10)): ws.column_dimensions[c].width = w
+    ws.conditional_formatting.add("C3:C402", DataBarRule("min", None, "max", None, "63BE7B"))
+    ws.conditional_formatting.add("F3:F402", ColorScaleRule(start_type="min", start_color="F8696B", mid_type="percentile", mid_value=50, mid_color="FFEB84", end_type="max", end_color="63BE7B"))
+    ws.conditional_formatting.add("E3:E402", CellIsRule(operator="greaterThan", formula=["300000"], font=Font(color="9C0006", bold=True)))
+    w2 = wb.create_sheet("분기 요약")
+    rows = [("분기", "서울", "부산", "광주"), ("1분기", 420, 310, 180), ("2분기", 515, 295, 240), ("3분기", 480, 360, 265), ("4분기", 610, 402, 251)]
+    for r in rows: w2.append(r)
+    t = Table(displayName="요약", ref="A1:D5"); t.tableStyleInfo = TableStyleInfo(name="TableStyleMedium7", showRowStripes=True); w2.add_table(t)
+    data, cats = Reference(w2, min_col=2, max_col=4, min_row=1, max_row=5), Reference(w2, min_col=1, min_row=2, max_row=5)
+    for cls, at, title in ((BarChart, "F1", "분기별 매출"), (LineChart, "F17", "추세")):
+        c = cls(); c.title = title; c.add_data(data, titles_from_data=True); c.set_categories(cats); c.height, c.width = 7.5, 14; w2.add_chart(c, at)
+    p = PieChart(); p.title = "서울 분기 비중"; p.add_data(Reference(w2, min_col=2, min_row=1, max_row=5), titles_from_data=True); p.set_categories(cats); p.height, p.width = 7.5, 11; w2.add_chart(p, "O1")
+    w2["A8"] = "긴 글자는 옆 칸이 비어 있으면 넘쳐서 보인다"; w2["A9"] = "잘리는 긴 글자입니다"; w2["B9"] = 1
+    w2["A10"] = "줄바꿈이 켜진 셀은 칸 안에서 줄을 바꾼다"; w2["A10"].alignment = Alignment(wrap_text=True, vertical="top"); w2.row_dimensions[10].height = 66
+    w2["A11"] = "=SUM(B2:B5)"
+    wb.save(HERE / "매출.xlsx")
+
+def pptx():
+    from pptx import Presentation
+    from pptx.util import Inches, Pt, Emu
+    from pptx.dml.color import RGBColor
+    from pptx.enum.shapes import MSO_SHAPE as M, MSO_CONNECTOR
+    from pptx.enum.text import PP_ALIGN, MSO_ANCHOR
+    from pptx.chart.data import CategoryChartData
+    from pptx.enum.chart import XL_CHART_TYPE as X, XL_LEGEND_POSITION
+    p = Presentation(); p.slide_width, p.slide_height = Inches(13.333), Inches(7.5)
+    blank = p.slide_layouts[6]
+    def text(s, x, y, w, h, t, size=20, bold=False, color="222222", align=None):
+        b = s.shapes.add_textbox(Inches(x), Inches(y), Inches(w), Inches(h)); f = b.text_frame; f.word_wrap = True; f.text = t
+        r = f.paragraphs[0].runs[0]; r.font.size, r.font.bold, r.font.color.rgb = Pt(size), bold, RGBColor.from_string(color)
+        if align: f.paragraphs[0].alignment = align
+        return b
+    s = p.slides.add_slide(blank); f = s.background.fill; f.gradient(); f.gradient_angle = 45
+    f.gradient_stops[0].color.rgb, f.gradient_stops[1].color.rgb = RGBColor(0xC4, 0x46, 0x1D), RGBColor(0x5A, 0x1A, 0x2E)
+    text(s, 1, 2.6, 11, 1.4, "2027 제품 계획", 54, True, "FFFFFF"); text(s, 1, 4, 11, .8, "제품팀 정기 발표", 24, False, "FFE3D6")
+    s = p.slides.add_slide(p.slide_layouts[1]); s.shapes.title.text = "이번 분기에 할 일"
+    tf = s.placeholders[1].text_frame; tf.text = "검색 속도 개선"
+    for t, l in (("색인 구조 교체", 1), ("응답 시간 측정", 1), ("모바일 화면 정리", 0), ("결제 오류 안내 문구 수정", 0)):
+        q = tf.add_paragraph(); q.text, q.level = t, l
+    s = p.slides.add_slide(blank); text(s, .6, .4, 12, .8, "도형", 32, True)
+    kinds = (M.ROUNDED_RECTANGLE, M.OVAL, M.CHEVRON, M.HEXAGON, M.STAR_5_POINT, M.CLOUD, M.HEART, M.RIGHT_ARROW, M.CAN, M.CUBE, M.DONUT, M.GEAR_6)
+    for i, k in enumerate(kinds):
+        a = s.shapes.add_shape(k, Inches(.7 + i % 6 * 2.05), Inches(1.5 + i // 6 * 2.1), Inches(1.7), Inches(1.5)); a.fill.solid(); a.fill.fore_color.rgb = RGBColor.from_string(("C4461D", "1F5FD0", "0E7A48")[i % 3]); a.line.fill.background()
+        a.text_frame.text = str(i + 1)
+    c = s.shapes.add_connector(MSO_CONNECTOR.STRAIGHT, Inches(1), Inches(6.4), Inches(12), Inches(6.4)); c.line.width = Pt(3)
+    from lxml import etree
+    ln = c.line._get_or_add_ln(); etree.SubElement(ln, "{http://schemas.openxmlformats.org/drawingml/2006/main}tailEnd", type="triangle")
+    s = p.slides.add_slide(blank); text(s, .6, .4, 12, .8, "실적", 32, True)
+    cd = CategoryChartData(); cd.categories = ["1분기", "2분기", "3분기", "4분기"]; cd.add_series("온라인", (42, 51, 48, 66)); cd.add_series("매장", (31, 29, 36, 40))
+    ch = s.shapes.add_chart(X.COLUMN_CLUSTERED, Inches(.6), Inches(1.4), Inches(6), Inches(5.4), cd).chart; ch.has_legend = True; ch.legend.position = XL_LEGEND_POSITION.BOTTOM; ch.legend.include_in_layout = False
+    g = CategoryChartData(); g.categories = ["국내", "일본", "미국"]; g.add_series("비중", (.52, .28, .2))
+    ch = s.shapes.add_chart(X.DOUGHNUT, Inches(7), Inches(1.4), Inches(5.6), Inches(3), g).chart; ch.plots[0].has_data_labels = True; ch.plots[0].data_labels.show_percentage = True; ch.plots[0].data_labels.show_value = False
+    t = s.shapes.add_table(3, 3, Inches(7), Inches(4.7), Inches(5.6), Inches(1.8)).table
+    for r, row in enumerate((("지역", "목표", "실적"), ("국내", "100", "112"), ("일본", "60", "54"))):
+        for c_, v in enumerate(row): t.cell(r, c_).text = v
+    s = p.slides.add_slide(blank); pic = s.shapes.add_picture(picture(), Inches(0), Inches(0), Inches(7.2), Inches(7.5)); pic.crop_left, pic.crop_right = .2, .26
+    text(s, 7.8, 2.6, 5, 1, "감사합니다", 44, True); b = text(s, 7.8, 3.8, 5, 1, "질문은 메일로 받습니다", 20); b.rotation = -3
+    p.save(HERE / "발표.pptx")
+
+docx(); xlsx(); pptx()

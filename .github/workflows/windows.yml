@@ -1,0 +1,36 @@
+name: Windows
+
+on:
+  push:
+    branches: ["**"]
+    paths-ignore: ["**.md"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: windows-${{ hashFiles('Cargo.lock') }}
+      - run: cargo test --release
+      - run: npx --yes @tauri-apps/cli@2 build
+      # 진짜 창을 띄워 찍는다. 두 번째 실행은 같은 창의 탭으로 열려야 한다.
+      - name: 실행 화면 확인
+        run: ./tests/smoke.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: BetterMS
+          path: |
+            target/release/betterms.exe
+            target/release/bundle/nsis/*.exe
+            smoke/*

@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>BetterMS</title>
+<link rel="stylesheet" href="/app.css">
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+<svg hidden>
+  <symbol id="i-docx" viewBox="0 0 20 24"><path class="p" d="M2 1h11l5 5v16a1 1 0 0 1-1 1H2a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1z"/><path class="k" d="M5 10h10M5 14h10M5 18h6"/></symbol>
+  <symbol id="i-xlsx" viewBox="0 0 20 24"><path class="p" d="M2 1h11l5 5v16a1 1 0 0 1-1 1H2a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1z"/><path class="k" d="M5 10h10v9H5zM5 14.5h10M10 10v9"/></symbol>
+  <symbol id="i-pptx" viewBox="0 0 20 24"><path class="p" d="M2 1h11l5 5v16a1 1 0 0 1-1 1H2a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1z"/><path class="k" d="M4.5 10h11v7h-11zM10 17v3"/></symbol>
+  <symbol id="i-pdf" viewBox="0 0 20 24"><path class="p" d="M2 1h11l5 5v16a1 1 0 0 1-1 1H2a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1z"/><path class="k" d="M6 19v-8h4a2.5 2.5 0 0 1 0 5H6"/></symbol>
+  <symbol id="i-image" viewBox="0 0 20 24"><path class="p" d="M2 1h11l5 5v16a1 1 0 0 1-1 1H2a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1z"/><path class="k" d="M4 19l4-6 3 4 2-2 3 4zM12.5 10.5h.01"/></symbol>
+  <symbol id="i-text" viewBox="0 0 20 24"><path class="p" d="M2 1h11l5 5v16a1 1 0 0 1-1 1H2a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1z"/><path class="k" d="M5 11h10M10 11v8"/></symbol>
+  <symbol id="i-x" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></symbol>
+  <symbol id="i-minus" viewBox="0 0 16 16"><path d="M3 8h10"/></symbol>
+  <symbol id="i-max" viewBox="0 0 16 16"><path d="M3.5 3.5h9v9h-9z"/></symbol>
+  <symbol id="i-split" viewBox="0 0 16 16"><path d="M2 3h12v10H2zM8 3v10"/></symbol>
+  <symbol id="i-theme" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M8 2.5v11a5.5 5.5 0 0 0 0-11z" fill="currentColor"/></symbol>
+  <symbol id="i-list" viewBox="0 0 16 16"><path d="M2 4h12M5 8h9M5 12h9"/></symbol>
+  <symbol id="i-play" viewBox="0 0 16 16"><path d="M5 3l8 5-8 5z" fill="currentColor"/></symbol>
+  <symbol id="i-fit" viewBox="0 0 16 16"><path d="M2 5V2h3M14 5V2h-3M2 11v3h3M14 11v3h-3"/></symbol>
+  <symbol id="i-find" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4"/><path d="M10 10l4 4"/></symbol>
+</svg>
+
+<header id="bar">
+  <button id="home" title="처음 화면" aria-label="처음 화면">BetterMS</button>
+  <div id="tabs" role="tablist" aria-label="열린 문서"><span class="glide" aria-hidden="true"></span></div>
+  <button class="ib" id="add" title="파일 열기 (Ctrl+O)" aria-label="파일 열기"><svg><use href="#i-plus"/></svg></button>
+  <div class="drag"></div>
+  <button class="ib" id="split" aria-pressed="false" aria-label="나란히 보기" title="나란히 보기" disabled><svg><use href="#i-split"/></svg></button>
+  <button class="ib" id="theme" title="밝게 / 어둡게" aria-label="밝게 / 어둡게"><svg><use href="#i-theme"/></svg></button>
+  <div id="win" hidden>
+    <button data-op="min" aria-label="최소화"><svg><use href="#i-minus"/></svg></button>
+    <button data-op="max" aria-label="최대화"><svg><use href="#i-max"/></svg></button>
+    <button data-op="close" aria-label="닫기"><svg><use href="#i-x"/></svg></button>
+  </div>
+</header>
+
+<main id="stage">
+  <section id="start">
+    <button id="drop">
+      <span class="fan" aria-hidden="true">
+        <span class="sheet x"><i></i></span>
+        <span class="sheet p"><i></i></span>
+        <span class="sheet d"><i></i></span>
+      </span>
+      <strong>파일을 여기에 놓으세요</strong>
+      <span class="how">눌러서 고르기 <kbd>Ctrl</kbd> <kbd>O</kbd></span>
+    </button>
+    <div id="recent">
+      <h1>최근 문서</h1>
+      <ol></ol>
+      <p class="none">연 문서가 여기에 쌓입니다.<br>Word, Excel, PowerPoint, PDF, CSV, 이미지, 텍스트를 열 수 있습니다.</p>
+    </div>
+  </section>
+</main>
+
+<div id="show" hidden tabindex="-1" role="dialog" aria-label="발표 화면"><div class="screen"></div><div class="prog"><i></i></div><output></output></div>
+<div id="toast" role="alert"></div>
+</body>
+</html>

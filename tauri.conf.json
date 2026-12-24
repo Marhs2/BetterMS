@@ -1,0 +1,21 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "BetterMS",
+  "identifier": "com.betterms.viewer",
+  "app": { "windows": [], "security": { "csp": null } },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "icon": ["icons/icon.ico"],
+    "category": "Productivity",
+    "shortDescription": "Word, Excel, PowerPoint 문서를 한 창에서 보는 뷰어",
+    "resources": ["THIRD_PARTY.md"],
+    "windows": {
+      "nsis": {
+        "installerIcon": "icons/icon.ico",
+        "languages": ["Korean", "English"],
+        "installerHooks": "installer.nsh"
+      }
+    }
+  }
+}
