@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="ko" class="dark" data-kind="pptx">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>발표자 보기</title>
+<link rel="stylesheet" href="/app.css">
+<link rel="stylesheet" href="/doc.css">
+<link rel="stylesheet" href="/show.css">
+<link rel="stylesheet" href="/aside.css">
+<script type="module" src="/aside.js"></script>
+</head>
+<body>
+<header>
+  <div class="watch"><time id="spent" aria-label="지난 시간">0:00</time><button class="btn" id="hold">멈춤</button><button class="btn" id="zero">처음부터</button></div>
+  <output id="no"></output>
+  <time id="clock" aria-label="지금 시각"></time>
+</header>
+<main>
+  <section id="here" aria-label="지금 슬라이드"><div class="frame"></div></section>
+  <section id="next" aria-label="다음"><h2>다음</h2><div class="frame"></div></section>
+  <section id="notes" aria-label="노트"><header><h2>노트</h2><button class="ib less" title="글자 작게 (Ctrl+-)" aria-label="노트 글자 작게">가−</button><button class="ib more" title="글자 크게 (Ctrl++)" aria-label="노트 글자 크게">가+</button></header><div class="text" tabindex="0"></div></section>
+</main>
+<footer></footer>
+<div id="say" role="status"></div>
+<div id="wait"><p>발표 창을 기다리는 중입니다</p></div>
+</body>
+</html>

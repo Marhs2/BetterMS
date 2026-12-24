@@ -129,7 +129,7 @@ fn node(dc: &Dc, el: &El, tf: Tf, grp: Option<&El>, fixed: Option<(f64, f64)>) -
                 sx: if cw > 0.0 { x.w / cw } else { 1.0 },
                 sy: if chh > 0.0 { x.h / chh } else { 1.0 },
             };
-            format!("<div class=\"sp\" style=\"{}\">{}</div>", box_css(&x, true), tree_in(dc, el, inner, pr))
+            format!("<div class=\"sp\"{} style=\"{}\">{}{}</div>", mark(el, "data-s"), box_css(&x, true), tree_in(dc, el, inner, pr), hot(dc, el))
         }
         "graphicFrame" => {
             let Some(x) = place(el.c("xfrm").and_then(xfrm)) else { return String::new() };
@@ -157,7 +157,76 @@ fn graphic(dc: &Dc, el: &El, x: Xf) -> String {
     } else {
         String::new()
     };
-    format!("<div class=\"sp\" style=\"{}\">{body}</div>", box_css(&x, false))
+    format!("<div class=\"sp\"{} style=\"{}\">{body}</div>", mark(el, "data-s"), box_css(&x, false))
+}
+
+/// 슬라이드 해석기가 움직이는 도형·문단에 달아 둔 표시를 HTML 속성으로 옮긴다.
+fn mark(el: &El, name: &str) -> String {
+    el.a(name).map(|v| format!(" {name}=\"{}\"", esc(v))).unwrap_or_default()
+}
+
+/// 누르면 갈 곳을 `<a>`의 속성으로. 슬라이드 사이의 이동은 `data-go`에 적고 화면이 처리한다.
+fn link(dc: &Dc, h: &El) -> Option<String> {
+    let jump = match h.a("action").and_then(|a| a.strip_prefix("ppaction://hlinkshowjump?jump=")) {
+        Some("nextslide") => "next",
+        Some("previousslide") => "prev",
+        Some("firstslide") => "first",
+        Some("lastslide") => "last",
+        Some("lastslideviewed") => "back",
+        Some("endshow") => "end",
+        _ => "",
+    };
+    let rel = dc.target(h.a("r:id"));
+    let (href, go) = match rel {
+        _ if !jump.is_empty() => ("#", jump),
+        Some(r) if r.external && !r.target.starts_with('#') => (r.target.as_str(), ""),
+        Some(r) if r.kind == "slide" => ("#", r.target.rsplit('/').next()?),
+        _ => return None,
+    };
+    let go = if go.is_empty() { String::new() } else { format!(" data-go=\"{}\"", esc(go)) };
+    let tip = h.a("tooltip").filter(|t| !t.is_empty()).unwrap_or(if href == "#" { "" } else { href });
+    let tip = if tip.is_empty() { String::new() } else { format!(" title=\"{}\"", esc(tip)) };
+    Some(format!("href=\"{}\"{go}{tip}", esc(href)))
+}
+
+/// 도형 전체에 걸린 링크: 도형 위에 투명한 `<a>`를 덮는다.
+fn hot(dc: &Dc, el: &El) -> String {
+    let pr = el.kids.iter().find_map(|k| k.c("cNvPr"));
+    let Some(a) = pr.and_then(|p| link(dc, p.c("hlinkClick")?)) else { return String::new() };
+    format!("<a class=\"hot\" {a} aria-label=\"{}\"></a>", esc(label(el)))
+}
+
+/// 그림 설명, 없으면 도형 이름.
+fn label(el: &El) -> &str {
+    let pr = el.kids.iter().find_map(|k| k.c("cNvPr"));
+    pr.and_then(|p| p.a("descr").filter(|d| !d.is_empty()).or(p.a("name"))).unwrap_or("링크")
+}
+
+/// 그림 자리에 든 영상·소리. 그림은 아래에 그대로 두고 재생기를 위에 얹는다.
+fn media(dc: &Dc, el: &El) -> Option<String> {
+    let nv = el.at("nvPicPr/nvPr")?;
+    let f = nv.kids.iter().find(|k| matches!(k.name.as_str(), "videoFile" | "quickTimeFile" | "audioFile" | "wavAudioFile"))?;
+    let embed = nv.find("media").and_then(|m| dc.target(m.a("r:embed")));
+    let rel = embed.or_else(|| dc.target(f.a("r:link").or(f.a("r:embed"))))?;
+    let tag = if f.name.contains("udio") { "audio" } else { "video" };
+    let what = if tag == "audio" { "소리" } else { "영상" };
+    let name = esc(label(el));
+    if rel.external {
+        let web = rel.target.starts_with("http://") || rel.target.starts_with("https://");
+        return Some(if web {
+            format!("<a class=\"hot\" href=\"{0}\" title=\"{0}\" aria-label=\"{name}\"><span class=\"nomedia\">인터넷 {what} 열기</span></a>", esc(&rel.target))
+        } else {
+            format!("<span class=\"nomedia\">{what} 파일이 문서 안에 들어 있지 않아 재생할 수 없습니다</span>")
+        });
+    }
+    let ext = rel.target.rsplit('.').next().unwrap_or("");
+    if crate::media_mime(ext).is_none() {
+        return Some(format!("<span class=\"nomedia\" data-app>{} {what}은 여기서 재생할 수 없습니다</span>", esc(&ext.to_uppercase())));
+    }
+    // 영상은 시작해야 조작 막대가 나온다. 그 전에는 아래의 그림과 재생 단추가 보인다.
+    let controls = if tag == "audio" { " controls" } else { "" };
+    let src = dc.pkg.media_url(&rel.target);
+    Some(format!("<{tag}{controls} preload=\"none\" src=\"{src}\" aria-label=\"{name}\"></{tag}><button class=\"run\" aria-label=\"{what} 재생: {name}\"></button>"))
 }
 
 /// SmartArt는 Office가 함께 저장해 둔 도형 버전(`diagramDrawing`)을 그린다.
@@ -266,7 +335,7 @@ fn shape(dc: &Dc, el: &El, x: Xf, sp_pr: &[&El], inh: &Inherit, grp: Option<&El>
         (h, v) => format!("transform:scale({},{});", if h { -1 } else { 1 }, if v { -1 } else { 1 }),
     };
 
-    let mut out = format!("<div class=\"sp\" style=\"{}\">", box_css(&x, false));
+    let mut out = format!("<div class=\"sp\"{} style=\"{}\">", mark(el, "data-s"), box_css(&x, false));
     if !body.is_empty() {
         let alt = el.kids.iter().find_map(|k| k.c("cNvPr")).and_then(|c| c.a("descr")).unwrap_or("");
         let role = if is_pic { format!(" role=\"img\" aria-label=\"{}\"", esc(alt)) } else { " aria-hidden=\"true\"".into() };
@@ -295,6 +364,10 @@ fn shape(dc: &Dc, el: &El, x: Xf, sp_pr: &[&El], inh: &Inherit, grp: Option<&El>
         if !html.is_empty() {
             let _ = write!(out, "{}{html}</div></div>", text_box_open(&bp, area, x.fv));
         }
+    }
+    out += &hot(dc, el);
+    if is_pic {
+        out += &media(dc, el).unwrap_or_default();
     }
     out + "</div>"
 }
@@ -746,7 +819,8 @@ fn paragraph(
     };
     let _ = write!(
         out,
-        "<p style=\"margin:{:.2}px 0 {:.2}px;padding-left:{mar:.2}px;text-indent:{ind:.2}px;line-height:{line};font-size:{fs:.2}px;{align}{}\">",
+        "<p{} style=\"margin:{:.2}px 0 {:.2}px;padding-left:{mar:.2}px;text-indent:{ind:.2}px;line-height:{line};font-size:{fs:.2}px;{align}{}\">",
+        mark(p, "data-p"),
         space("spcBef").unwrap_or(0.0),
         space("spcAft").unwrap_or(0.0),
         if is_true(attr(pp, "rtl")) { "direction:rtl;" } else { "" }
@@ -805,11 +879,10 @@ fn paragraph(
         };
         let mut css = format!("font-size:{:.2}px;", size(&c));
         css += &run_css(dc, &c);
-        let href = c.first().and_then(|p| p.c("hlinkClick")).and_then(|h| dc.target(h.a("r:id"))).filter(|r| r.external);
-        match href {
+        match r.at("rPr/hlinkClick").and_then(|h| link(dc, h)) {
             Some(l) => {
                 let color = dc.theme.scheme("hlink").map(|c| c.css()).unwrap_or_default();
-                let _ = write!(out, "<a href=\"{}\" style=\"{css}color:{color};text-decoration:underline\">{}</a>", esc(&l.target), esc(&text));
+                let _ = write!(out, "<a {l} style=\"{css}color:{color};text-decoration:underline\">{}</a>", esc(&text));
             }
             None => {
                 let _ = write!(out, "<span style=\"{css}\">{}</span>", esc(&text));
@@ -947,7 +1020,7 @@ fn table(dc: &Dc, t: &El) -> String {
             css += match tcpr.and_then(|p| p.a("anchor")) {
                 Some("ctr") => "vertical-align:middle;",
                 Some("b") => "vertical-align:bottom;",
-                _ => "",
+                _ => "vertical-align:top;",
             };
             // 표 스타일의 글자색·굵기를 가상의 lstStyle로 넣는다.
             let color = parts.iter().find_map(|p| dc.theme.color(p.c("tcTxStyle")?, None)).map(|c| level_color(&c));

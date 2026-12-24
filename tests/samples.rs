@@ -53,6 +53,23 @@ fn powerpoint() {
 }
 
 #[test]
+fn powerpoint_show() {
+    let v = open("발표연습.pptx");
+    let s = &v["slides"];
+    assert_eq!(v["sections"], json!([{ "name": "도입", "at": 0 }, { "name": "본론", "at": 2 }]), "{v}");
+    assert_eq!(s[1]["steps"].as_array().map(Vec::len), Some(3));
+    assert_eq!((&s[1]["trans"], &s[2]["auto"], &s[3]["hidden"]), (&json!("push-l"), &json!(true), &json!(true)));
+    assert_eq!((&s[1]["comments"][1]["re"], &s[5]["comments"][0]["who"]), (&json!(true), &json!("김하늘")));
+    assert!(s[0]["notes"].as_str().unwrap().starts_with("첫인사"));
+    // 영상은 재생할 수 있는 형식으로만 나가고, 실행되지 않는 응답으로 온다.
+    let html = s[4]["html"].as_str().unwrap();
+    let src = html.split("<video").nth(1).and_then(|t| t.split("src=\"").nth(1)?.split('"').next()).expect("영상 주소");
+    let r = betterms::handle(src, b"");
+    assert_eq!((r.status, r.mime), (200, "video/webm"));
+    assert!(r.csp.contains("sandbox") && html.contains("WMV 영상은"));
+}
+
+#[test]
 fn bad_files_become_messages() {
     for name in ["없는 파일.docx", "옛날.xls"] {
         assert!(open(name)["error"].is_string(), "{name}");

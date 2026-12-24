@@ -91,7 +91,12 @@ fn draw(x: &El, theme: &Theme, w: f64, h: f64) -> Option<String> {
     }
 
     let ink = "#595959";
-    let fs = (w.min(h * 1.6) / 36.0).clamp(9.0, 13.0);
+    // 파일에 적힌 크기(1/100pt)를 px로. 축, 범례, 차트 전체 순으로 처음 적힌 것을 함께 쓴다.
+    // shortcut: 축과 범례의 크기가 서로 달라도 하나로 그린다. 크기를 따로 준 차트가 어긋나 보이면 나눈다.
+    let size = |e: Option<&El>| e?.a("sz").and_then(num).map(|s| s / 75.0);
+    let own = |e: &El| size(e.at("txPr/p/pPr/defRPr"));
+    let most = (w.min(h) / 9.0).max(6.0);
+    let fs = axes.iter().copied().chain(chart.c("legend")).chain([x]).find_map(own).unwrap_or((w.min(h * 1.6) / 36.0).clamp(9.0, 13.0)).clamp(6.0, most);
     let mut o = format!(
         "<svg class=\"chart\" viewBox=\"0 0 {w:.1} {h:.1}\" font-family=\"{}\" font-size=\"{fs:.1}\" fill=\"{ink}\">",
         font_css(&[&theme.minor.latin, &theme.minor.ea])
@@ -108,8 +113,10 @@ fn draw(x: &El, theme: &Theme, w: f64, h: f64) -> Option<String> {
         (auto && n == 1).then(|| groups[0].series[0].name.clone())
     });
     if let Some(s) = title {
-        let _ = write!(o, "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-size=\"{:.1}\">{}</text>", w / 2.0, t + fs * 1.1, fs * 1.35, esc(&s));
-        t += fs * 2.4;
+        let rich = chart.at("title/tx/rich/p");
+        let ts = rich.and_then(|p| size(p.at("r/rPr")).or(size(p.at("pPr/defRPr")))).or(chart.c("title").and_then(own)).unwrap_or(fs * 1.35).clamp(6.0, most * 1.5);
+        let _ = write!(o, "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-size=\"{ts:.1}\">{}</text>", w / 2.0, t + ts * 0.8, esc(&s));
+        t += ts * 1.2 + fs * 0.8;
     }
 
     // 범례
@@ -273,7 +280,7 @@ fn draw(x: &El, theme: &Theme, w: f64, h: f64) -> Option<String> {
             }
         } else {
             let slot = if horizontal { ph } else { pw } / slots;
-            let need = if horizontal { fs * 1.2 } else { widest(&cats).min(slot * 1.6) + fs * 0.4 };
+            let need = if horizontal { fs * 1.2 } else { widest(&cats).min((slot * 1.6).max(fs * 6.0)) + fs * 0.4 };
             let every = (need / slot).ceil().max(1.0) as usize;
             for (i, c) in cats.iter().enumerate().step_by(every) {
                 let room = if horizontal { (w * 0.4) / fs } else { slot * every as f64 / fs };
@@ -365,6 +372,15 @@ fn draw(x: &El, theme: &Theme, w: f64, h: f64) -> Option<String> {
                 down.fill(0.0);
                 continue;
             }
+            // 거품의 넓이가 값이고, 가장 큰 거품의 지름은 그림판의 1/4이다.
+            if let Some(size) = se.x.c("bubbleSize").map(|b| numbers(Some(b)).0) {
+                let most = g.series.iter().flat_map(|s| numbers(s.x.c("bubbleSize")).0).flatten().fold(0.0, f64::max);
+                let k = g.x.val("bubbleScale").and_then(num).unwrap_or(100.0) / 800.0 * pw.min(ph);
+                for ((x, y, _), v) in pts.iter().zip(&size).filter_map(|(p, v)| (*p).zip(v.filter(|v| *v > 0.0))) {
+                    let _ = write!(o, "<circle cx=\"{x:.1}\" cy=\"{y:.1}\" r=\"{:.1}\" fill=\"{}\" fill-opacity=\".8\"/>", k * (v / most).sqrt(), se.color.css());
+                }
+                continue;
+            }
             let no_line = se.x.at("spPr/ln/noFill").is_some() || g.x.val("scatterStyle") == Some("marker");
             if !no_line {
                 let lw = se.x.at("spPr/ln").and_then(|l| l.num("w")).map_or(2.2, |w| w / 9525.0);
@@ -394,6 +410,13 @@ fn pie(o: &mut String, theme: &Theme, g: &Group, cats: &[String], (l, t, r, b): 
     let (cx, cy, rad) = ((l + r) / 2.0, (t + b) / 2.0, ((r - l).min(b - t) / 2.0 - fs * 0.5).max(1.0));
     let hole = if g.kind == "doughnut" { g.x.val("holeSize").and_then(num).unwrap_or(50.0) / 100.0 } else { 0.0 };
     let rings = if g.kind == "doughnut" { g.series.len().max(1) } else { 1 };
+    // 떼어 놓은 조각이 있으면 그만큼 원을 줄인다.
+    let away = |s: &Series, i: usize| {
+        let own = s.x.cs("dPt").find(|d| d.val("idx").and_then(num) == Some(i as f64)).and_then(|d| d.val("explosion"));
+        own.or(s.x.val("explosion")).and_then(num).unwrap_or(0.0).clamp(0.0, 400.0) / 100.0
+    };
+    let far = g.series.iter().take(rings).flat_map(|s| (0..s.vals.len()).map(move |i| away(s, i))).fold(0.0, f64::max);
+    let rad = rad / (1.0 + far);
     let thick = rad * (1.0 - hole) / rings as f64;
     let start = g.x.val("firstSliceAng").and_then(num).unwrap_or(0.0).to_radians();
     let mut labels = String::new();
@@ -409,6 +432,8 @@ fn pie(o: &mut String, theme: &Theme, g: &Group, cats: &[String], (l, t, r, b): 
         for (i, v) in s.vals.iter().enumerate() {
             let Some(v) = v.map(f64::abs).filter(|v| *v > 0.0) else { continue };
             let sweep = (v / sum * std::f64::consts::TAU).min(std::f64::consts::TAU - 1e-4);
+            let (mid, off) = (a + sweep / 2.0, rad * away(s, i));
+            let (cx, cy) = (cx + off * mid.sin(), cy - off * mid.cos());
             let p = |a: f64, r: f64| format!("{:.2} {:.2}", cx + r * a.sin(), cy - r * a.cos());
             let big = (sweep > std::f64::consts::PI) as u8;
             let e = a + sweep;
@@ -426,7 +451,7 @@ fn pie(o: &mut String, theme: &Theme, g: &Group, cats: &[String], (l, t, r, b): 
                 parts.push(format!("{:.0}%", v / sum * 100.0));
             }
             if !parts.is_empty() && sweep > 0.12 {
-                let (m, lr) = (a + sweep / 2.0, if r0 > 0.0 { (r0 + r1) / 2.0 } else { r1 * 0.68 });
+                let (m, lr) = (mid, if r0 > 0.0 { (r0 + r1) / 2.0 } else { r1 * 0.68 });
                 let ink = if c.luma() < 0.62 { "#fff" } else { "#333" };
                 let _ = write!(labels, "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" fill=\"{ink}\">{}</text>", cx + lr * m.sin(), cy - lr * m.cos() + fs * 0.35, esc(&parts.join(" ")));
             }
@@ -639,5 +664,21 @@ mod tests {
         assert!(s.lo <= -12.0 && s.hi >= 30.0 && s.lo % s.step == 0.0);
         let s = nice(5.0, 5.0, None);
         assert!(s.hi > s.lo);
+    }
+
+    #[test]
+    fn text_size_and_bubbles_come_from_the_file() {
+        let nums = |tag: &str, v: [&str; 2]| format!("<{tag}><numLit><ptCount val=\"2\"/><pt idx=\"0\"><v>{}</v></pt><pt idx=\"1\"><v>{}</v></pt></numLit></{tag}>", v[0], v[1]);
+        let text = |sz: &str| format!("<txPr><p><pPr><defRPr sz=\"{sz}\"/></pPr></p></txPr>");
+        let svg = |sz: &str| {
+            let ser = [nums("xVal", ["1", "2"]), nums("yVal", ["3", "4"]), nums("bubbleSize", ["1", "4"])].concat();
+            let x = format!("<chartSpace><chart><plotArea><bubbleChart><ser>{ser}</ser></bubbleChart></plotArea></chart>{}</chartSpace>", text(sz));
+            draw(&parse_xml(&x).unwrap(), &Theme::default(), 480.0, 360.0).unwrap()
+        };
+        assert!(svg("1800").contains("font-size=\"24.0\""));
+        // 터무니없는 크기는 차트 안에 들어가는 만큼만 따른다.
+        assert!(svg("99999999").contains("font-size=\"40.0\""));
+        let r: Vec<f64> = svg("900").split(" r=\"").skip(1).filter_map(|t| t.split('"').next()?.parse().ok()).collect();
+        assert!(r.len() == 2 && (r[1] / r[0] - 2.0).abs() < 0.01, "{r:?}");
     }
 }
