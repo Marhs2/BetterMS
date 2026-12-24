@@ -6,6 +6,8 @@
 [data-tone=sepia] .txt { --dim: #6b5a43; --edge: #dccfb4; --url: #1b4f9c; }
 [data-tone=grey] .txt { --dim: #4c535e; --edge: #c0c4cb; --url: #174a96; }
 [data-tone=dark] .txt { --dim: #a6aeba; --edge: #3f444e; --url: #9cc2ff; }
+/* 할 일 네모처럼 브라우저가 그리는 것은 앱의 밝기가 아니라 종이의 밝기를 따라야 빈 칸이 채워져 보이지 않는다. */
+[data-tone=sepia] .txt, [data-tone=grey] .txt { color-scheme: light; } [data-tone=dark] .txt { color-scheme: dark; }
 .txt.mono { font: calc(13.5px * var(--z))/1.6 "Cascadia Mono", Consolas, D2Coding, ui-monospace, Menlo, "DejaVu Sans Mono", Pretendard, "Malgun Gothic", monospace; }
 .txt.code { max-width: none; padding: 20px 0; }
 pre.txt > div { content-visibility: auto; contain-intrinsic-size: auto 600px auto calc(var(--r) * 1lh); padding: 0 52px; }
