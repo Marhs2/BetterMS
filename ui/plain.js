@@ -141,7 +141,7 @@ export async function imageView(el, v, d) {
     // 보통 모습 그대로면 남기지 않는다. 사진을 넘겨 보는 동안 다른 문서의 자리가 밀려나지 않는다.
     state: () => turn % 360 || !whole() || d.state ? { ...state(), turn, whole: whole() } : null,
     restore: s => { turn = s.turn ?? 0; view.update(place()); fit(); if (!s.whole) restore(s); },
-    print: () => { const b = box(); return { css: `@page{size:A4 ${b.w > b.h ? 'landscape' : 'portrait'};margin:10mm}`, html: `<div class="photo"><img src="${img.src}" alt="" style="rotate:${turn}deg${turn % 180 ? ';max-width:100vh;max-height:100vw' : ''}"></div>` }; },
+    print: () => { const b = box(); return { css: `@page{size:A4 ${b.w > b.h ? 'landscape' : 'portrait'};margin:10mm}`, html: `<div class="photo"><img src="${img.src}" width="${w}" height="${h}" alt="" style="object-fit:contain;rotate:${turn}deg${turn % 180 ? ';max-width:100vh;max-height:100vw' : ''}"></div>` }; },
   });
 }
 

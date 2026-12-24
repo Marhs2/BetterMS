@@ -270,6 +270,14 @@ module.exports = {
     await t.until(p, () => document.querySelector('#find') && CSS.highlights.get('find')?.size);
     t.equal((await p.locator('#find output').innerText()).split('/')[1], was.split('/')[1]);
   },
+  async '인쇄: 크기가 적히지 않은 SVG도 화면에서 본 크기로 나온다'(t) {
+    const p = await t.open(t.file('a.svg', '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100"><rect width="200" height="100"/></svg>'));
+    await p.evaluate(() => { window.print = () => { window.asked = true; }; });
+    await p.keyboard.press('Control+p');
+    await t.until(p, () => window.asked);
+    await p.emulateMedia({ media: 'print' });
+    t.deepEqual(await p.evaluate(() => { const i = document.querySelector('#print img'); return [i.clientWidth, i.clientHeight]; }), await p.evaluate(() => { const i = document.querySelector('.pic'); return [i.naturalWidth, i.naturalHeight]; }));
+  },
   async '인쇄: 어두운 화면을 옮기지 않고, 끝나면 되돌리고, 잇달아 할 수 있다'(t) {
     const p = await t.open(t.file('보고.txt', lines(100)));
     await p.evaluate(() => {

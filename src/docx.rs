@@ -1229,7 +1229,7 @@ fn line_factor(latin: &str, ea: &str) -> f64 {
 }
 
 /// Office 수식(OMML) → MathML.
-fn math(e: &El) -> String {
+pub(crate) fn math(e: &El) -> String {
     let arg = |n: &str| format!("<mrow>{}</mrow>", e.c(n).map(math).unwrap_or_default());
     let all = || e.kids.iter().map(math).collect::<String>();
     match e.name.as_str() {

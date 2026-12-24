@@ -10,8 +10,8 @@ const LINES = {
 export const pic = n => `<svg class="ln" viewBox="0 0 16 16" aria-hidden="true"><path d="${LINES[n]}"/></svg>`;
 
 // ───────── 슬라이드 한 장 ─────────
-/** 같은 슬라이드를 여러 곳에 그릴 때 그러데이션·자르기의 id가 겹치지 않게 앞말을 붙인다. */
-const own = (html, tag) => html.replace(/(\bid="|url\(#|href="#)/g, `$1${tag}`);
+/** 같은 슬라이드를 여러 곳에 그릴 때 그러데이션·자르기의 id가 겹치지 않게 앞말을 붙인다. 슬라이드의 글은 건드리지 않게 속성만 찾는다. */
+const own = (html, tag) => html.replace(/(\bid="|="url\(#|href="#)/g, `$1${tag}`);
 const PLAYER = /<(video|audio)\b[^>]*><\/\1><button class="run"[^>]*><\/button>/g;
 /** still: 재생기를 빼고 누를 수도 없는, 보기만 하는 그림 (작은 그림, 인쇄, 발표자 창) */
 export const paper = (v, i, tag, { style = '', still } = {}) => `<div class="slide"${still ? ' inert' : ''} style="${style}width:${v.w}px;height:${v.h}px">${own(still ? v.slides[i].html.replace(PLAYER, (_, m) => m === 'video' ? '<i class="run"></i>' : '') : v.slides[i].html, tag)}</div>`;
@@ -42,8 +42,8 @@ export function tune(root, v) {
     if (m.src.startsWith('blob:')) return;
     m.pause();
     m.src = await hold(m.src).catch(() => 'blob:');
-    // 받는 동안 슬라이드를 떠났으면 보이지 않는 곳에서 소리를 내지 않는다.
-    if (m.isConnected && !(S?.veil === 'over' && S.el.contains(m))) m.play().catch(() => {});
+    // 받는 동안 슬라이드를 떠났거나 발표를 시작했으면 보이지 않는 곳에서 소리를 내지 않는다.
+    if (m.isConnected && (!S || S.veil !== 'over' && S.el?.contains(m))) m.play().catch(() => {});
   }, true);
   root.addEventListener('error', e => {
     if (!e.target.matches?.('video, audio')) return;
@@ -157,6 +157,8 @@ export async function present(d, v, view, { first, aside }) {
   S = { d, v, view, at: first ? seen : here, n: 0, veil: '', tool: '', typed: '', ink: new Map(), zoom: { k: 1, x: 0, y: 0 }, moves: [], off: new AbortController(), since: null };
   S.was = S.at;
   S.n = floor(now(), stepped);
+  // 발표에 가려지면 멈출 길이 없다.
+  document.querySelectorAll('video, audio').forEach(m => m.pause());
   const me = S;
   const many = !aside && (await win('screens'))?.n > 1;
   let r = (aside || many) && await win('present', { on: true, force: !!aside });
@@ -394,7 +396,8 @@ function listen() {
   const free = e => !e.target.closest(`${['pen', 'rub'].includes(S.tool) || S.zoom.k > 1 ? '' : 'a, '}video, audio, button, .deskbar, .tiles, .keys`);
   on('pointerdown', e => {
     S.mute = false;
-    if (e.button || !free(e)) return;
+    // 가린 화면에서는 긋거나 지우는 것이 보이지 않는다.
+    if (e.button || S.veil || !free(e)) return;
     from = [e.clientX, e.clientY];
     if (S.tool === 'pen') {
       line = { p: [point(e)], el: document.createElementNS('http://www.w3.org/2000/svg', 'path') };
@@ -432,6 +435,8 @@ function listen() {
       if (e.detail && S && !S.all && !$('.keys', box)) box.focus();
       return;
     }
+    // 누른 링크도 마찬가지다. 펜을 들었으면 누른 자리가 링크로 잡히지 않아 초점을 본다.
+    if (e.detail && document.activeElement.closest('#show a')) box.focus();
     if (S.mute || ['pen', 'rub'].includes(S.tool)) return e.preventDefault();
     if (a) { e.preventDefault(); const to = aim(S.v, a.dataset.go, S.at, S.was); return to == null ? end() : go(to, { by: { next: 1, prev: -1 }[a.dataset.go] }); }
     if ($('.keys', box)) return help();
@@ -500,7 +505,8 @@ async function end() {
     box.hidden = true;
     box.className = box.innerHTML = '';
     to.style.viewTransitionName = 'slide';
-    view.focus();
+    // 발표하는 동안 다른 문서가 열렸으면 그 문서가 앞에 있다.
+    $('.view.cur')?.focus();
   });
   to.style.viewTransitionName = '';
 }
