@@ -1,5 +1,5 @@
 // 쪽이 있는 문서(Word, 한글, PowerPoint, 이미지)가 함께 쓰는 틀: 확대, 쪽 표시, 옆 목록, 자리 기억, 돌아가기.
-import { $, icon, glide, calm, clamp, menu, zoomStop, prefs, setPref, typing, toast } from '/base.js';
+import { $, esc, icon, glide, calm, clamp, menu, zoomStop, prefs, setPref, typing, toast } from '/base.js';
 
 const PAD = 28;
 
@@ -12,7 +12,7 @@ const PAD = 28;
  * side: 'outline' | 'thumbs' | 없음(그림. 끌어서 옮긴다), fit: 'width' | 'page'(처음 확대 방식), unit: 쪽을 부르는 말, tools: 단추 줄 끝에 더할 HTML, range: 확대할 수 있는 범위
  */
 export async function frame(el, { side, fit = 'width', unit = '쪽', tools = '', range = [.1, 4], body }) {
-  el.innerHTML = `<div class="reader"><nav class="side" aria-label="${side === 'thumbs' ? '슬라이드' : '목차'}"><div><span class="glide"></span></div><i class="rz" role="separator" aria-orientation="vertical" aria-label="목록 폭" tabindex="0"></i></nav><div class="desk"><div class="scroll" tabindex="0"><div class="zoomer"><div class="scaled"></div></div></div>
+  el.innerHTML = `<div class="reader"><nav class="side" aria-label="${side === 'thumbs' ? '슬라이드' : '목차'}"><div><span class="glide"></span></div><i class="rz" role="separator" aria-orientation="vertical" aria-label="목록 폭" tabindex="0"></i></nav><div class="desk"><div class="scroll" tabindex="0" role="region" aria-label="${esc(el.ariaLabel)}"><div class="zoomer"><div class="scaled"></div></div></div>
     <div class="dock"><button class="ib list" aria-label="목록" title="옆 목록 (Ctrl+B)" aria-pressed="false">${icon('list')}</button><button class="ib out" aria-label="축소" title="축소 (Ctrl+-)">${icon('minus')}</button><button class="z" title="확대 방식" aria-haspopup="menu"></button><button class="ib in" aria-label="확대" title="확대 (Ctrl++)">${icon('plus')}</button><button class="n" title="${unit}으로 이동 (Ctrl+G)"></button><button class="bk" title="보던 자리로 돌아가기 (Alt+←)" hidden>${icon('up')}돌아가기</button>${tools}</div></div></div>`;
   const sc = $('.scroll', el), zm = $('.zoomer', el), root = $('.scaled', el), nav = $('.side', el), box = nav.firstElementChild, dock = $('.dock', el), n = $('.dock .n', el), list = $('.list', el), bk = $('.bk', el);
   await document.fonts.ready;
@@ -150,7 +150,11 @@ export async function frame(el, { side, fit = 'width', unit = '쪽', tools = '',
     else if (by > 0 && bk.hidden && performance.now() - wheeled < 400) dock.classList.add('off');
     track();
   }, { passive: true });
-  sc.addEventListener('scrollend', () => { aim = null; });
+  sc.addEventListener('scrollend', () => {
+    aim = null;
+    // 찾기나 메모가 다른 곳으로 옮겼으면 아까 가려던 쪽은 잊는다.
+    if (goal != null && Math.abs(sc.scrollTop - clamp(c.tops[goal] * z, 0, sc.scrollHeight - sc.clientHeight)) > 2) { goal = null; track(); }
+  });
   el.addEventListener('pointermove', e => { if (e.movementX || e.movementY) dock.classList.remove('off'); });
 
   // ───────── 자판과 손으로 옮기기 ─────────
