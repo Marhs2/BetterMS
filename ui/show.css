@@ -1,0 +1,16 @@
+#show { position: fixed; inset: 0; z-index: 40; background: #000; outline: 0; cursor: none; }
+#show.move { cursor: default; }
+#show .screen { position: absolute; view-transition-name: slide; }
+#show .slide { transform-origin: 0 0; }
+#show .prog { position: absolute; inset: auto 0 0; height: 3px; opacity: 0; transition: opacity .3s; }
+#show .prog i { display: block; height: 100%; background: #fff; transform-origin: 0 0; transition: transform .45s var(--out); }
+#show output { position: absolute; right: 18px; bottom: 14px; color: #fff; background: #000a; padding: 3px 10px; border-radius: 7px; opacity: 0; transition: opacity .3s; font-variant-numeric: tabular-nums; }
+#show.move .prog, #show.move output { opacity: 1; }
+
+html:active-view-transition-type(next)::view-transition-old(slide) { animation: go-out .5s var(--out) both; }
+html:active-view-transition-type(next)::view-transition-new(slide) { animation: come-in .5s var(--out) both; }
+html:active-view-transition-type(prev)::view-transition-old(slide) { animation: come-in .5s var(--out) reverse both; }
+html:active-view-transition-type(prev)::view-transition-new(slide) { animation: go-out .5s var(--out) reverse both; }
+html:active-view-transition-type(next)::view-transition-new(slide), html:active-view-transition-type(prev)::view-transition-old(slide) { z-index: 1; }
+@keyframes go-out { to { transform: translateX(-22%) scale(.97); filter: brightness(.35); } }
+@keyframes come-in { from { transform: translateX(100%); } }

@@ -1,0 +1,46 @@
+/* ── 시트 ── */
+.book { display: grid; grid-template-rows: 36px minmax(0, 1fr) 40px; min-height: 0; background: var(--surface); }
+.fx { display: flex; align-items: center; border-bottom: 1px solid var(--line); min-width: 0; }
+.fx .at { width: 92px; text-align: center; font-weight: 600; font-variant-numeric: tabular-nums; border-right: 1px solid var(--line); }
+.fx .v { flex: 1; min-width: 0; padding: 0 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; }
+.sc { overflow: auto; outline: 0; background: #fff; color: #000; position: relative; animation: none; }
+.sc:focus-visible { outline: 0; }
+.cv { display: grid; position: relative; background: #fff; }
+.ly { grid-area: 1/1; overflow: hidden; position: relative; }
+.ly.top, .ly.cor { position: sticky; top: 0; align-self: start; z-index: 3; }
+.ly.left, .ly.cor { position: sticky; left: 0; justify-self: start; z-index: 3; }
+.ly.cor { z-index: 4; }
+.ly.top, .ly.left, .ly.cor { background: #fff; }
+.ly.fr { box-shadow: 1px 0 #a9b0ba; } .ly.fb { box-shadow: 0 1px #a9b0ba; } .ly.fr.fb { box-shadow: 1px 1px #a9b0ba; }
+.gl { position: absolute; background: #e2e4e8; pointer-events: none; }
+.c { position: absolute; display: flex; align-items: flex-end; padding: 0 3px; white-space: pre; overflow: hidden; line-height: 1.25; border: 0 solid #0000; font-family: "Malgun Gothic", Pretendard, sans-serif; font-size: 14.67px; }
+.c.k1 { justify-content: flex-end; text-align: right; font-variant-numeric: tabular-nums; } .c.k2 { justify-content: center; text-align: center; }
+.c > span { min-width: 0; rotate: var(--rot, 0deg); }
+.c.sp1 { overflow: visible; z-index: 1; }
+.c.sp1 > span { flex: none; overflow: hidden; }
+.c.lk { color: #0563c1; text-decoration: underline; cursor: pointer; }
+.c.mm { z-index: 1; }
+.c.ov { background: none !important; pointer-events: none; z-index: 2; }
+.dr { position: absolute; z-index: 2; }
+.dr > .sp { left: 0; top: 0; }
+.dr .chart { background: #fff; outline: 1px solid #d9d9d9; }
+.hh { position: absolute; display: grid; place-items: center; background: #f1f3f5; color: #4c5563; font: 12px Pretendard, sans-serif; font-variant-numeric: tabular-nums; box-shadow: inset -1px -1px #d5d9de; transition: background .18s, color .18s; }
+.hh.on { background: color-mix(in oklab, var(--accent) 20%, #f1f3f5); color: #0b3d25; font-weight: 650; }
+.dark .hh { background: #2d3138; color: #b3bac5; box-shadow: inset -1px -1px #42474f; }
+.dark .hh.on { background: color-mix(in oklab, var(--accent) 60%, #2d3138); color: #fff; }
+.sel { position: absolute; left: 0; top: 0; z-index: 3; pointer-events: none; border: 2px solid var(--accent); background: color-mix(in srgb, var(--accent) 9%, transparent); border-radius: 2px; transition: transform .2s var(--out), width .2s var(--out), height .2s var(--out); }
+.sel.one { background: none; }
+.drag-sel .sel { transition-duration: .07s; }
+.slide-n { animation: sheet-in .36s var(--out); } .slide-p { --from: -34px; animation: sheet-in .36s var(--out); }
+@keyframes sheet-in { from { opacity: 0; transform: translateX(var(--from, 34px)); } }
+.foot { display: flex; align-items: center; border-top: 1px solid var(--line); min-width: 0; padding-right: 8px; }
+.sheets { position: relative; display: flex; overflow-x: auto; scrollbar-width: none; min-width: 35%; flex: 1; height: 100%; padding: 0 8px; align-items: center; }
+.sheets .glide { height: 28px !important; background: var(--pick); border-radius: 8px; }
+.sheets button { position: relative; padding: 0 14px; height: 28px; border-radius: 8px; white-space: nowrap; color: var(--ink2); }
+.sheets button:hover { color: var(--ink); }
+.sheets [aria-selected=true] { color: var(--mark); font-weight: 650; }
+.stat { min-width: 0; overflow: hidden; display: flex; gap: 14px; padding: 0 14px; color: var(--ink2); font-size: 13px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.stat b { color: var(--ink); font-weight: 600; }
+.foot .ib { margin: 0; }
+.foot .z { min-width: 50px; font-variant-numeric: tabular-nums; height: 30px; border-radius: 8px; }
+.c.hit { background: #ffe07a !important; color: #1a1400 !important; }

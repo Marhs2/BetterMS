@@ -2,13 +2,56 @@
 
 use std::fmt::Write;
 
+/// 한 번만 해석해 두고 셀마다 다시 쓰는 표시 형식.
+#[derive(Default)]
+pub struct Code {
+    general: bool,
+    pub date: bool,
+    conds: Vec<Option<(String, f64)>>,
+    parts: Vec<(Vec<T>, Option<&'static str>)>,
+    /// 문자열에 적용할 `@` 구역
+    text: Option<Vec<T>>,
+}
+
+impl Code {
+    pub fn new(code: &str) -> Code {
+        let parts = sections(code);
+        let at = if parts.len() > 3 { Some(&parts[3]) } else { parts.iter().find(|p| p.contains('@')) };
+        Code {
+            general: code.is_empty() || code.eq_ignore_ascii_case("general"),
+            date: is_date(code),
+            conds: parts.iter().map(|p| condition(p)).collect(),
+            text: at.map(|p| tokens(p)),
+            parts: parts.iter().map(|p| (tokens(p), color_of(p))).collect(),
+        }
+    }
+    /// 문자열 셀에 `@` 구역을 적용한다.
+    pub fn text(&self, s: &str) -> String {
+        let Some(t) = &self.text else { return s.into() };
+        let show = |t: &T| match t {
+            T::Lit(l) => l.clone(),
+            T::At => s.into(),
+            _ => String::new(),
+        };
+        t.iter().map(show).collect()
+    }
+    pub fn is_general(&self) -> bool {
+        self.general
+    }
+    pub fn format(&self, v: f64, date1904: bool) -> (String, Option<&'static str>) {
+        if self.general {
+            return (general(v), None);
+        }
+        pick(v, &self.conds, &self.parts, date1904)
+    }
+}
+
 /// 표시 문자열과 형식이 지정한 글자색.
 pub fn format(v: f64, code: &str, date1904: bool) -> (String, Option<&'static str>) {
-    if code.is_empty() || code.eq_ignore_ascii_case("general") {
-        return (general(v), None);
-    }
-    let parts = sections(code);
-    let conds: Vec<Option<(String, f64)>> = parts.iter().map(|p| condition(p)).collect();
+    Code::new(code).format(v, date1904)
+}
+
+fn pick(v: f64, conds: &[Option<(String, f64)>], parts: &[(Vec<T>, Option<&'static str>)], date1904: bool) -> (String, Option<&'static str>) {
     let numeric = parts.len().min(3);
     // 조건이 있으면 조건으로, 없으면 양수;음수;0 순서로 고른다.
     let (idx, abs) = if conds.iter().any(Option::is_some) {
@@ -31,36 +74,17 @@ pub fn format(v: f64, code: &str, date1904: bool) -> (String, Option<&'static st
     } else {
         (0, false)
     };
-    let sec = &parts[idx];
-    let color = color_of(sec);
-    let toks = tokens(sec);
+    let (toks, color) = (&parts[idx].0, parts[idx].1);
     let v = if abs { v.abs() } else { v };
     let text = if toks.iter().any(|t| matches!(t, T::Date(_))) {
-        date(v, &toks, date1904).unwrap_or_else(|| "########".into())
+        date(v, toks, date1904).unwrap_or_else(|| "########".into())
     } else {
-        numeric_text(v, &toks)
+        numeric_text(v, toks)
     };
     (text, color)
 }
 
-/// 문자열 셀에 `@` 구역을 적용한다.
-pub fn format_text(s: &str, code: &str) -> String {
-    let parts = sections(code);
-    let sec = match parts.len() {
-        4.. => &parts[3],
-        _ => match parts.iter().find(|p| p.contains('@')) {
-            Some(p) => p,
-            None => return s.into(),
-        },
-    };
-    tokens(sec).iter().map(|t| match t {
-        T::Lit(l) => l.clone(),
-        T::At => s.into(),
-        _ => String::new(),
-    }).collect()
-}
-
-pub fn is_date(code: &str) -> bool {
+fn is_date(code: &str) -> bool {
     tokens(&sections(code)[0]).iter().any(|t| matches!(t, T::Date(_)))
 }
 
@@ -69,6 +93,9 @@ pub fn general(v: f64) -> String {
         return "0".into();
     }
     let a = v.abs();
+    if a < 1e11 && v.fract() == 0.0 {
+        return (v as i64).to_string();
+    }
     if !(1e-9..1e11).contains(&a) {
         let s = format!("{v:.5E}");
         let (m, e) = s.split_once('E').unwrap();
@@ -507,7 +534,7 @@ mod tests {
             assert_eq!(format(v, code, false).0, want, "{v} / {code}");
         }
         assert_eq!(format(-3.0, "0;[Red]0", false), ("3".into(), Some("#ff0000")));
-        assert_eq!(format_text("김", "@\" 님\""), "김 님");
+        assert_eq!(Code::new("@\" 님\"").text("김"), "김 님");
         assert!(is_date("yyyy-mm-dd") && !is_date("#,##0") && !is_date("[Red]0"));
     }
 }

@@ -11,6 +11,15 @@ fn open(name: &str) -> Value {
     call("/api/open", json!({ "path": format!("{}/tests/samples/{name}", env!("CARGO_MANIFEST_DIR")) }))
 }
 
+/// 시트 응답은 첫 줄이 틀, 나머지 줄이 셀이다.
+fn sheet(v: &Value, i: usize) -> (Value, Vec<Value>) {
+    let r = betterms::handle("/api/sheet", json!({ "id": v["id"], "sheet": i }).to_string().as_bytes());
+    let text = String::from_utf8(r.body).unwrap();
+    let mut lines = text.lines().map(|l| serde_json::from_str::<Value>(l).unwrap());
+    let head = lines.next().unwrap();
+    (head, lines.flat_map(|l| l.as_array().unwrap().clone()).collect())
+}
+
 #[test]
 fn word() {
     let v = open("보고서.docx");
@@ -31,9 +40,9 @@ fn word() {
 fn excel() {
     let v = open("매출.xlsx");
     assert_eq!(v["sheets"], json!(["매출", "분기 요약"]), "{v}");
-    let s = call("/api/sheet", json!({ "id": v["id"], "sheet": 0 }));
+    let rows = sheet(&v, 0).1;
     // 행 = [번호, [[열, 스타일, 글자, …]]]
-    let texts: Vec<&str> = s["rows"][2][1].as_array().unwrap().iter().filter_map(|c| c[2].as_str()).collect();
+    let texts: Vec<&str> = rows[2][1].as_array().unwrap().iter().filter_map(|c| c[2].as_str()).collect();
     assert_eq!(texts, ["2026-01-01", "대전", "151", "₩1,359", "₩205,209", "94.4%"]);
 }
 
@@ -45,7 +54,20 @@ fn powerpoint() {
 
 #[test]
 fn bad_files_become_messages() {
-    for name in ["없는 파일.docx", "make.py", "옛날.xls"] {
+    for name in ["없는 파일.docx", "옛날.xls"] {
         assert!(open(name)["error"].is_string(), "{name}");
     }
+}
+
+#[test]
+fn unknown_text_opens() {
+    let v = open("make.py");
+    assert_eq!((v["type"].as_str(), v["kind"].as_str()), (Some("text"), Some("text")), "{v}");
+}
+
+#[test]
+fn folder_lists_what_opens() {
+    let v = call("/api/folder", json!({ "path": format!("{}/tests/samples/매출.xlsx", env!("CARGO_MANIFEST_DIR")) }));
+    let names: Vec<&str> = v["files"].as_array().unwrap().iter().filter_map(|f| f["name"].as_str()).collect();
+    assert!(names.contains(&"보고서.docx") && !names.contains(&"make.py"), "{names:?}");
 }

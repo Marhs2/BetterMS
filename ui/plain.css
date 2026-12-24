@@ -1,0 +1,7 @@
+.txt { margin: 0 auto; max-width: 860px; background: var(--surface); border-radius: 4px; box-shadow: var(--lift); padding: 44px 52px; white-space: pre-wrap; overflow-wrap: anywhere; font: 14.5px/1.75 Pretendard, "Malgun Gothic", sans-serif; user-select: text; }
+.txt > div { content-visibility: auto; contain-intrinsic-size: auto 5075px; }
+.pic { display: block; width: 100%; height: 100%; background: repeating-conic-gradient(#e9ebee 0 25%, #fff 0 50%) 0 0/18px 18px; }
+.dark .pic { background-image: repeating-conic-gradient(#3a3f48 0 25%, #31353d 0 50%); }
+@media print { .txt { max-width: none; box-shadow: none; padding: 0; } .pic { width: auto; height: auto; max-width: 100%; max-height: 100%; background: none; } }
+.view iframe { border: 0; width: 100%; height: 100%; }
+

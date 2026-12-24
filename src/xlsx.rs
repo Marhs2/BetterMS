@@ -33,7 +33,7 @@ struct Text {
 #[derive(Default)]
 struct Styles {
     css: Vec<String>,
-    codes: Vec<String>,
+    codes: Vec<numfmt::Code>,
     filled: Vec<bool>,
     colored: Vec<bool>,
     dxfs: Vec<String>,
@@ -53,6 +53,9 @@ struct Cell {
     html: Option<String>,
     css: String,
 }
+
+/// 셀과 (행, 높이)
+type Part = (Vec<Cell>, Vec<(u32, f64)>);
 
 impl Book {
     pub fn open(pkg: Package) -> Res<(Book, Value)> {
@@ -89,14 +92,12 @@ impl Book {
         Ok((Book { pkg, theme, sheets, strings, styles, date1904, ids: Mutex::new(0) }, meta))
     }
 
-    /// 시트 하나의 JSON. 셀이 수백만 개일 수 있어 `Value`를 거치지 않고 바로 쓴다.
-    pub fn sheet(&self, i: usize) -> Res<String> {
-        let path = &self.sheets.get(i).ok_or("없는 시트입니다.")?.1;
-        let text = self.pkg.text(path).ok_or("시트를 읽을 수 없습니다.")?;
+    /// 트리로 읽는 느리지만 너그러운 길. `fast`가 못 다루는 파일만 온다.
+    fn slow(&self, text: &str) -> Res<(El, Part)> {
         let mut cells: Vec<Cell> = vec![];
         let mut heights: Vec<(u32, f64)> = vec![];
         let mut row = 0;
-        let x = parse_each(&text, "row", |r| {
+        let x = parse_each(text, "row", |r| {
             row = r.num("r").map_or(row + 1, |n| n as u32);
             if row == 0 || row > MAX_ROW {
                 return;
@@ -114,6 +115,18 @@ impl Book {
                 }
             }
         })?;
+        Ok((x, (cells, heights)))
+    }
+
+    /// 시트 하나의 JSON. 셀이 수백만 개일 수 있어 `Value`를 거치지 않고 바로 쓴다.
+    pub fn sheet(&self, i: usize) -> Res<String> {
+        let path = &self.sheets.get(i).ok_or("없는 시트입니다.")?.1;
+        let text = self.pkg.text(path).ok_or("시트를 읽을 수 없습니다.")?;
+        let (x, (mut cells, heights)) = match self.fast(&text) {
+            Some(r) => r,
+            None => self.slow(&text)?,
+        };
+        drop(text);
 
         let fmt = x.c("sheetFormatPr");
         let digit = self.styles.digit;
@@ -169,13 +182,11 @@ impl Book {
             .map(|r| self.drawings(&r.target, &col_x, &row_y))
             .unwrap_or_default();
 
-        cells.sort_by_key(|c| (c.r, c.c));
+        if !cells.is_sorted_by_key(|c| (c.r, c.c)) {
+            cells.sort_by_key(|c| (c.r, c.c));
+        }
         let (max_r, max_c) = cells.iter().fold((0, 0), |m, c| (m.0.max(c.r), m.1.max(c.c)));
-        let rows: Vec<_> = cells
-            .chunk_by(|a, b| a.r == b.r)
-            .map(|g| (g[0].r, g.iter().map(|c| (c.c, c.s, &c.text, c.kind, &c.raw, &c.css, &c.html, c.num)).collect::<Vec<_>>()))
-            .collect();
-        let rows = serde_json::to_string(&rows).map_err(|e| e.to_string())?;
+        let rows = lines(&cells);
         let mut out = json!({
             "cols": cols, "heights": heights, "defW": def_w, "defH": def_h, "merges": merges,
             "freeze": [split("ySplit"), split("xSplit")], "links": links, "drawings": drawings,
@@ -183,22 +194,32 @@ impl Book {
             "maxR": max_r, "maxC": max_c,
         })
         .to_string();
-        out.pop();
-        Ok(out + ",\"rows\":" + &rows + "}")
+        out.reserve(rows.iter().map(|r| r.len() + 1).sum());
+        for r in rows {
+            out.push('\n');
+            out += &r;
+        }
+        Ok(out)
     }
 
     fn cell(&self, c: &El, r: u32, col: u32) -> Option<Cell> {
-        let s = (c.num("s").unwrap_or(0.0) as usize).min(self.styles.css.len().saturating_sub(1));
+        let is = c.c("is").map(|i| rich(i, &self.theme));
         let v = c.c("v").map(|v| v.text.as_str()).filter(|v| !v.is_empty());
-        let code = self.styles.codes.get(s).map_or("General", |s| s.as_str());
+        self.make(r, col, c.num("s").unwrap_or(0.0) as usize, c.a("t").unwrap_or("n"), v, c.c("f").map_or("", |f| f.text.as_str()), is)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn make(&self, r: u32, col: u32, s: usize, t: &str, v: Option<&str>, f: &str, is: Option<Text>) -> Option<Cell> {
+        let s = s.min(self.styles.css.len().saturating_sub(1));
+        let code = &self.styles.codes[s];
         let mut o = Cell { r, c: col, s, text: String::new(), kind: 0, num: None, raw: None, html: None, css: String::new() };
         let text = |o: &mut Cell, t: &str| {
-            o.text = numfmt::format_text(t, code);
+            o.text = code.text(t);
             if o.text != t {
                 o.raw = Some(t.into());
             }
         };
-        match (c.a("t").unwrap_or("n"), v) {
+        match (t, v) {
             ("s", Some(v)) => {
                 if let Some(t) = v.trim().parse::<usize>().ok().and_then(|i| self.strings.get(i)) {
                     text(&mut o, &t.plain);
@@ -206,7 +227,7 @@ impl Book {
                 }
             }
             ("inlineStr", _) => {
-                let t = c.c("is").map(|i| rich(i, &self.theme)).unwrap_or_default();
+                let t = is.unwrap_or_default();
                 text(&mut o, &t.plain);
                 o.html = t.html;
             }
@@ -214,9 +235,11 @@ impl Book {
             ("e", Some(v)) => (o.text, o.kind) = (v.into(), 2),
             ("n", Some(v)) => match num(v) {
                 Some(n) => {
-                    let (t, color) = numfmt::format(n, code, self.date1904);
-                    let g = numfmt::general(n);
-                    o.raw = (t != g && !numfmt::is_date(code)).then_some(g);
+                    let (t, color) = code.format(n, self.date1904);
+                    if !code.is_general() && !code.date {
+                        let g = numfmt::general(n);
+                        o.raw = (t != g).then_some(g);
+                    }
                     (o.text, o.kind, o.num) = (t, 1, Some(n));
                     if let Some(c) = color {
                         let _ = write!(o.css, "color:{c};");
@@ -227,8 +250,8 @@ impl Book {
             (_, Some(v)) => text(&mut o, v),
             _ => {}
         }
-        if let Some(f) = c.c("f").filter(|f| !f.text.is_empty()) {
-            let f = format!("={}", f.text);
+        if !f.is_empty() {
+            let f = format!("={f}");
             // 계산된 값이 저장되지 않은 파일은 수식을 그대로 보여준다.
             if v.is_none() {
                 o.text = f.clone();
@@ -236,6 +259,128 @@ impl Book {
             o.raw = Some(f);
         }
         (s != 0 || !o.text.is_empty()).then_some(o)
+    }
+
+    /// `<sheetData>` 조각을 트리 없이 읽는다. 조각의 첫 행에 번호가 없으면 None (앞 조각이 필요하다).
+    fn rows(&self, xml: &str, first: bool) -> Option<Part> {
+        use quick_xml::events::Event;
+        let mut rd = quick_xml::Reader::from_str(xml);
+        let (mut cells, mut heights) = (vec![], vec![]);
+        let (mut row, mut col, mut known) = (0u32, 0u32, first);
+        // 지금 읽는 셀: 열, 스타일, 종류, 값, 수식, 글자
+        let (mut s, mut t, mut v, mut f, mut is) = (0usize, String::new(), String::new(), String::new(), None);
+        let clean = |raw: &str, out: &mut String| {
+            out.clear();
+            match quick_xml::escape::unescape(raw) {
+                Ok(x) => out.push_str(&x),
+                Err(_) => out.push_str(raw),
+            }
+        };
+        loop {
+            let ev = rd.read_event().ok()?;
+            let empty = matches!(ev, Event::Empty(_));
+            match ev {
+                Event::Start(e) | Event::Empty(e) => match e.name().as_ref() {
+                    "row" => {
+                        let (mut r, mut ht, mut hidden) = (None, None, false);
+                        for a in e.attributes().with_checks(false).flatten() {
+                            match a.key.as_ref() {
+                                "r" => r = num(&a.value).map(|n| n as u32),
+                                "ht" => ht = num(&a.value),
+                                "hidden" => hidden = is_true(Some(&a.value)),
+                                _ => {}
+                            }
+                        }
+                        known |= r.is_some();
+                        if !known {
+                            return None;
+                        }
+                        row = r.unwrap_or(row + 1);
+                        col = 0;
+                        if row > 0 && row <= MAX_ROW {
+                            if hidden {
+                                heights.push((row - 1, 0.0));
+                            } else if let Some(h) = ht {
+                                heights.push((row - 1, (h * 4.0 / 3.0).round()));
+                            }
+                        }
+                    }
+                    "c" => {
+                        (s, is) = (0, None);
+                        t.clear();
+                        v.clear();
+                        f.clear();
+                        let mut at = None;
+                        for a in e.attributes().with_checks(false).flatten() {
+                            match a.key.as_ref() {
+                                "r" => at = parse_ref(&a.value),
+                                "s" => s = a.value.parse().unwrap_or(0),
+                                "t" => t.push_str(&a.value),
+                                _ => {}
+                            }
+                        }
+                        col = at.map_or(col + 1, |p| p.1 + 1);
+                        if empty && row > 0 && row <= MAX_ROW && col <= MAX_COL {
+                            cells.extend(self.make(row - 1, col - 1, s, if t.is_empty() { "n" } else { &t }, None, "", None));
+                        }
+                    }
+                    "v" if !empty => clean(&rd.read_text(e.name()).ok()?, &mut v),
+                    "f" if !empty => clean(&rd.read_text(e.name()).ok()?, &mut f),
+                    "is" if !empty => {
+                        let raw = rd.read_text(e.name()).ok()?;
+                        let one = raw.trim().strip_suffix("</t>").and_then(|b| b.strip_prefix("<t")?.split_once('>')).filter(|(_, b)| !b.contains('<'));
+                        is = Some(match one {
+                            Some((_, b)) => {
+                                let mut plain = String::new();
+                                clean(b, &mut plain);
+                                Text { plain, html: None }
+                            }
+                            None => rich(&parse_xml(&format!("<is>{}</is>", &*raw)).ok()?, &self.theme),
+                        });
+                    }
+                    _ => {}
+                },
+                Event::End(e) if e.name().as_ref() == "c" && row > 0 && row <= MAX_ROW && col <= MAX_COL => {
+                    let v = Some(v.as_str()).filter(|v| !v.is_empty());
+                    cells.extend(self.make(row - 1, col - 1, s, if t.is_empty() { "n" } else { &t }, v, &f, is.take()));
+                }
+                Event::Eof => return Some((cells, heights)),
+                _ => {}
+            }
+        }
+    }
+
+    /// 행을 코어 수만큼 나누어 동시에 읽는다. 특이한 파일은 None으로 두고 트리 방식이 맡는다.
+    fn fast(&self, text: &str) -> Option<(El, Part)> {
+        let (a, b) = (text.find("<sheetData>")? + 11, text.rfind("</sheetData>")?);
+        let body = text.get(a..b)?;
+        if body.contains("<!") {
+            return None;
+        }
+        let x = parse_xml(&[&text[..a], &text[b..]].concat()).ok()?;
+        let n = threads().min(body.len() / 200_000 + 1);
+        let mut cuts = vec![0];
+        for i in 1..n {
+            let from = body.ceil_char_boundary(body.len() / n * i).max(*cuts.last().unwrap());
+            cuts.extend(body[from..].find("<row ").map(|k| from + k).filter(|k| k > cuts.last().unwrap()));
+        }
+        cuts.push(body.len());
+        let parts: Vec<Option<Part>> = std::thread::scope(|sc| {
+            let part = |w: &[usize]| {
+                let (a, b) = (w[0], w[1]);
+                sc.spawn(move || self.rows(&body[a..b], a == 0))
+            };
+            let hs: Vec<_> = cuts.windows(2).map(part).collect();
+            hs.into_iter().map(|h| h.join().ok().flatten()).collect()
+        });
+        let mut it = parts.into_iter();
+        let mut all = it.next()??;
+        for p in it {
+            let p = p?;
+            all.0.extend(p.0);
+            all.1.extend(p.1);
+        }
+        Some((x, all))
     }
 
     /// 표 스타일. shortcut: 기본 제공 60종을 색상 7계열 × 밝음/보통으로 줄여 그린다. 사용자 지정 표 스타일은 dxf 해석이 필요하다.
@@ -449,6 +594,81 @@ impl Book {
     }
 }
 
+fn threads() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get()).min(8)
+}
+
+/// 화면이 끊어서 읽도록 몇천 행씩 한 줄의 JSON으로 쓴다. 셀 뒤쪽의 빈 값은 적지 않는다.
+fn lines(cells: &[Cell]) -> Vec<String> {
+    let mut parts: Vec<&[Cell]> = vec![];
+    let mut rest = cells;
+    while !rest.is_empty() {
+        let mut n = rest.len().min(40_000);
+        while n < rest.len() && rest[n].r == rest[n - 1].r {
+            n += 1;
+        }
+        let (a, b) = rest.split_at(n);
+        parts.push(a);
+        rest = b;
+    }
+    let per = parts.len().div_ceil(threads()).max(1);
+    std::thread::scope(|sc| {
+        let hs: Vec<_> = parts.chunks(per).map(|g| sc.spawn(move || g.iter().map(|p| line(p)).collect::<Vec<_>>())).collect();
+        hs.into_iter().flat_map(|h| h.join().unwrap()).collect()
+    })
+}
+
+fn put(o: &mut Vec<u8>, v: impl serde::Serialize) {
+    serde_json::to_writer(o, &v).expect("메모리에 쓰므로 실패하지 않는다");
+}
+
+fn line(cells: &[Cell]) -> String {
+    let mut o = Vec::with_capacity(cells.len() * 32);
+    let mut row = None;
+    o.push(b'[');
+    for c in cells {
+        if row != Some(c.r) {
+            if row.is_some() {
+                o.extend(b"]],");
+            }
+            row = Some(c.r);
+            o.push(b'[');
+            put(&mut o, c.r);
+            o.extend(b",[");
+        } else {
+            o.push(b',');
+        }
+        o.push(b'[');
+        put(&mut o, c.c);
+        o.push(b',');
+        put(&mut o, c.s);
+        o.push(b',');
+        put(&mut o, &c.text);
+        o.push(b',');
+        o.push(b'0' + c.kind);
+        let last = if c.html.is_some() { 4 } else if !c.css.is_empty() { 3 } else if c.raw.is_some() { 2 } else { c.num.is_some() as u8 };
+        if last > 0 {
+            o.push(b',');
+            put(&mut o, c.num);
+        }
+        if last > 1 {
+            o.push(b',');
+            put(&mut o, &c.raw);
+        }
+        if last > 2 {
+            o.push(b',');
+            put(&mut o, &c.css);
+        }
+        if last > 3 {
+            o.push(b',');
+            put(&mut o, &c.html);
+        }
+        o.push(b']');
+    }
+    o.extend(if row.is_some() { &b"]]]"[..] } else { b"]" });
+    String::from_utf8(o).expect("JSON은 UTF-8이다")
+}
+
 fn rich(si: &El, theme: &Theme) -> Text {
     let runs: Vec<&El> = si.cs("r").collect();
     if runs.is_empty() {
@@ -614,11 +834,11 @@ impl Styles {
             }
             s.css.push(css);
             let id = xf.a("numFmtId").unwrap_or("0");
-            s.codes.push(custom.get(id).copied().unwrap_or(builtin_code(id)).into());
+            s.codes.push(numfmt::Code::new(custom.get(id).copied().unwrap_or(builtin_code(id))));
         }
         if s.css.is_empty() {
             s.css.push(String::new());
-            s.codes.push("General".into());
+            s.codes.push(numfmt::Code::new("General"));
         }
         s.dxfs = list("dxfs")
             .iter()
@@ -693,66 +913,110 @@ fn parse_range(s: &str) -> Option<[u32; 4]> {
     Some([a.0.min(b.0) - 1, a.1.min(b.1), a.0.max(b.0) - 1, a.1.max(b.1)])
 }
 
-/// CSV·TSV를 같은 표 화면으로 보여준다.
-pub fn csv(text: &str, name: &str) -> (Value, Value) {
+pub fn csv_meta(name: &str) -> Value {
+    json!({ "type": "book", "css": [""], "sheets": [name], "active": 0 })
+}
+
+/// CSV·TSV를 같은 표 화면으로 보여준다. 수백 MB도 열리도록 값을 모으지 않고 바로 JSON으로 쓴다.
+pub fn csv(text: &str) -> String {
     let first = text.lines().next().unwrap_or("");
-    let delim = ['\t', ';', ','].into_iter().max_by_key(|d| first.matches(*d).count()).unwrap();
-    let mut rows: Vec<Value> = vec![];
+    let delim = [b'\t', b';', b','].into_iter().max_by_key(|d| first.bytes().filter(|b| b == d).count()).unwrap();
     let mut widths: Vec<f64> = vec![];
-    for (r, rec) in records(text, delim).into_iter().take(MAX_ROW as usize).enumerate() {
-        let mut list = vec![];
-        for (c, v) in rec.into_iter().take(MAX_COL as usize).enumerate() {
+    let mut o: Vec<u8> = Vec::with_capacity(text.len() * 2);
+    let b = text.as_bytes();
+    let (mut i, mut r, mut c, mut max_r) = (0, 0u32, 0usize, 0);
+    let (mut open, mut in_line) = (false, 0);
+    let mut buf = String::new();
+    while i < b.len() && r < MAX_ROW {
+        // 따옴표로 시작한 칸만 문자를 모은다.
+        let v: &str = if b[i] == b'"' {
+            buf.clear();
+            i += 1;
+            loop {
+                let from = i;
+                while i < b.len() && b[i] != b'"' {
+                    i += 1;
+                }
+                buf += &text[from..i];
+                if b.get(i + 1) == Some(&b'"') {
+                    buf.push('"');
+                    i += 2;
+                    continue;
+                }
+                i += 1;
+                let from = i.min(b.len());
+                while i < b.len() && b[i] != delim && b[i] != b'\n' && b[i] != b'\r' {
+                    i += 1;
+                }
+                buf += &text[from..i.min(b.len())];
+                break;
+            }
+            &buf
+        } else {
+            let from = i;
+            while i < b.len() && b[i] != delim && b[i] != b'\n' && b[i] != b'\r' {
+                i += 1;
+            }
+            &text[from..i]
+        };
+        if c < MAX_COL as usize {
             if widths.len() <= c {
                 widths.push(64.0);
             }
-            if v.is_empty() {
-                continue;
+            if !v.is_empty() {
+                if widths[c] < 360.0 {
+                    let w: f64 = v.lines().map(|l| l.chars().map(|c| if c as u32 > 0x1100 { 14.0 } else { 7.6 }).sum()).fold(0.0, f64::max);
+                    widths[c] = widths[c].max(w + 14.0).min(360.0);
+                }
+                let n = v.starts_with(|c: char| c.is_ascii_digit() || " \t+-.,".contains(c)).then(|| if v.contains(',') { num(&v.replace(',', "")) } else { num(v) }).flatten();
+                let n = n.filter(|_| !v.ends_with('%') && !v.ends_with("pt"));
+                if open {
+                    o.push(b',');
+                } else {
+                    // 만 행마다 줄을 바꿔 화면이 끊어서 읽게 한다.
+                    o.extend(if in_line == 0 { &b"\n["[..] } else { b"," });
+                    let _ = std::io::Write::write_fmt(&mut o, format_args!("[{r},["));
+                    open = true;
+                }
+                let _ = std::io::Write::write_fmt(&mut o, format_args!("[{c},0,"));
+                put(&mut o, v);
+                o.extend(if n.is_some() { &b",1,"[..] } else { b",0" });
+                if n.is_some() {
+                    put(&mut o, n);
+                }
+                o.push(b']');
             }
-            let w: f64 = v.lines().map(|l| l.chars().map(|c| if c as u32 > 0x1100 { 14.0 } else { 7.6 }).sum()).fold(0.0, f64::max);
-            widths[c] = widths[c].max(w + 14.0).min(360.0);
-            let n = num(&v.replace(',', "")).filter(|_| !v.ends_with('%') && !v.ends_with("pt"));
-            list.push(json!([c, 0, v, n.is_some() as u8, null, "", null, n]));
         }
-        if !list.is_empty() {
-            rows.push(json!([r, list]));
+        c += 1;
+        let end = b.get(i).copied();
+        i += 1;
+        if end != Some(delim) || i >= b.len() {
+            if end == Some(b'\r') && b.get(i) == Some(&b'\n') {
+                i += 1;
+            }
+            if open {
+                o.extend(b"]]");
+                max_r = r;
+                in_line += 1;
+                if in_line == 4000 {
+                    o.push(b']');
+                    in_line = 0;
+                }
+            }
+            (open, c) = (false, 0);
+            r += 1;
         }
+    }
+    if in_line > 0 {
+        o.push(b']');
     }
     let cols: Vec<Value> = widths.iter().enumerate().map(|(i, w)| json!([i, i, w.round(), 0])).collect();
-    let max_r = rows.last().and_then(|r| r[0].as_u64()).unwrap_or(0);
-    let meta = json!({ "type": "book", "css": [""], "sheets": [name], "active": 0 });
-    let sheet = json!({
-        "cols": cols, "heights": [], "defW": 72, "defH": 22, "rows": rows, "merges": [], "freeze": [0, 0], "links": {},
+    let head = json!({
+        "cols": cols, "heights": [], "defW": 72, "defH": 22, "merges": [], "freeze": [0, 0], "links": {},
         "drawings": [], "grid": true, "maxR": max_r, "maxC": widths.len().saturating_sub(1),
-    });
-    (meta, sheet)
-}
-
-fn records(text: &str, delim: char) -> Vec<Vec<String>> {
-    let mut out = vec![];
-    let (mut rec, mut cur, mut quoted) = (vec![], String::new(), false);
-    let mut it = text.chars().peekable();
-    while let Some(c) = it.next() {
-        match c {
-            '"' if quoted && it.peek() == Some(&'"') => {
-                cur.push('"');
-                it.next();
-            }
-            '"' if quoted => quoted = false,
-            '"' if cur.is_empty() => quoted = true,
-            c if c == delim && !quoted => rec.push(std::mem::take(&mut cur)),
-            '\r' if !quoted && it.peek() == Some(&'\n') => {}
-            '\n' | '\r' if !quoted => {
-                rec.push(std::mem::take(&mut cur));
-                out.push(std::mem::take(&mut rec));
-            }
-            c => cur.push(c),
-        }
-    }
-    if !cur.is_empty() || !rec.is_empty() {
-        rec.push(cur);
-        out.push(rec);
-    }
-    out
+    })
+    .to_string();
+    head + std::str::from_utf8(&o).expect("JSON은 UTF-8이다")
 }
 
 #[cfg(test)]
@@ -765,6 +1029,7 @@ mod tests {
         assert_eq!(parse_ref("XFD1048576"), Some((1_048_576, 16_383)));
         assert_eq!((parse_ref("XFE1"), parse_ref("A0"), parse_ref("ZZZZZZZZZ1")), (None, None, None));
         assert_eq!(parse_range("C3:A1"), Some([0, 0, 2, 2]));
-        assert_eq!(records("a,\"b,\"\"c\"\"\"\r\n1,\"x\ny\"", ','), vec![vec!["a", "b,\"c\""], vec!["1", "x\ny"]]);
+        let got = csv("a,\"b,\"\"c\"\"\"\r\n1,\"x\ny\"");
+        assert_eq!(got.split_once('\n').unwrap().1, r#"[[0,[[0,0,"a",0],[1,0,"b,\"c\"",0]]],[1,[[0,0,"1",1,1.0],[1,0,"x\ny",0]]]]"#);
     }
 }

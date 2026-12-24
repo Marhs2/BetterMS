@@ -203,7 +203,11 @@ impl Package {
 
     pub fn text(&self, path: &str) -> Option<String> {
         let b = self.read(path)?;
-        Some(encoding_rs::UTF_8.decode(&b).0.into_owned())
+        // 올바른 UTF-8이면 복사하지 않는다.
+        Some(match String::from_utf8(b) {
+            Ok(s) => s.strip_prefix('\u{feff}').map(Into::into).unwrap_or(s),
+            Err(e) => encoding_rs::UTF_8.decode(e.as_bytes()).0.into_owned(),
+        })
     }
 
     pub fn xml(&self, path: &str) -> Option<El> {

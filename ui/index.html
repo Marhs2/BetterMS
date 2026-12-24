@@ -5,6 +5,10 @@
 <meta name="viewport" content="width=device-width">
 <title>BetterMS</title>
 <link rel="stylesheet" href="/app.css">
+<link rel="stylesheet" href="/doc.css">
+<link rel="stylesheet" href="/book.css">
+<link rel="stylesheet" href="/show.css">
+<link rel="stylesheet" href="/plain.css">
 <script type="module" src="/app.js"></script>
 </head>
 <body>
@@ -12,6 +16,7 @@
   <symbol id="i-docx" viewBox="0 0 20 24"><path class="p" d="M2 1h11l5 5v16a1 1 0 0 1-1 1H2a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1z"/><path class="k" d="M5 10h10M5 14h10M5 18h6"/></symbol>
   <symbol id="i-xlsx" viewBox="0 0 20 24"><path class="p" d="M2 1h11l5 5v16a1 1 0 0 1-1 1H2a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1z"/><path class="k" d="M5 10h10v9H5zM5 14.5h10M10 10v9"/></symbol>
   <symbol id="i-pptx" viewBox="0 0 20 24"><path class="p" d="M2 1h11l5 5v16a1 1 0 0 1-1 1H2a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1z"/><path class="k" d="M4.5 10h11v7h-11zM10 17v3"/></symbol>
+  <symbol id="i-hwp" viewBox="0 0 20 24"><path class="p" d="M2 1h11l5 5v16a1 1 0 0 1-1 1H2a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1z"/><path class="k" d="M6 9.5h8M10 7.5v2M5 20h10M10 17v3"/><circle class="k" cx="10" cy="14.2" r="2.4"/></symbol>
   <symbol id="i-pdf" viewBox="0 0 20 24"><path class="p" d="M2 1h11l5 5v16a1 1 0 0 1-1 1H2a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1z"/><path class="k" d="M6 19v-8h4a2.5 2.5 0 0 1 0 5H6"/></symbol>
   <symbol id="i-image" viewBox="0 0 20 24"><path class="p" d="M2 1h11l5 5v16a1 1 0 0 1-1 1H2a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1z"/><path class="k" d="M4 19l4-6 3 4 2-2 3 4zM12.5 10.5h.01"/></symbol>
   <symbol id="i-text" viewBox="0 0 20 24"><path class="p" d="M2 1h11l5 5v16a1 1 0 0 1-1 1H2a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1z"/><path class="k" d="M5 11h10M10 11v8"/></symbol>
@@ -24,16 +29,20 @@
   <symbol id="i-list" viewBox="0 0 16 16"><path d="M2 4h12M5 8h9M5 12h9"/></symbol>
   <symbol id="i-play" viewBox="0 0 16 16"><path d="M5 3l8 5-8 5z" fill="currentColor"/></symbol>
   <symbol id="i-fit" viewBox="0 0 16 16"><path d="M2 5V2h3M14 5V2h-3M2 11v3h3M14 11v3h-3"/></symbol>
+  <symbol id="i-up" viewBox="0 0 16 16"><path d="M3.5 10L8 5.5l4.5 4.5"/></symbol>
+  <symbol id="i-down" viewBox="0 0 16 16"><path d="M3.5 6L8 10.5 12.5 6"/></symbol>
   <symbol id="i-find" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4"/><path d="M10 10l4 4"/></symbol>
 </svg>
 
 <header id="bar">
   <button id="home" title="처음 화면" aria-label="처음 화면">BetterMS</button>
   <div id="tabs" role="tablist" aria-label="열린 문서"><span class="glide" aria-hidden="true"></span></div>
+  <button class="ib" id="more" title="열린 문서 목록" aria-label="열린 문서 목록" aria-haspopup="menu" hidden><svg><use href="#i-down"/></svg></button>
   <button class="ib" id="add" title="파일 열기 (Ctrl+O)" aria-label="파일 열기"><svg><use href="#i-plus"/></svg></button>
   <div class="drag"></div>
-  <button class="ib" id="split" aria-pressed="false" aria-label="나란히 보기" title="나란히 보기" disabled><svg><use href="#i-split"/></svg></button>
-  <button class="ib" id="theme" title="밝게 / 어둡게" aria-label="밝게 / 어둡게"><svg><use href="#i-theme"/></svg></button>
+  <button id="search" title="열린 문서, 최근 문서, 기능 찾기"><svg><use href="#i-find"/></svg>검색 <kbd>Ctrl K</kbd></button>
+  <button class="ib" id="split" aria-pressed="false" aria-label="나란히 보기" title="나란히 보기 (Ctrl+\)" disabled><svg><use href="#i-split"/></svg></button>
+  <button class="ib" id="look" title="화면과 종이 색" aria-label="화면과 종이 색" aria-haspopup="menu"><svg><use href="#i-theme"/></svg></button>
   <div id="win" hidden>
     <button data-op="min" aria-label="최소화"><svg><use href="#i-minus"/></svg></button>
     <button data-op="max" aria-label="최대화"><svg><use href="#i-max"/></svg></button>
@@ -53,14 +62,20 @@
       <span class="how">눌러서 고르기 <kbd>Ctrl</kbd> <kbd>O</kbd></span>
     </button>
     <div id="recent">
+      <button class="btn" id="again" hidden></button>
       <h1>최근 문서</h1>
       <ol></ol>
       <p class="none">연 문서가 여기에 쌓입니다.<br>Word, Excel, PowerPoint, PDF, CSV, 이미지, 텍스트를 열 수 있습니다.</p>
     </div>
   </section>
+  <div id="grip" role="separator" aria-orientation="vertical" aria-label="나란히 보기 경계" tabindex="0" hidden></div>
 </main>
 
 <div id="show" hidden tabindex="-1" role="dialog" aria-label="발표 화면"><div class="screen"></div><div class="prog"><i></i></div><output></output></div>
-<div id="toast" role="alert"></div>
+<div id="toasts" role="status"></div>
+<div id="say" role="status"></div>
+<div id="menu" popover role="menu" tabindex="-1"></div>
+<dialog id="panel"></dialog>
+<div id="print"></div>
 </body>
 </html>
