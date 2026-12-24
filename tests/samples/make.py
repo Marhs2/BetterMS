@@ -91,6 +91,66 @@ def xlsx():
     w2["A11"] = "=SUM(B2:B5)"
     wb.save(HERE / "매출.xlsx")
 
+def sheet():
+    """시트 화면 시험용: 필터, 숨은 것들, 메모와 답글, 인쇄 설정, 행을 따라다니는 사진, 두 줄 머리글"""
+    import zipfile
+    from openpyxl import Workbook
+    from openpyxl.comments import Comment
+    from openpyxl.drawing.image import Image as Pic
+    from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+    from openpyxl.chart import BarChart, Reference
+    from openpyxl.worksheet.filters import FilterColumn, Filters
+    wb = Workbook(); ws = wb.active; ws.title = "주문"; ws.sheet_properties.tabColor = "C00000"
+    ws["A1"] = "주문 목록"; ws["A1"].font = Font(size=16, bold=True)
+    head = ["주문번호", "고객", "지역", "상품", "수량", "금액", "비율", "메모", "담당"]
+    for i, h in enumerate(head, 1):
+        c = ws.cell(3, i, h); c.font = Font(bold=True); c.fill = PatternFill("solid", fgColor="E2EFDA"); c.border = Border(bottom=Side(style="thin", color="000000"))
+    area, item = ["서울", "부산", "대전", "광주", "인천"], ["의자", "책상", "선반", "조명"]
+    for r in range(240):
+        q = 1 + r * 7 % 23
+        for i, (v, f) in enumerate(((f"{r + 1:05}", "@"), (f"고객{r * 31 % 240 + 1}", None), (area[r % 5], None), (item[r * 3 % 4], None), (q, "#,##0"), (q * (12000 + r % 9 * 1500), '"₩"#,##0'), (q / 23, "0.0%"), ("배송 전에 전화로 시간을 확인하고 경비실에 맡기지 말 것" if r % 40 == 5 else None, None), ("김하늘" if r % 2 else "이바다", None)), 1):
+            c = ws.cell(4 + r, i, v)
+            if f: c.number_format = f
+    ws["F5"].font = Font(color="C00000", bold=True)
+    ws["B4"].comment = Comment("박지훈:\n주소가 바뀌었는지 확인", "박지훈"); ws["E6"].comment = Comment("[스레드 댓글] 새 Excel에서 여세요", "tc")
+    ws.freeze_panes = "B4"; ws.column_dimensions["A"].width = 11; ws.column_dimensions["F"].width = 12; ws.column_dimensions["I"].hidden = True
+    for r in (10, 11, 12): ws.row_dimensions[r].hidden = True
+    ws.page_setup.orientation = "landscape"; ws.page_setup.paperSize = 9; ws.print_title_rows = "3:3"; ws.print_area = "A1:H243"
+    w = wb.create_sheet("걸러진 표"); w.sheet_properties.tabColor = "0070C0"
+    for r in [("지점", "매출")] + [(area[i % 5], 100 + i) for i in range(20)]: w.append(r)
+    w.auto_filter.ref = "A1:B21"; w.auto_filter.filterColumn.append(FilterColumn(colId=0, filters=Filters(filter=["서울"])))
+    for i in range(20):
+        if i % 5: w.row_dimensions[i + 2].hidden = True
+    w["D1"] = "주문 시트로"; w["D1"].hyperlink = "#'주문'!C20"
+    m = wb.create_sheet("두 줄 머리글")
+    for r in (("구분", "상반기", None, "하반기", None), (None, "1분기", "2분기", "3분기", "4분기"), ("서울", 4, 3, 2, 1), (None, 5, 6, 7, 8), ("부산", 9, 8, 7, 6)): m.append(r)
+    for x in ("A1:A2", "B1:C1", "D1:E1", "A3:A4"): m.merge_cells(x)
+    m["G3"] = "합친 칸이 많은 표에서도\n줄이 바뀐 글은 높이를 맞춘다"; m["G3"].alignment = Alignment(wrap_text=True); m.column_dimensions["G"].width = 26
+    p = wb.create_sheet("상품"); p.append(("사진", "상품", "가격"))
+    for i, (n, won, color) in enumerate((("파랑", 300, "#1f5fd0"), ("초록", 100, "#0e7a48"), ("주황", 200, "#c4461d"))):
+        p.append((None, n, won)); p.row_dimensions[i + 2].height = 45
+        b = io.BytesIO(); Image.new("RGB", (60, 50), color).save(b, "PNG"); b.seek(0); g = Pic(b); g.anchor = f"A{i + 2}"; p.add_image(g)
+    ch = BarChart(); ch.title = "가격"; ch.add_data(Reference(p, min_col=3, min_row=1, max_row=4), titles_from_data=True); ch.set_categories(Reference(p, min_col=2, min_row=2, max_row=4)); ch.height, ch.width = 7, 12; p.add_chart(ch, "E2")
+    wb.create_sheet("계산").sheet_state = "hidden"; wb["계산"]["A1"] = "숨은 시트의 값"
+    wb.create_sheet("설정").sheet_state = "veryHidden"; wb["설정"]["A1"] = "완전히 숨긴 값"
+    b = io.BytesIO(); wb.save(b)
+    # openpyxl은 답글이 이어지는 메모를 쓰지 못해 ZIP에 직접 넣는다.
+    tc, who = "{11111111-1111-1111-1111-111111111111}", ["{AAAAAAAA-0000-0000-0000-000000000001}", "{AAAAAAAA-0000-0000-0000-000000000002}"]
+    ns = 'xmlns="http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments"'
+    add = {
+        "xl/persons/person.xml": f'<personList {ns}><person displayName="최유진" id="{who[0]}"/><person displayName="정민호" id="{who[1]}"/></personList>',
+        "xl/threadedComments/threadedComment1.xml": f'<ThreadedComments {ns}><threadedComment ref="E6" dT="2026-03-02T09:12:00.00" personId="{who[0]}" id="{tc}"><text>수량이 맞나요?</text></threadedComment><threadedComment ref="E6" dT="2026-03-02T10:40:00.00" personId="{who[1]}" id="{tc.replace("1111}", "2222}")}" parentId="{tc}"><text>네, 전화로 확인했습니다.</text></threadedComment></ThreadedComments>',
+    }
+    rel = "http://schemas.microsoft.com/office/2017/10/relationships/"
+    with zipfile.ZipFile(b) as a, zipfile.ZipFile(HERE / "시트.xlsx", "w", zipfile.ZIP_DEFLATED) as z:
+        for n in a.namelist():
+            t = a.read(n)
+            if n == "xl/worksheets/_rels/sheet1.xml.rels": t = t.replace(b"</Relationships>", f'<Relationship Id="tc1" Type="{rel}threadedComment" Target="../threadedComments/threadedComment1.xml"/></Relationships>'.encode())
+            if n == "xl/_rels/workbook.xml.rels": t = t.replace(b"</Relationships>", f'<Relationship Id="pp1" Type="{rel}person" Target="persons/person.xml"/></Relationships>'.encode())
+            if n == "[Content_Types].xml": t = t.replace(b"</Types>", b'<Override PartName="/xl/persons/person.xml" ContentType="application/vnd.ms-excel.person+xml"/><Override PartName="/xl/threadedComments/threadedComment1.xml" ContentType="application/vnd.ms-excel.threadedcomments+xml"/></Types>')
+            z.writestr(n, t)
+        for n, t in add.items(): z.writestr(n, '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' + t)
+
 def pptx():
     from pptx import Presentation
     from pptx.util import Inches, Pt, Emu
@@ -134,3 +194,4 @@ def pptx():
     p.save(HERE / "발표.pptx")
 
 docx(); xlsx(); pptx()
+sheet()

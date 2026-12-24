@@ -4,7 +4,9 @@
 use crate::drawing::{self, Dc, Inherit};
 use crate::numfmt;
 use crate::ooxml::*;
+use encoding_rs::Encoding;
 use serde_json::{json, Value};
+use std::borrow::Cow;
 use std::cell::{Cell as StdCell, RefCell};
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -16,11 +18,19 @@ const MAX_COL: u32 = 16_384;
 pub struct Book {
     pub pkg: Package,
     theme: Theme,
-    sheets: Vec<(String, String)>,
+    sheets: Vec<Tab>,
     strings: Vec<Text>,
     styles: Styles,
     date1904: bool,
     ids: Mutex<u32>,
+}
+
+/// 시트 탭 하나. 인쇄 영역과 반복할 행은 통합 문서의 이름 목록에 적혀 있다.
+struct Tab {
+    name: String,
+    path: String,
+    area: Vec<[u32; 4]>,
+    titles: Option<[u32; 2]>,
 }
 
 /// 공유 문자열. 서식이 섞인 글자는 HTML도 함께 가진다.
@@ -36,6 +46,8 @@ struct Styles {
     codes: Vec<numfmt::Code>,
     filled: Vec<bool>,
     colored: Vec<bool>,
+    /// 표시 형식이 같은 스타일끼리 같은 번호. 0은 일반, 음수는 날짜.
+    alike: Vec<i32>,
     dxfs: Vec<String>,
     /// 숫자 한 글자의 폭(px). 열 너비 단위의 기준이다.
     digit: f64,
@@ -54,8 +66,31 @@ struct Cell {
     css: String,
 }
 
-/// 셀과 (행, 높이)
-type Part = (Vec<Cell>, Vec<(u32, f64)>);
+/// `<sheetData>`에서 읽은 것
+#[derive(Default)]
+struct Part {
+    cells: Vec<Cell>,
+    /// 높이가 정해진 행. 숨은 행은 0이다.
+    heights: Vec<(u32, f64)>,
+    /// 숨은 행과 원래 높이
+    hidden: Vec<(u32, Option<f64>)>,
+}
+
+impl Part {
+    /// row는 1부터
+    fn row(&mut self, row: u32, ht: Option<f64>, hidden: bool) {
+        if row == 0 || row > MAX_ROW {
+            return;
+        }
+        let h = ht.map(|h| (h * 4.0 / 3.0).round());
+        if hidden || h == Some(0.0) {
+            self.hidden.push((row - 1, h.filter(|h| *h > 0.0)));
+            self.heights.push((row - 1, 0.0));
+        } else if let Some(h) = h {
+            self.heights.push((row - 1, h));
+        }
+    }
+}
 
 impl Book {
     pub fn open(pkg: Package) -> Res<(Book, Value)> {
@@ -69,24 +104,46 @@ impl Book {
             // 문자열이 하나도 없는 파일은 빈 루트만 있어 오류가 아니다.
             let _ = parse_each(&t, "si", |si| strings.push(rich(&si, &theme)));
         }
-        let sheets: Vec<(String, String)> = wb
-            .c("sheets")
-            .iter()
-            .flat_map(|s| s.cs("sheet"))
-            .filter(|s| !matches!(s.a("state"), Some("hidden" | "veryHidden")))
-            .filter_map(|s| Some((s.a("name")?.to_string(), rels.get(s.a("r:id")?)?.target.clone())))
-            .collect();
+        let listed: Vec<&El> = wb.c("sheets").iter().flat_map(|s| s.cs("sheet")).collect();
+        let named = |i: usize, name: &str| {
+            let d = wb.c("definedNames")?.cs("definedName").find(|d| d.a("name") == Some(name) && d.num("localSheetId") == Some(i as f64))?;
+            Some(d.text.split(',').map(|t| t.rsplit('!').next().unwrap_or(t).trim()).collect::<Vec<_>>())
+        };
+        let mut sheets = vec![];
+        let (mut hide, mut tint, mut active) = (vec![], vec![], None);
+        let front = wb.at("bookViews/workbookView").and_then(|v| v.num("activeTab")).unwrap_or(0.0) as usize;
+        for (i, s) in listed.iter().enumerate() {
+            let Some((name, rel)) = s.a("name").zip(s.a("r:id").and_then(|r| rels.get(r))) else { continue };
+            let hidden = match s.a("state") {
+                Some("hidden") => 1,
+                Some("veryHidden") => 2,
+                _ => 0,
+            };
+            if hidden == 0 && (active.is_none() || i <= front) {
+                active = Some(sheets.len());
+            }
+            hide.push(hidden);
+            tint.push(tab_color(&pkg, &rel.target, &theme));
+            sheets.push(Tab {
+                name: name.into(),
+                path: rel.target.clone(),
+                area: named(i, "_xlnm.Print_Area").iter().flatten().filter_map(|t| parse_range(t)).collect(),
+                titles: named(i, "_xlnm.Print_Titles").iter().flatten().find_map(|t| parse_rows(t)),
+            });
+        }
         if sheets.is_empty() {
             return Err("표시할 시트가 없습니다.".into());
         }
-        let hidden_before = |i: usize| wb.c("sheets").map_or(0, |s| s.cs("sheet").take(i).filter(|s| s.a("state").is_some_and(|v| v != "visible")).count());
-        let tab = wb.at("bookViews/workbookView").and_then(|v| v.num("activeTab")).unwrap_or(0.0) as usize;
-        let active = tab.saturating_sub(hidden_before(tab)).min(sheets.len() - 1);
         let meta = json!({
             "type": "book",
             "css": styles.css,
-            "sheets": sheets.iter().map(|s| &s.0).collect::<Vec<_>>(),
-            "active": active,
+            "fmts": styles.alike,
+            "sheets": sheets.iter().map(|s| &s.name).collect::<Vec<_>>(),
+            "hide": hide,
+            "tint": tint,
+            "active": active.unwrap_or(0),
+            "notes": notes(&pkg, &rels, &sheets),
+            "d1904": wb.c("workbookPr").is_some_and(|p| is_true(p.a("date1904"))),
         });
         let date1904 = wb.c("workbookPr").is_some_and(|p| is_true(p.a("date1904")));
         Ok((Book { pkg, theme, sheets, strings, styles, date1904, ids: Mutex::new(0) }, meta))
@@ -94,35 +151,31 @@ impl Book {
 
     /// 트리로 읽는 느리지만 너그러운 길. `fast`가 못 다루는 파일만 온다.
     fn slow(&self, text: &str) -> Res<(El, Part)> {
-        let mut cells: Vec<Cell> = vec![];
-        let mut heights: Vec<(u32, f64)> = vec![];
+        let mut p = Part::default();
         let mut row = 0;
         let x = parse_each(text, "row", |r| {
             row = r.num("r").map_or(row + 1, |n| n as u32);
             if row == 0 || row > MAX_ROW {
                 return;
             }
-            if is_true(r.a("hidden")) {
-                heights.push((row - 1, 0.0));
-            } else if let Some(h) = r.num("ht") {
-                heights.push((row - 1, (h * 4.0 / 3.0).round()));
-            }
+            p.row(row, r.num("ht"), is_true(r.a("hidden")));
             let mut col = 0;
             for c in r.cs("c") {
                 col = c.a("r").and_then(parse_ref).map_or(col + 1, |p| p.1 + 1);
                 if col <= MAX_COL {
-                    cells.extend(self.cell(c, row - 1, col - 1));
+                    p.cells.extend(self.cell(c, row - 1, col - 1));
                 }
             }
         })?;
-        Ok((x, (cells, heights)))
+        Ok((x, p))
     }
 
     /// 시트 하나의 JSON. 셀이 수백만 개일 수 있어 `Value`를 거치지 않고 바로 쓴다.
     pub fn sheet(&self, i: usize) -> Res<String> {
-        let path = &self.sheets.get(i).ok_or("없는 시트입니다.")?.1;
+        let tab = self.sheets.get(i).ok_or("없는 시트입니다.")?;
+        let path = &tab.path;
         let text = self.pkg.text(path).ok_or("시트를 읽을 수 없습니다.")?;
-        let (x, (mut cells, heights)) = match self.fast(&text) {
+        let (x, Part { mut cells, heights, hidden }) = match self.fast(&text) {
             Some(r) => r,
             None => self.slow(&text)?,
         };
@@ -133,14 +186,16 @@ impl Book {
         let px = |w: f64| (w * digit + 0.5).floor();
         let def_w = fmt.and_then(|f| f.num("defaultColWidth")).map_or(px(8.43) + 5.0, px);
         let def_h = fmt.and_then(|f| f.num("defaultRowHeight")).map_or(20.0, |h| (h * 4.0 / 3.0).round());
-        // [처음, 끝, 폭, 스타일]
-        let cols: Vec<(u32, u32, f64, usize)> = x
+        // [처음, 끝, 폭, 스타일, 숨었다면 원래 폭]
+        let cols: Vec<(u32, u32, f64, usize, Option<f64>)> = x
             .c("cols")
             .iter()
             .flat_map(|c| c.cs("col"))
             .filter_map(|c| {
-                let w = if is_true(c.a("hidden")) { 0.0 } else { c.num("width").map_or(def_w, px) };
-                Some((c.num("min")? as u32 - 1, c.num("max")?.min(MAX_COL as f64) as u32 - 1, w, c.num("style").unwrap_or(0.0) as usize))
+                let w = c.num("width").map_or(def_w, px);
+                let real = (is_true(c.a("hidden")) || w == 0.0).then_some(if w > 0.0 { w } else { def_w });
+                let (a, b) = (c.num("min")? as u32, c.num("max")?.min(MAX_COL as f64) as u32);
+                Some((a.checked_sub(1)?, b.checked_sub(1)?, if real.is_some() { 0.0 } else { w }, c.num("style").unwrap_or(0.0) as usize, real))
             })
             .collect();
         let merges: Vec<[u32; 4]> = x.c("mergeCells").iter().flat_map(|m| m.cs("mergeCell")).filter_map(|m| parse_range(m.a("ref")?)).collect();
@@ -148,10 +203,19 @@ impl Book {
         let pane = view.and_then(|v| v.c("pane")).filter(|p| matches!(p.a("state"), Some("frozen" | "frozenSplit")));
         let split = |n: &str| pane.and_then(|p| p.num(n)).unwrap_or(0.0) as u32;
 
+        // 필터가 걸린 열은 자동 필터 안의 순번으로 적혀 있다.
+        let filter = |f: &El| {
+            let at = parse_range(f.a("ref")?)?;
+            let on: Vec<u32> = f.cs("filterColumn").filter(|c| !c.kids.is_empty()).filter_map(|c| Some(at[1] + c.num("colId")? as u32)).collect();
+            Some(json!({ "at": at, "on": on }))
+        };
+        let mut tables: Vec<Value> = x.c("autoFilter").and_then(filter).into_iter().collect();
         let rels = self.pkg.rels(path);
         for t in x.c("tableParts").iter().flat_map(|t| t.cs("tablePart")) {
             if let Some(tb) = t.a("r:id").and_then(|r| rels.get(r)).and_then(|r| self.pkg.xml(&r.target)) {
                 self.table_style(&tb, &mut cells);
+                // 표의 자동 필터 범위에는 요약 행이 빠져 있다.
+                tables.extend(tb.c("autoFilter").and_then(filter));
             }
         }
         for cf in x.cs("conditionalFormatting") {
@@ -166,16 +230,16 @@ impl Book {
             .flat_map(|h| h.cs("hyperlink"))
             .filter_map(|h| {
                 let (r, c) = parse_ref(h.a("ref")?.split(':').next()?)?;
-                let l = rels.get(h.a("r:id")?).filter(|l| l.external)?;
-                Some((format!("{},{c}", r - 1), l.target.clone()))
+                let out = h.a("r:id").and_then(|i| rels.get(i)).filter(|l| l.external).map(|l| l.target.clone());
+                Some((format!("{},{c}", r - 1), out.or_else(|| Some(format!("#{}", h.a("location")?)))?))
             })
             .collect();
 
         let col_x = |c: u32, off: f64| {
             let custom: f64 = cols.iter().filter(|k| k.0 < c).map(|k| (k.1.min(c - 1) - k.0 + 1) as f64 * (k.2 - def_w)).sum();
-            c as f64 * def_w + custom + off / 9525.0
+            c as f64 * def_w + custom + off
         };
-        let row_y = |r: u32, off: f64| r as f64 * def_h + heights.iter().filter(|h| h.0 < r).map(|h| h.1 - def_h).sum::<f64>() + off / 9525.0;
+        let row_y = |r: u32, off: f64| r as f64 * def_h + heights.iter().filter(|h| h.0 < r).map(|h| h.1 - def_h).sum::<f64>() + off;
         let drawings = x
             .c("drawing")
             .and_then(|d| rels.get(d.a("r:id")?))
@@ -187,11 +251,21 @@ impl Book {
         }
         let (max_r, max_c) = cells.iter().fold((0, 0), |m, c| (m.0.max(c.r), m.1.max(c.c)));
         let rows = lines(&cells);
+        let setup = x.c("pageSetup");
+        let margin = |n: &str, d: f64| x.c("pageMargins").and_then(|m| m.num(n)).filter(|v| (0.0..5.0).contains(v)).unwrap_or(d);
         let mut out = json!({
             "cols": cols, "heights": heights, "defW": def_w, "defH": def_h, "merges": merges,
             "freeze": [split("ySplit"), split("xSplit")], "links": links, "drawings": drawings,
             "grid": view.is_none_or(|v| !matches!(v.a("showGridLines"), Some("0" | "false"))) && x.name != "chartsheet",
             "maxR": max_r, "maxC": max_c,
+            "hidden": hidden.iter().map(|h| (h.0, h.1.unwrap_or(def_h))).collect::<Vec<_>>(), "tables": tables,
+            "page": {
+                "wide": setup.and_then(|p| p.a("orientation")) == Some("landscape"),
+                "paper": setup.and_then(|p| p.num("paperSize")).unwrap_or(9.0),
+                "margin": [margin("top", 0.75), margin("right", 0.7), margin("bottom", 0.75), margin("left", 0.7)],
+                "grid": x.c("printOptions").is_some_and(|p| is_true(p.a("gridLines"))),
+                "area": tab.area, "titles": tab.titles,
+            },
         })
         .to_string();
         out.reserve(rows.iter().map(|r| r.len() + 1).sum());
@@ -200,6 +274,12 @@ impl Book {
             out += &r;
         }
         Ok(out)
+    }
+
+    /// 숫자들을 어떤 셀의 표시 형식으로 적는다. 화면 아래의 합계와 평균이 쓴다.
+    pub fn format(&self, style: usize, nums: &[f64]) -> Vec<String> {
+        let code = self.styles.codes.get(style).unwrap_or(&self.styles.codes[0]);
+        nums.iter().map(|n| code.format(*n, self.date1904).0.trim().to_string()).collect()
     }
 
     fn cell(&self, c: &El, r: u32, col: u32) -> Option<Cell> {
@@ -265,7 +345,7 @@ impl Book {
     fn rows(&self, xml: &str, first: bool) -> Option<Part> {
         use quick_xml::events::Event;
         let mut rd = quick_xml::Reader::from_str(xml);
-        let (mut cells, mut heights) = (vec![], vec![]);
+        let mut p = Part::default();
         let (mut row, mut col, mut known) = (0u32, 0u32, first);
         // 지금 읽는 셀: 열, 스타일, 종류, 값, 수식, 글자
         let (mut s, mut t, mut v, mut f, mut is) = (0usize, String::new(), String::new(), String::new(), None);
@@ -297,13 +377,7 @@ impl Book {
                         }
                         row = r.unwrap_or(row + 1);
                         col = 0;
-                        if row > 0 && row <= MAX_ROW {
-                            if hidden {
-                                heights.push((row - 1, 0.0));
-                            } else if let Some(h) = ht {
-                                heights.push((row - 1, (h * 4.0 / 3.0).round()));
-                            }
-                        }
+                        p.row(row, ht, hidden);
                     }
                     "c" => {
                         (s, is) = (0, None);
@@ -321,7 +395,7 @@ impl Book {
                         }
                         col = at.map_or(col + 1, |p| p.1 + 1);
                         if empty && row > 0 && row <= MAX_ROW && col <= MAX_COL {
-                            cells.extend(self.make(row - 1, col - 1, s, if t.is_empty() { "n" } else { &t }, None, "", None));
+                            p.cells.extend(self.make(row - 1, col - 1, s, if t.is_empty() { "n" } else { &t }, None, "", None));
                         }
                     }
                     "v" if !empty => clean(&rd.read_text(e.name()).ok()?, &mut v),
@@ -342,9 +416,9 @@ impl Book {
                 },
                 Event::End(e) if e.name().as_ref() == "c" && row > 0 && row <= MAX_ROW && col <= MAX_COL => {
                     let v = Some(v.as_str()).filter(|v| !v.is_empty());
-                    cells.extend(self.make(row - 1, col - 1, s, if t.is_empty() { "n" } else { &t }, v, &f, is.take()));
+                    p.cells.extend(self.make(row - 1, col - 1, s, if t.is_empty() { "n" } else { &t }, v, &f, is.take()));
                 }
-                Event::Eof => return Some((cells, heights)),
+                Event::Eof => return Some(p),
                 _ => {}
             }
         }
@@ -377,8 +451,9 @@ impl Book {
         let mut all = it.next()??;
         for p in it {
             let p = p?;
-            all.0.extend(p.0);
-            all.1.extend(p.1);
+            all.cells.extend(p.cells);
+            all.heights.extend(p.heights);
+            all.hidden.extend(p.hidden);
         }
         Some((x, all))
     }
@@ -513,7 +588,7 @@ impl Book {
                     if k == "dataBar" {
                         let (a, b) = (stops[0].min(0.0f64.min(lo)), stops[1]);
                         let p = if b > a { ((n - a) / (b - a)).clamp(0.0, 1.0) * 100.0 } else { 0.0 };
-                        let _ = write!(c.css, "background-image:linear-gradient(90deg,{0} {p:.1}%,transparent {p:.1}%);", colors[0].tint(0.25).css());
+                        let _ = write!(c.css, "background-image:linear-gradient({0} 0 0);background-size:{p:.1}% 100%;background-repeat:no-repeat;", colors[0].tint(0.25).css());
                     } else {
                         let i = (1..stops.len() - 1).find(|i| n <= stops[*i]).unwrap_or(stops.len() - 1);
                         let d = stops[i] - stops[i - 1];
@@ -536,10 +611,10 @@ impl Book {
         }
         let Some((name, range)) = x.c("f").and_then(|f| f.text.rsplit_once('!')) else { return };
         let name = name.trim_matches('\'').replace("''", "'");
-        let (Some(i), Some([r1, c1, r2, c2])) = (self.sheets.iter().position(|s| s.0 == name), parse_range(range)) else { return };
+        let (Some(i), Some([r1, c1, r2, c2])) = (self.sheets.iter().position(|s| s.name == name), parse_range(range)) else { return };
         let cells = sheets.entry(i).or_insert_with(|| {
             let mut m = HashMap::new();
-            let text = self.pkg.text(&self.sheets[i].1).unwrap_or_default();
+            let text = self.pkg.text(&self.sheets[i].path).unwrap_or_default();
             let _ = parse_each(&text, "c", |c| {
                 if let Some((r, col)) = c.a("r").and_then(parse_ref) {
                     if let Some(v) = self.cell(&c, r - 1, col) {
@@ -575,18 +650,20 @@ impl Book {
         let dc = Dc { pkg: &self.pkg, theme: &self.theme, rels: &rels, ids: &ids, slide_no: 0, table_styles: None, inherit: &none, text: None, chart_fill: Some(&fill) };
         let mut out = vec![];
         for a in &x.kids {
+            // (행, 행 안에서의 자리, 열, 열 안에서의 자리)
             let mark = |n: &str| {
                 let m = a.c(n)?;
                 let g = |k: &str| m.c(k).and_then(|e| num(&e.text)).unwrap_or(0.0);
-                Some((col_x(g("col") as u32, g("colOff")), row_y(g("row") as u32, g("rowOff"))))
+                Some((g("row") as u32, g("rowOff") / 9525.0, g("col") as u32, g("colOff") / 9525.0))
             };
             let ext = a.c("ext").map(|e| (e.num("cx").unwrap_or(0.0) / 9525.0, e.num("cy").unwrap_or(0.0) / 9525.0));
-            let at = mark("from").or_else(|| a.c("pos").map(|p| (p.num("x").unwrap_or(0.0) / 9525.0, p.num("y").unwrap_or(0.0) / 9525.0)));
-            let Some((px, py)) = at else { continue };
-            let Some((w, h)) = mark("to").map(|t| (t.0 - px, t.1 - py)).or(ext) else { continue };
+            let at = mark("from").or_else(|| a.c("pos").map(|p| (0, p.num("y").unwrap_or(0.0) / 9525.0, 0, p.num("x").unwrap_or(0.0) / 9525.0)));
+            let Some(at) = at else { continue };
+            let size = |t: (u32, f64, u32, f64)| (col_x(t.2, t.3) - col_x(at.2, at.3), row_y(t.0, t.1) - row_y(at.0, at.1));
+            let Some((w, h)) = mark("to").map(size).or(ext) else { continue };
             let body: String = a.kids.iter().map(|k| drawing::single(&dc, k, w.max(1.0), h.max(1.0))).collect();
             if !body.is_empty() {
-                out.push(json!({ "x": px, "y": py, "w": w, "h": h, "html": body }));
+                out.push(json!({ "at": at, "w": w, "h": h, "html": body }));
             }
         }
         *last = ids.get();
@@ -791,6 +868,7 @@ impl Styles {
         let malgun = base.contains("맑은") || base.to_lowercase().contains("malgun");
         let size = fonts.first().and_then(|f| f.val("sz")).and_then(num).unwrap_or(11.0);
         let mut s = Styles { digit: ((if malgun { 0.55 } else { 0.507 }) * size * 4.0 / 3.0).round().max(5.0), ..Styles::default() };
+        let mut seen: HashMap<String, i32> = HashMap::from([("General".into(), 0)]);
         for xf in list("cellXfs") {
             let get = |l: &[&El], n: &str| xf.num(n).and_then(|i| l.get(i as usize).copied()).cloned().unwrap_or_default();
             let f = get(&fonts, "fontId");
@@ -834,11 +912,18 @@ impl Styles {
             }
             s.css.push(css);
             let id = xf.a("numFmtId").unwrap_or("0");
-            s.codes.push(numfmt::Code::new(custom.get(id).copied().unwrap_or(builtin_code(id))));
+            let code = custom.get(id).copied().unwrap_or(builtin_code(id));
+            s.codes.push(numfmt::Code::new(code));
+            let n = seen.len() as i32;
+            let n = *seen.entry(code.into()).or_insert(n);
+            // 시각만 적는 형식은 더해도 뜻이 있으므로 날짜로 치지 않는다.
+            let day = s.codes.last().is_some_and(|c| c.date) && code.to_lowercase().replace("red]", "").contains(['y', 'd']);
+            s.alike.push(if day { -n } else { n });
         }
         if s.css.is_empty() {
             s.css.push(String::new());
             s.codes.push(numfmt::Code::new("General"));
+            s.alike.push(0);
         }
         s.dxfs = list("dxfs")
             .iter()
@@ -913,21 +998,154 @@ fn parse_range(s: &str) -> Option<[u32; 4]> {
     Some([a.0.min(b.0) - 1, a.1.min(b.1), a.0.max(b.0) - 1, a.1.max(b.1)])
 }
 
+/// `"$1:$2"` → [0, 1]
+fn parse_rows(s: &str) -> Option<[u32; 2]> {
+    let (a, b) = s.split_once(':')?;
+    let n = |s: &str| s.trim_start_matches('$').parse::<u32>().ok().filter(|n| (1..=MAX_ROW).contains(n));
+    let (a, b) = (n(a)?, n(b)?);
+    Some([a.min(b) - 1, a.max(b) - 1])
+}
+
+/// 시트 탭의 색. 시트 맨 앞에 적혀 있어 앞부분만 풀어 본다.
+fn tab_color(pkg: &Package, path: &str, theme: &Theme) -> Option<String> {
+    let head = pkg.head(path, 3000)?;
+    let tag = head[head.find("tabColor")?..].split(['>', '/']).next()?;
+    Some(color(&parse_xml(&format!("<{tag}/>")).ok()?, theme)?.css())
+}
+
+/// 모든 시트의 메모: [시트, 행, 열, [[쓴 사람, 때, 글], …]]. 답글이 이어지는 메모는 옛 형식의 사본도 들어 있어 새것만 쓴다.
+fn notes(pkg: &Package, wb: &Rels, sheets: &[Tab]) -> Vec<Value> {
+    let people = rel_of(wb, "person").and_then(|p| pkg.xml(p)).unwrap_or_default();
+    let names: HashMap<&str, &str> = people.cs("person").filter_map(|p| Some((p.a("id")?, p.a("displayName")?))).collect();
+    let mut out = vec![];
+    for (i, s) in sheets.iter().enumerate() {
+        let rels = pkg.rels(&s.path);
+        let mut at: std::collections::BTreeMap<(u32, u32), Vec<Value>> = Default::default();
+        for r in rels.values().filter(|r| r.kind == "threadedComment") {
+            let x = pkg.xml(&r.target).unwrap_or_default();
+            for c in x.cs("threadedComment") {
+                let Some((row, col)) = c.a("ref").and_then(parse_ref) else { continue };
+                let who = c.a("personId").and_then(|p| names.get(p)).copied().unwrap_or("");
+                let when = c.a("dT").unwrap_or("").get(..16).unwrap_or("").replace('T', " ");
+                at.entry((row - 1, col)).or_default().push(json!([who, when, c.c("text").map_or("", |t| &t.text)]));
+            }
+        }
+        if let Some(x) = rel_of(&rels, "comments").and_then(|p| pkg.xml(p)) {
+            let authors: Vec<&str> = x.c("authors").iter().flat_map(|a| a.cs("author")).map(|a| a.text.trim()).collect();
+            for c in x.c("commentList").iter().flat_map(|l| l.cs("comment")) {
+                let Some((row, col)) = c.a("ref").and_then(parse_ref) else { continue };
+                if at.contains_key(&(row - 1, col)) {
+                    continue;
+                }
+                let who = c.num("authorId").and_then(|i| authors.get(i as usize)).copied().unwrap_or("");
+                let text: String = c.c("text").map(|t| t.c("t").into_iter().chain(t.cs("r").filter_map(|r| r.c("t"))).map(|t| t.text.as_str()).collect()).unwrap_or_default();
+                // Excel은 글 첫 줄에 쓴 사람을 한 번 더 적는다.
+                let body = text.trim().strip_prefix(who).and_then(|t| t.strip_prefix(':')).filter(|_| !who.is_empty()).unwrap_or(&text).trim();
+                at.insert((row - 1, col), vec![json!([who, "", body])]);
+            }
+        }
+        out.extend(at.into_iter().map(|((r, c), list)| json!([i, r, c, list])));
+    }
+    out
+}
+
 pub fn csv_meta(name: &str) -> Value {
-    json!({ "type": "book", "css": [""], "sheets": [name], "active": 0 })
+    json!({ "type": "book", "css": ["", "font-weight:700;"], "sheets": [name], "active": 0, "csv": true })
+}
+
+/// 사용자가 고른 인코딩이 없으면 BOM 없는 UTF-16까지 알아본 뒤 다른 글 파일과 같은 방법으로 푼다.
+fn csv_text<'a>(b: &'a [u8], enc: Option<&str>) -> (Cow<'a, str>, &'static str) {
+    if let Some(e) = enc.and_then(|e| Encoding::for_label(e.as_bytes())) {
+        return (e.decode_with_bom_removal(b).0, e.name());
+    }
+    if Encoding::for_bom(b).is_none() {
+        // 쉼표·숫자·줄바꿈의 윗바이트가 0이라 한쪽 자리에만 0이 몰린다.
+        let head = &b[..b.len().min(4096) & !1];
+        let zeros = |k: usize| head.iter().skip(k).step_by(2).filter(|b| **b == 0).count() * 8 > head.len();
+        let wide = match (zeros(0), zeros(1)) {
+            (false, true) => Some(encoding_rs::UTF_16LE),
+            (true, false) => Some(encoding_rs::UTF_16BE),
+            _ => None,
+        };
+        if let Some(e) = wide {
+            return (e.decode_without_bom_handling(b).0, e.name());
+        }
+        // 몇 글자만 깨진 UTF-8을 통째로 CP949로 읽지 않는다.
+        if std::str::from_utf8(b).is_err() {
+            let bad = |s: &str| s.matches('\u{fffd}').count();
+            let (u, k) = (String::from_utf8_lossy(b), encoding_rs::EUC_KR.decode_without_bom_handling(b).0);
+            return if bad(&u) < bad(&k) { (u, "UTF-8") } else { (k, "EUC-KR") };
+        }
+    }
+    crate::decode(b)
+}
+
+/// 앞쪽 줄들에서 따옴표 밖의 개수가 가장 고르고 많은 글자가 구분자다.
+fn separator(text: &str) -> u8 {
+    let seps = *b",\t;|";
+    let mut lines = vec![[0usize; 4]];
+    let mut quoted = false;
+    for b in text.bytes().take(300_000) {
+        match b {
+            b'"' => quoted = !quoted,
+            b'\n' if !quoted => {
+                if lines.len() == 100 {
+                    break;
+                }
+                lines.push([0; 4]);
+            }
+            b if !quoted => {
+                if let Some(i) = seps.iter().position(|s| *s == b) {
+                    lines.last_mut().unwrap()[i] += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    let score = |i: usize| {
+        let mut n: Vec<usize> = lines.iter().map(|l| l[i]).filter(|n| *n > 0).collect();
+        n.sort_unstable();
+        let Some(&mid) = n.get(n.len() / 2) else { return (0, 0) };
+        (n.iter().filter(|x| **x == mid).count(), mid)
+    };
+    // 점수가 같으면 앞의 것(쉼표)을 고른다.
+    seps[(0..4).rev().max_by_key(|i| score(*i)).unwrap()]
+}
+
+/// 계산에 쓸 숫자. 0으로 시작하거나 15자리를 넘는 번호(전화, 카드, 상품 번호)는 글자로 둔다.
+fn csv_num(v: &str) -> Option<f64> {
+    let t = v.trim();
+    let u = t.strip_prefix(['-', '+']).unwrap_or(t);
+    if !u.starts_with(|c: char| c.is_ascii_digit() || c == '.') {
+        return None;
+    }
+    let (int, frac) = u.split_once('.').unwrap_or((u, ""));
+    if !int.contains(',') {
+        let id = int.len() > 15 || int.len() > 1 && int.starts_with('0');
+        let odd = |c: char| !(c.is_ascii_digit() || "eE+-".contains(c));
+        return if id || int.contains(odd) || frac.contains(odd) { None } else { num(t) };
+    }
+    let mut g = int.split(',');
+    let first = g.next()?;
+    let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+    let ok = (1..4).contains(&first.len()) && !first.starts_with('0') && digits(first) && digits(frac) && int.len() < 20 && g.all(|p| p.len() == 3 && digits(p));
+    ok.then(|| num(&t.replace(',', ""))).flatten()
 }
 
 /// CSV·TSV를 같은 표 화면으로 보여준다. 수백 MB도 열리도록 값을 모으지 않고 바로 JSON으로 쓴다.
-pub fn csv(text: &str) -> String {
-    let first = text.lines().next().unwrap_or("");
-    let delim = [b'\t', b';', b','].into_iter().max_by_key(|d| first.bytes().filter(|b| b == d).count()).unwrap();
+pub fn csv(bytes: &[u8], enc: Option<&str>, sep: Option<u8>) -> String {
+    let (text, enc) = csv_text(bytes, enc);
+    // `sep=;` 첫 줄은 자료가 아니라 구분자를 알리는 설정이다.
+    let told = text.strip_prefix("sep=").and_then(|t| Some((*t.as_bytes().first().filter(|b| b.is_ascii())?, t.get(1..)?.trim_start_matches('\r').strip_prefix('\n')?)));
+    let (told, text) = told.map_or((None, &*text), |(d, t)| (Some(d), t));
+    let delim = sep.or(told).unwrap_or_else(|| separator(text));
     let mut widths: Vec<f64> = vec![];
     let mut o: Vec<u8> = Vec::with_capacity(text.len() * 2);
     let b = text.as_bytes();
-    let (mut i, mut r, mut c, mut max_r) = (0, 0u32, 0usize, 0);
+    let (mut i, mut r, mut c, mut max_r, mut wide) = (0, 0u32, 0usize, 0, 0usize);
     let (mut open, mut in_line) = (false, 0);
     let mut buf = String::new();
-    while i < b.len() && r < MAX_ROW {
+    while i < b.len() {
         // 따옴표로 시작한 칸만 문자를 모은다.
         let v: &str = if b[i] == b'"' {
             buf.clear();
@@ -959,7 +1177,8 @@ pub fn csv(text: &str) -> String {
             }
             &text[from..i]
         };
-        if c < MAX_COL as usize {
+        // 표에 담을 수 있는 행을 넘으면 몇 행인지만 센다.
+        if c < MAX_COL as usize && r < MAX_ROW {
             if widths.len() <= c {
                 widths.push(64.0);
             }
@@ -968,12 +1187,11 @@ pub fn csv(text: &str) -> String {
                     let w: f64 = v.lines().map(|l| l.chars().map(|c| if c as u32 > 0x1100 { 14.0 } else { 7.6 }).sum()).fold(0.0, f64::max);
                     widths[c] = widths[c].max(w + 14.0).min(360.0);
                 }
-                let n = v.starts_with(|c: char| c.is_ascii_digit() || " \t+-.,".contains(c)).then(|| if v.contains(',') { num(&v.replace(',', "")) } else { num(v) }).flatten();
-                let n = n.filter(|_| !v.ends_with('%') && !v.ends_with("pt"));
+                let n = csv_num(v);
                 if open {
                     o.push(b',');
                 } else {
-                    // 만 행마다 줄을 바꿔 화면이 끊어서 읽게 한다.
+                    // 몇천 행마다 줄을 바꿔 화면이 끊어서 읽게 한다.
                     o.extend(if in_line == 0 { &b"\n["[..] } else { b"," });
                     let _ = std::io::Write::write_fmt(&mut o, format_args!("[{r},["));
                     open = true;
@@ -988,6 +1206,7 @@ pub fn csv(text: &str) -> String {
             }
         }
         c += 1;
+        wide = wide.max(c);
         let end = b.get(i).copied();
         i += 1;
         if end != Some(delim) || i >= b.len() {
@@ -1004,7 +1223,7 @@ pub fn csv(text: &str) -> String {
                 }
             }
             (open, c) = (false, 0);
-            r += 1;
+            r = r.saturating_add(1);
         }
     }
     if in_line > 0 {
@@ -1012,8 +1231,9 @@ pub fn csv(text: &str) -> String {
     }
     let cols: Vec<Value> = widths.iter().enumerate().map(|(i, w)| json!([i, i, w.round(), 0])).collect();
     let head = json!({
-        "cols": cols, "heights": [], "defW": 72, "defH": 22, "merges": [], "freeze": [0, 0], "links": {},
-        "drawings": [], "grid": true, "maxR": max_r, "maxC": widths.len().saturating_sub(1),
+        "cols": cols, "heights": [], "defW": 72, "defH": 22, "merges": [], "freeze": [0, 0], "links": {}, "hidden": [], "tables": [],
+        "drawings": [], "grid": true, "maxR": max_r, "maxC": widths.len().saturating_sub(1), "page": { "paper": 9, "grid": true },
+        "csv": { "enc": enc, "sep": (delim as char).to_string(), "rows": r, "cols": wide },
     })
     .to_string();
     head + std::str::from_utf8(&o).expect("JSON은 UTF-8이다")
@@ -1029,7 +1249,32 @@ mod tests {
         assert_eq!(parse_ref("XFD1048576"), Some((1_048_576, 16_383)));
         assert_eq!((parse_ref("XFE1"), parse_ref("A0"), parse_ref("ZZZZZZZZZ1")), (None, None, None));
         assert_eq!(parse_range("C3:A1"), Some([0, 0, 2, 2]));
-        let got = csv("a,\"b,\"\"c\"\"\"\r\n1,\"x\ny\"");
+        let got = csv(b"a,\"b,\"\"c\"\"\"\r\n1,\"x\ny\"", None, None);
         assert_eq!(got.split_once('\n').unwrap().1, r#"[[0,[[0,0,"a",0],[1,0,"b,\"c\"",0]]],[1,[[0,0,"1",1,1.0],[1,0,"x\ny",0]]]]"#);
+    }
+
+    #[test]
+    fn csv_guesses() {
+        let head = |b: &[u8]| serde_json::from_str::<Value>(csv(b, None, None).lines().next().unwrap()).unwrap()["csv"].clone();
+        for (text, sep) in [("a;b\n1,5;2\n2,5;3", ";"), ("이름|설명\n김|하나, 둘, 셋\n박|넷", "|"), ("a\tb,c\n1\t2", "\t"), ("\"x;y;z\",b\n1,2", ","), ("sep=;\na,b;c", ";"), ("한 줄", ",")] {
+            assert_eq!(head(text.as_bytes())["sep"], sep, "{text}");
+        }
+        let utf16: Vec<u8> = "이름,나이\n김,30\n박,41\n".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert_eq!((head(&utf16)["enc"].as_str(), head(&utf16)["rows"].as_u64()), (Some("UTF-16LE"), Some(3)));
+        assert_eq!(head(&encoding_rs::EUC_KR.encode("지점,매출\n서울,1").0)["enc"], "EUC-KR");
+        let mut cut = "지점,매출\n서울,부산,대구,인천,광주".as_bytes().to_vec();
+        cut.pop();
+        assert_eq!(head(&cut)["enc"], "UTF-8");
+        for (v, n) in [("1,234.5", Some(1234.5)), ("-12", Some(-12.0)), ("0.5", Some(0.5)), ("1,5", None), ("0123", None), ("1234567890123456", None), ("010-1234-5678", None), ("1.5E+3", Some(1500.0)), ("12pt", None), ("5%", None), ("", None)] {
+            assert_eq!(csv_num(v), n, "{v}");
+        }
+    }
+
+    #[test]
+    fn csv_rows_beyond_the_sheet_are_counted() {
+        let text = "1\n".repeat(MAX_ROW as usize + 5);
+        let got = csv(text.as_bytes(), None, None);
+        let head: Value = serde_json::from_str(got.lines().next().unwrap()).unwrap();
+        assert_eq!((head["maxR"].as_u64(), head["csv"]["rows"].as_u64()), (Some(1_048_575), Some(1_048_581)));
     }
 }

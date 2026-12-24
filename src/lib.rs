@@ -190,8 +190,13 @@ fn image_mime(ext: &str) -> Option<&'static str> {
 fn sheet(v: Value) -> Res<String> {
     let doc = store().docs.get(&(v["id"].as_u64().unwrap_or(0) as u32)).cloned().ok_or("이미 닫힌 문서입니다.")?;
     match &*doc {
+        // 셀의 표시 형식을 빌려 숫자를 적는다: { style, nums }
+        Doc::Book(b) if v["nums"].is_array() => {
+            let nums: Vec<f64> = v["nums"].as_array().into_iter().flatten().filter_map(Value::as_f64).collect();
+            Ok(json!(b.format(v["style"].as_u64().unwrap_or(0) as usize, &nums)).to_string())
+        }
         Doc::Book(b) => b.sheet(v["sheet"].as_u64().unwrap_or(0) as usize),
-        Doc::Table(t) => Ok(xlsx::csv(&decode(t).0)),
+        Doc::Table(t) => Ok(xlsx::csv(t, v["enc"].as_str(), v["sep"].as_str().and_then(|s| s.bytes().next()))),
         _ => Err("시트가 없는 문서입니다.".into()),
     }
 }

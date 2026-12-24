@@ -1,0 +1,222 @@
+// 시트 화면 시험
+const at = p => p.locator('.fx button.at').innerText();
+const facts = async p => (await p.locator('.facts').innerText()).replace(/\s*\n\s*/g, ' / ');
+const go = async (p, ref) => { await p.keyboard.press('Control+g'); await p.keyboard.type(ref); await p.keyboard.press('Enter'); };
+const run = (p, name) => p.evaluate(async name => (await import('/app.js')).commands().find(c => c.name === name).run(), name);
+const clip = (p, type) => p.evaluate(async type => { const [i] = await navigator.clipboard.read(); return (await i.getType(type)).text(); }, type);
+const allow = t => t.ctx.grantPermissions(['clipboard-read', 'clipboard-write']);
+/** 화면에 보이는 행 번호들 */
+const rows = p => p.evaluate(() => ['.cor', '.left'].flatMap(l => [...document.querySelectorAll(l + ' .hh')].map(h => +h.textContent).filter(Boolean)));
+const sheetTo = async (p, name) => { const b = p.locator('.sheets').getByText(name, { exact: true }); await b.click(); while (await b.getAttribute('aria-selected') !== 'true') await p.waitForTimeout(20); };
+
+module.exports = {
+  async '정렬: 행 번호는 그대로 두고 순서만 바꾼다'(t) {
+    const p = await t.open(t.sample('시트.xlsx'));
+    await go(p, 'E5');
+    await run(p, '내림차순 정렬');
+    t.equal(await facts(p), '수량 내림차순 / 숨은 행 3개 / 숨은 열 1개');
+    // 수량이 가장 큰 23은 17행에 처음 나온다. 제목과 머리글은 제자리에 있고, 고른 칸은 자기 행을 따라간다.
+    t.deepEqual((await rows(p)).slice(0, 4), [1, 2, 3, 17]);
+    t.equal(await at(p), 'E5');
+    await p.locator('.facts button').first().click();
+    t.deepEqual((await rows(p)).slice(0, 5), [1, 2, 3, 4, 5]);
+  },
+  async '정렬: 한 행 안의 사진은 행을 따라가고, 합친 칸이 있으면 까닭을 말한다'(t) {
+    const p = await t.open(t.sample('시트.xlsx'));
+    await sheetTo(p, '상품');
+    const tops = () => p.evaluate(() => [...document.querySelectorAll('.dr')].map(d => Math.round(parseFloat(d.style.top))));
+    const was = await tops();
+    await go(p, 'C2');
+    await run(p, '오름차순 정렬');
+    const now = await tops();
+    // 차트, 파랑 300, 초록 100, 주황 200. 차트는 자리를 지키고 사진은 초록, 주황, 파랑 순이 된다.
+    t.deepEqual(now, [was[0], was[3], was[1], was[2]]);
+    await sheetTo(p, '두 줄 머리글');
+    await run(p, '오름차순 정렬');
+    t.match(await p.locator('.toast').last().innerText(), /A3:A4 칸이 여러 행에 걸쳐 병합되어/);
+  },
+  async '필터: 값과 조건으로 거르고 개수를 보여 준다'(t) {
+    await allow(t);
+    const p = await t.open(t.sample('시트.xlsx'));
+    await go(p, 'C4');
+    await p.keyboard.press('Control+Shift+L');
+    t.equal(await p.locator('.fa').count(), 8);
+    await p.keyboard.press('Alt+ArrowDown');
+    await p.keyboard.type('서');
+    await p.keyboard.press('Enter');
+    t.match(await facts(p), /^240개 중 48개 행/);
+    await p.keyboard.press('Escape');
+    t.equal(await p.evaluate(() => document.activeElement.className), 'sc');
+    await go(p, 'F4');
+    await p.keyboard.press('Alt+ArrowDown');
+    await p.selectOption('.bpop select', 'in');
+    await p.fill('.bpop .a', '200,000');
+    await p.fill('.bpop .b', '300000');
+    await t.until(p, () => /중 13개/.test(document.querySelector('.facts').innerText));
+    await p.keyboard.press('Escape');
+    // 통계와 복사는 보이는 행만 다룬다.
+    await go(p, 'F9');
+    await p.keyboard.press('Control+Shift+ArrowDown');
+    await t.until(p, () => /개수 13/.test(document.querySelector('.stat').innerText));
+    await p.keyboard.press('Control+c');
+    await t.until(p, () => document.querySelector('.toast'));
+    t.equal((await clip(p, 'text/plain')).split('\n').length, 13);
+  },
+  async '필터: 다시 읽어도 남고, 끄면 모두 돌아온다'(t) {
+    const p = await t.open(t.sample('시트.xlsx'));
+    await go(p, 'D4');
+    await p.locator('.sc').click({ button: 'right', position: { x: 260, y: 104 } });
+    await p.locator('#menu').getByText('이 값만 보기').click();
+    t.match(await facts(p), /^240개 중 59개 행/);
+    await p.keyboard.press('Control+r');
+    await p.waitForTimeout(500);
+    t.match(await facts(p), /^240개 중 59개 행/);
+    await p.keyboard.press('Control+Shift+L');
+    t.equal(await facts(p), '숨은 행 3개 / 숨은 열 1개');
+  },
+  async '파일에 저장된 필터와 숨은 것을 알리고 보여 준다'(t) {
+    const p = await t.open(t.sample('시트.xlsx'));
+    await sheetTo(p, '걸러진 표');
+    t.equal(await facts(p), '숨은 행 16개');
+    t.deepEqual((await rows(p)).slice(0, 5), [1, 2, 7, 12, 17]);
+    await p.keyboard.press('Alt+ArrowDown');
+    await p.locator('.bpop .off').click();
+    t.equal(await facts(p), '');
+    t.deepEqual((await rows(p)).slice(0, 5), [1, 2, 3, 4, 5]);
+  },
+  async '숨은 시트를 고르고 문서 안의 링크를 따라간다'(t) {
+    const p = await t.open(t.sample('시트.xlsx'));
+    t.equal(await p.locator('.foot .hid').innerText(), '숨은 시트 2개');
+    await p.locator('.foot .hid').click();
+    await p.locator('.bpop').getByText('계산').click();
+    await t.until(p, () => document.querySelector('.fx .v').textContent === '숨은 시트의 값');
+    t.equal(await p.locator('.foot .hid').innerText(), '숨은 시트 1개');
+    await sheetTo(p, '걸러진 표');
+    await p.locator('.sc .lk').hover();
+    await p.mouse.down();
+    t.equal(await p.locator('.sheets [aria-selected=true]').innerText(), '걸러진 표');
+    await p.mouse.up();
+    await p.mouse.move(700, 500);
+    await t.until(p, () => document.querySelector('.fx .at').textContent === 'C20');
+  },
+  async '열 너비를 끌고, 두 번 눌러 맞추고, 틀을 고정한다'(t) {
+    const p = await t.open(t.sample('시트.xlsx'));
+    const col = n => p.locator('.hh', { hasText: new RegExp(`^${n}$`) }).last().boundingBox();
+    const from = await col('H'), y = from.y + 10, x = from.x + from.width - 1;
+    await p.mouse.move(x, y);
+    await p.mouse.down();
+    await p.mouse.move(x + 60, y, { steps: 3 });
+    await p.mouse.up();
+    t.equal(Math.round((await col('H')).width - from.width), 60);
+    await p.mouse.dblclick(x + 60, y);
+    t.ok((await col('H')).width > 250);
+    t.equal(await p.evaluate(() => { const s = [...document.querySelectorAll('.c span')].find(s => s.textContent.startsWith('배송 전에')); return s.scrollWidth <= s.parentNode.clientWidth; }), true);
+    await go(p, 'C6');
+    await run(p, '여기서 틀 고정');
+    await p.evaluate(() => { document.querySelector('.sc').scrollTop = 900; });
+    await p.waitForTimeout(80);
+    t.deepEqual((await rows(p)).filter(n => n < 7).sort(), [1, 2, 3, 4, 5]);
+  },
+  async '고르기: 머리글 끌기, 병합, 통계 형식, 자판으로 나가기'(t) {
+    const p = await t.open(t.sample('매출.xlsx'));
+    const col = n => p.locator('.hh', { hasText: new RegExp(`^${n}$`) }).last().boundingBox();
+    const f = await col('F');
+    await p.mouse.click(f.x + 20, f.y + 8);
+    // 병합된 제목 때문에 옆 열까지 번지지 않고, 비율은 비율로 적는다.
+    await t.until(p, () => /평균 [\d.]+%/.test(document.querySelector('.stat').innerText));
+    t.match(await p.locator('.stat').innerText(), /개수 401/);
+    const c = await col('C'), e = await col('E');
+    await p.mouse.move(c.x + 9, c.y + 8);
+    await p.mouse.down();
+    await p.mouse.move(e.x + 9, e.y + 8, { steps: 3 });
+    await p.mouse.up();
+    t.deepEqual(await p.evaluate(() => [...document.querySelectorAll('.hh.on')].map(h => h.textContent).filter(x => /^[A-Z]$/.test(x)).filter((x, i, a) => a.indexOf(x) === i)), ['C', 'D', 'E']);
+    await go(p, 'B3');
+    await t.until(p, () => document.querySelector('#say').textContent === 'B3, 대전');
+    // Esc는 시트 탭으로, F6은 그다음 자리로. 다시 표로 돌아온다.
+    await p.keyboard.press('Escape');
+    t.equal(await p.evaluate(() => document.activeElement.textContent), '매출');
+    await p.keyboard.press('F6');
+    await p.keyboard.press('F6');
+    t.equal(await p.evaluate(() => document.activeElement.className), 'sc');
+    // 첫 칸에서는 Shift+Tab으로도 나간다.
+    await go(p, 'A3');
+    await p.keyboard.press('Shift+Tab');
+    t.notEqual(await p.evaluate(() => document.activeElement.className), 'sc');
+  },
+  async '복사: 0으로 시작하는 번호와 서식을 지킨다'(t) {
+    await allow(t);
+    const p = await t.open(t.sample('시트.xlsx'));
+    await go(p, 'A4');
+    await p.keyboard.press('Shift+ArrowDown');
+    await p.keyboard.press('Shift+ArrowRight');
+    await p.keyboard.press('Control+Shift+C');
+    await t.until(p, () => document.querySelector('.toast'));
+    t.equal(await clip(p, 'text/plain'), '주문번호\t고객\n00001\t고객1\n00002\t고객32');
+    const html = await clip(p, 'text/html');
+    t.match(html, /<td[^>]*background[^>]*>주문번호/);
+    t.match(html, /00001/);
+  },
+  async '메모와 답글, 행을 목록으로 보기'(t) {
+    const p = await t.open(t.sample('시트.xlsx'));
+    t.equal(await p.locator('.nt').count(), 2);
+    await go(p, 'E6');
+    t.match(await p.locator('.bnote').innerText(), /최유진\s*2026-03-02 09:12\s*수량이 맞나요\?\s*정민호[^]*확인했습니다/);
+    await run(p, '메모 목록');
+    await p.locator('.bside li button').first().click();
+    t.equal(await at(p), 'B4');
+    await p.keyboard.press('Escape');
+    await go(p, 'H9');
+    await p.keyboard.press('Space');
+    t.match(await p.locator('.bside').innerText(), /9행[^]*금액\s*₩253,500[^]*경비실에 맡기지 말 것/);
+    await p.locator('.bside .down').click();
+    t.match(await p.locator('.bside h2').innerText(), /^13행/);
+    await p.keyboard.press('Escape');
+    t.equal(await p.locator('.bside').isHidden(), true);
+  },
+  async 'CSV: 번호를 지키고, 읽는 방법을 바꾸고, 머리글을 고정한다'(t) {
+    const p = await t.open(t.file('주문.csv', '번호;이름;금액\n00123;"가;나";1000\n1234567890123456789;다;-20\n'));
+    t.equal(await p.locator('.foot .csv').innerText(), 'UTF-8, 세미콜론');
+    t.ok(await p.locator('.c', { hasText: /^1234567890123456789$/ }).count());
+    t.ok(await p.locator('.c', { hasText: /^00123$/ }).count());
+    t.ok(await p.locator('.ly.top .c', { hasText: '번호' }).count());
+    await p.locator('.foot .csv').click();
+    await p.locator('#menu').getByText('쉼표').click();
+    await t.until(p, () => /쉼표/.test(document.querySelector('.foot .csv').textContent));
+    t.ok(await p.locator('.c', { hasText: '번호;이름;금액' }).count());
+    // 고른 방법은 다시 읽어도 남는다.
+    await p.keyboard.press('Control+r');
+    await p.waitForTimeout(400);
+    t.equal(await p.locator('.foot .csv').innerText(), 'UTF-8, 쉼표');
+  },
+  async '인쇄: 용지 방향, 되풀이되는 머리글, 거른 행만'(t) {
+    const p = await t.open(t.sample('시트.xlsx'));
+    await go(p, 'C4');
+    await run(p, '이 열 정렬과 필터');
+    await p.locator('.bpop .q').fill('부산');
+    await p.keyboard.press('Enter');
+    const r = await p.evaluate(async () => {
+      const job = await (await import('/app.js')).cur.view.print(), box = document.querySelector('#print');
+      box.innerHTML = `<style>${job.css}</style>${job.html}`;
+      const all = [...box.querySelectorAll('table')].at(-1);
+      return { css: job.css, head: all.tHead.rows.length, first: all.tHead.innerText.split(/\s+/)[0], rows: all.tBodies[0].rows.length, text: box.textContent };
+    });
+    t.match(r.css, /@page\{size:297mm 210mm/);
+    t.deepEqual([r.head, r.rows], [1, 47]);
+    t.match(r.text, /주문 목록[^]*부산/);
+    t.doesNotMatch(r.text, /담당|김하늘|서울/);
+    const pdf = (await p.pdf({ preferCSSPageSize: true })).toString('latin1');
+    t.equal((pdf.match(/\/Type \/Page\b/g) ?? []).length, 2);
+  },
+  async '아주 작게 보면 셀 대신 그림으로 훑는다'(t) {
+    const p = await t.open(t.sample('매출.xlsx'));
+    await p.locator('.foot .z').click();
+    await p.locator('#menu').getByText('10%', { exact: true }).click();
+    await p.waitForTimeout(80);
+    const r = await p.evaluate(() => {
+      const cv = document.querySelector('.ly canvas'), sc = document.querySelector('.sc'), h = document.querySelector('.ly.cor .hh').getBoundingClientRect(), all = document.querySelector('.cv').getBoundingClientRect();
+      return { cells: document.querySelectorAll('.c').length, ink: cv.getContext('2d').getImageData(0, 0, cv.width, cv.height).data.some(Boolean), head: Math.round(h.height), wide: all.width >= sc.clientWidth && all.height >= sc.clientHeight };
+    });
+    t.deepEqual(r, { cells: 0, ink: true, head: 24, wide: true });
+  },
+};
