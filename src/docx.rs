@@ -1,5 +1,6 @@
 //! Word: 스타일 상속·번호·표·그림을 풀어 흐름 HTML로 만든다.
 //! 쪽 나누기는 화면 쪽에서 CSS 다단(한 단 = 한 쪽)으로 한다.
+//! 바뀐 곳(<ins>·<del class="rv">)과 메모 자리는 늘 함께 내보내고, 보일지 말지는 화면이 정한다. 꼴은 ui/word.js에 적혀 있다.
 
 use crate::chart;
 use crate::drawing::{self, first, Dc, Inherit};
@@ -23,9 +24,38 @@ struct Doc<'a> {
     /// numId → (abstractNumId, 수준별 정의)
     nums: HashMap<String, (String, Vec<Option<El>>)>,
     counters: RefCell<HashMap<String, [i64; 9]>>,
+    /// 지운 문단을 빼고 센 번호. 지운 번호 문단이 처음 나올 때 갈라진다.
+    after: RefCell<Option<HashMap<String, [i64; 9]>>>,
     ids: Cell<u32>,
-    notes: RefCell<Vec<(String, String)>>,
+    /// (파트, id, 번호). 각주와 미주는 따로 센다.
+    notes: RefCell<Vec<(&'static str, String, String)>>,
+    note_fmt: [String; 2],
     heads: Cell<u32>,
+    review: RefCell<Review>,
+    /// 변경 표시 안에 들어와 있는 깊이
+    inside: Cell<u32>,
+    /// 문단 사이에 있던 책갈피와 메모 자리. 다음 문단 첫머리에 넣는다.
+    pending: RefCell<String>,
+}
+
+/// 검토 흔적: 바뀐 곳과 메모.
+#[derive(Default)]
+struct Review {
+    people: Vec<String>,
+    /// (종류, 사람 번호, 때). 종류: ins del from to fmt
+    changes: Vec<(&'static str, usize, String)>,
+    /// 방금 끝난 변경. 같은 사람이 이어서 바꾼 조각은 한 곳으로 센다.
+    open: Option<usize>,
+    /// 메모 id → 번호. 답글은 자리를 따로 그리지 않으므로 넣지 않는다.
+    memos: HashMap<String, usize>,
+}
+impl Review {
+    fn person(&mut self, name: &str) -> usize {
+        self.people.iter().position(|p| p == name).unwrap_or_else(|| {
+            self.people.push(name.into());
+            self.people.len() - 1
+        })
+    }
 }
 
 /// 파트마다 다른 관계 목록과, 표 안에서 물려받는 스타일.
@@ -42,6 +72,7 @@ pub fn open(pkg: &Package) -> Res<Value> {
     let rels = pkg.rels(&main);
     let part = |k: &str| rel_of(&rels, k).and_then(|p| pkg.xml(p)).unwrap_or_default();
     let st = part("styles");
+    let settings = part("settings");
     let default_of = |t: &str| {
         let s = st.cs("style").find(|s| s.a("type") == Some(t) && is_true(s.a("default")));
         s.and_then(|s| s.a("styleId")).unwrap_or("").to_string()
@@ -56,10 +87,16 @@ pub fn open(pkg: &Package) -> Res<Value> {
         nums: numbering(&part("numbering")),
         styles: st.kids.into_iter().filter(|s| s.name == "style").filter_map(|s| Some((s.a("styleId")?.to_string(), s))).collect(),
         counters: RefCell::default(),
+        after: RefCell::default(),
         ids: Cell::new(0),
         notes: RefCell::default(),
+        note_fmt: [("footnotePr", "decimal"), ("endnotePr", "lowerRoman")].map(|(n, d)| settings.val(&format!("{n}/numFmt")).unwrap_or(d).to_string()),
         heads: Cell::new(0),
+        review: RefCell::default(),
+        inside: Cell::new(0),
+        pending: RefCell::default(),
     };
+    let memos = memos(&part("comments"), &part("commentsExtended"), &mut doc.review.borrow_mut());
     let body = x.c("body").ok_or("문서 본문이 비어 있습니다.")?;
     let at = At { rels: &rels, ppr: &[], rpr: &[] };
 
@@ -85,21 +122,84 @@ pub fn open(pkg: &Package) -> Res<Value> {
 
     // shortcut: 각주는 쪽 아래가 아니라 문서 끝에 모은다. 쪽 아래에 두려면 쪽 나누기를 직접 계산해야 한다.
     let mut notes = String::new();
-    for (n, (kind, id)) in doc.notes.take().into_iter().enumerate() {
-        let part_rels;
-        let Some(path) = rel_of(&rels, &kind) else { continue };
-        let Some(p) = pkg.xml(path) else { continue };
-        part_rels = pkg.rels(path);
+    let refs = doc.notes.take();
+    let parts = ["footnotes", "endnotes"].map(|k| rel_of(&rels, k).filter(|_| refs.iter().any(|r| r.0 == k)).and_then(|p| Some((k, pkg.xml(p)?, pkg.rels(p)))));
+    for (n, (kind, id, label)) in refs.into_iter().enumerate() {
+        let Some((_, p, part_rels)) = parts.iter().flatten().find(|x| x.0 == kind) else { continue };
         if let Some(note) = p.kids.iter().find(|e| e.a("id") == Some(&id)) {
-            let html = doc.blocks(&note.kids, At { rels: &part_rels, ..at });
-            let _ = write!(notes, "<div class=\"note\" id=\"n{}-{n}\"><sup>{}</sup>{html}</div>", pkg.id, n + 1);
+            let html = doc.blocks(&note.kids, At { rels: part_rels, ..at });
+            let _ = write!(notes, "<div class=\"note\" id=\"n{}-{n}\"><sup>{}</sup>{html}</div>", pkg.id, esc(&label));
         }
     }
     if !notes.is_empty() {
         let last = sections.last_mut().unwrap();
         last["html"] = json!(format!("{}<div class=\"notes\">{notes}</div>", last["html"].as_str().unwrap_or("")));
     }
-    Ok(json!({ "type": "pages", "sections": sections }))
+    let mut o = json!({ "type": "pages", "sections": sections });
+    let r = doc.review.take();
+    if !r.changes.is_empty() || !memos.is_empty() {
+        o["review"] = json!({ "people": r.people, "changes": r.changes, "memos": memos });
+    }
+    Ok(o)
+}
+
+/// 메모 목록. 답글과 해결 여부는 commentsExtended에 문단 번호로 적혀 있다.
+fn memos(x: &El, ext: &El, r: &mut Review) -> Vec<Value> {
+    let more: HashMap<&str, &El> = ext.cs("commentEx").filter_map(|e| Some((e.a("paraId")?, e))).collect();
+    let list: Vec<&El> = x.cs("comment").collect();
+    let key = |c: &El| c.kids.iter().rev().find_map(|p| p.a("paraId")).map(str::to_string);
+    let by_key: HashMap<String, usize> = list.iter().enumerate().filter_map(|(i, c)| Some((key(c)?, i))).collect();
+    let ex = |i: usize| key(list[i]).and_then(|k| more.get(k.as_str()).copied());
+    let parent = |i: usize| ex(i)?.a("paraIdParent").and_then(|p| by_key.get(p)).copied().filter(|p| *p != i);
+    let mut out: Vec<Value> = vec![];
+    let mut place: HashMap<usize, usize> = HashMap::new();
+    // 답글이 원래 메모보다 먼저 적힌 파일도 있어 원래 메모부터 놓는다.
+    for replies in [false, true] {
+        for (i, c) in list.iter().enumerate() {
+            // 답글의 답글은 맨 위 메모에 붙인다. 서로를 가리키는 손상된 파일은 횟수로 끊는다.
+            let mut root = i;
+            for _ in 0..20 {
+                root = parent(root).unwrap_or(root);
+            }
+            let at = place.get(&root).copied();
+            if replies != (root != i && parent(root).is_none()) {
+                continue;
+            }
+            let mut text = String::new();
+            for p in &c.kids {
+                if !text.is_empty() {
+                    text.push('\n');
+                }
+                plain(p, &mut text);
+            }
+            let mut v = json!({ "who": r.person(c.a("author").unwrap_or("")), "at": c.a("date"), "text": text });
+            match at.filter(|_| replies) {
+                Some(at) => out[at]["replies"].as_array_mut().unwrap().push(v),
+                None => {
+                    v["done"] = json!(ex(i).is_some_and(|e| is_true(e.a("done"))));
+                    v["replies"] = json!([]);
+                    place.insert(i, out.len());
+                    r.memos.insert(c.a("id").unwrap_or("").into(), out.len());
+                    out.push(v);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 서식을 뺀 글자.
+fn plain(e: &El, o: &mut String) {
+    for k in &e.kids {
+        match k.name.as_str() {
+            "t" => *o += &k.text,
+            "tab" => o.push('\t'),
+            "br" | "cr" => o.push('\n'),
+            "drawing" | "pict" => *o += "(그림)",
+            "del" | "pPr" | "rPr" => {}
+            _ => plain(k, o),
+        }
+    }
 }
 
 fn section(doc: &Doc, sect: &El, html: String, rels: &Rels, inherited: &mut HashMap<String, String>, out: &mut Vec<Value>) {
@@ -200,7 +300,13 @@ impl<'a> Doc<'a> {
                 }
                 "tbl" => self.table(k, at, &mut o),
                 "sdt" => o += &k.c("sdtContent").map(|c| self.blocks(&c.kids, at)).unwrap_or_default(),
-                "ins" | "customXml" | "smartTag" | "moveTo" => o += &self.blocks(&k.kids, at),
+                "customXml" | "smartTag" => o += &self.blocks(&k.kids, at),
+                "ins" | "del" | "moveFrom" | "moveTo" => self.marked(k, &mut o, |o| *o = self.blocks(&k.kids, at)),
+                "bookmarkStart" | "commentRangeStart" | "commentRangeEnd" => {
+                    let mut p = self.pending.borrow_mut();
+                    self.spot(k, &mut p);
+                    continue;
+                }
                 "AlternateContent" => o += &k.c("Choice").or(k.c("Fallback")).map(|c| self.blocks(&c.kids, at)).unwrap_or_default(),
                 _ => {}
             }
@@ -240,6 +346,9 @@ impl<'a> Doc<'a> {
         let on = |n: &str| first(&pp, n).is_some_and(El::on);
         let sub = |el: &str, a: &str| pp.iter().find_map(|e| e.c(el)?.num(a));
         let mark_pr = direct.and_then(|d| d.c("rPr"));
+        // 문단 끝(줄바꿈 자체)을 넣거나 지운 흔적
+        let edit = mark_pr.and_then(|m| m.kids.iter().find(|k| matches!(k.name.as_str(), "ins" | "del" | "moveFrom" | "moveTo")));
+        let gone = edit.is_some_and(|e| matches!(e.name.as_str(), "del" | "moveFrom"));
         let mut lead: Vec<&El> = p.cs("r").next().and_then(|r| r.c("rPr")).or(mark_pr).into_iter().collect();
         lead.extend(&rp);
         let fs = self.size(&lead);
@@ -321,8 +430,9 @@ impl<'a> Doc<'a> {
         };
         let mut body = String::new();
         if let Some((key, levels, l)) = level {
-            body += &self.marker(key, levels, l, lvl, mark_pr, &rp, hang);
+            body += &self.marker(key, levels, l, lvl, mark_pr, &rp, hang, gone);
         }
+        body += &self.pending.take();
         let head_len = body.len();
         self.inline(&p.kids, at, &rp, &mut Field::default(), &mut body);
         if body.contains("class=\"ts\"") {
@@ -341,30 +451,44 @@ impl<'a> Doc<'a> {
             let s: Vec<String> = stops.iter().map(|s| format!("{:.1},{},{}", s.0, esc(s.1), esc(s.2))).collect();
             let _ = write!(css, "\" data-tabs=\"{}\" data-left=\"{left:.1}", s.join(";"));
         }
-        if body.len() == head_len && !body.contains("<br") {
+        let empty = blank(&body[head_len..]);
+        match edit.or(direct.and_then(|d| d.c("pPrChange"))) {
+            Some(e) => body += &self.change(e, "pm", ""),
+            None if self.inside.get() == 0 => self.review.borrow_mut().open = None,
+            None => {}
+        }
+        if empty {
             body += "<br>";
         }
         // 문단 안에 글상자·표가 올 수 있어 <p>를 쓰면 브라우저가 문단을 끊어 버린다.
         let role = outline.map(|l| format!(" role=\"heading\" aria-level=\"{}\"", l + 1.0)).unwrap_or_default();
-        let _ = write!(o, "<div class=\"p\"{head}{role} style=\"{css}\">{body}</div>");
+        let _ = write!(o, "<div class=\"p{}\"{head}{role} style=\"{css}\">{body}</div>", if gone { " gone" } else { "" });
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn marker(&self, key: &str, levels: &[Option<El>], l: &El, lvl: usize, mark: Option<&El>, rp: &[&El], hang: f64) -> String {
-        let mut all = self.counters.borrow_mut();
-        let c = all.entry(key.into()).or_insert([i64::MIN; 9]);
+    fn marker(&self, key: &str, levels: &[Option<El>], l: &El, lvl: usize, mark: Option<&El>, rp: &[&El], hang: f64, gone: bool) -> String {
         let start = |i: usize| levels[i].as_ref().and_then(|l| l.val("start")).and_then(num).unwrap_or(1.0) as i64;
-        c[lvl] = if c[lvl] == i64::MIN { start(lvl) } else { c[lvl] + 1 };
-        c[lvl + 1..].fill(i64::MIN);
+        let count = |all: &mut HashMap<String, [i64; 9]>| {
+            let c = all.entry(key.into()).or_insert([i64::MIN; 9]);
+            c[lvl] = if c[lvl] == i64::MIN { start(lvl) } else { c[lvl].saturating_add(1) };
+            c[lvl + 1..].fill(i64::MIN);
+            *c
+        };
+        let mut after = self.after.borrow_mut();
+        if gone && after.is_none() {
+            *after = Some(self.counters.borrow().clone());
+        }
+        let c = count(&mut self.counters.borrow_mut());
         let kind = |i: usize| levels[i].as_ref().and_then(|l| l.val("numFmt")).unwrap_or("decimal");
         let tpl = l.val("lvlText").unwrap_or("");
         let mut chain: Vec<&El> = l.c("rPr").into_iter().collect();
         chain.extend(mark);
         chain.extend(rp);
-        let text: String = if kind(lvl) == "bullet" {
-            let font = l.c("rPr").and_then(|r| r.c("rFonts")).and_then(|f| f.a("ascii").or(f.a("hAnsi"))).unwrap_or("");
-            tpl.chars().map(|c| symbol(font, c)).collect()
-        } else {
+        let write = |c: &[i64; 9]| {
+            if kind(lvl) == "bullet" {
+                let font = l.c("rPr").and_then(|r| r.c("rFonts")).and_then(|f| f.a("ascii").or(f.a("hAnsi"))).unwrap_or("");
+                return tpl.chars().map(|c| symbol(font, c)).collect();
+            }
             let mut s = String::new();
             let mut it = tpl.chars().peekable();
             while let Some(ch) = it.next() {
@@ -381,28 +505,49 @@ impl<'a> Doc<'a> {
             }
             s
         };
+        let text: String = write(&c);
         if text.is_empty() {
             return String::new();
         }
+        // 지운 문단을 반영하면 번호가 달라지는 곳
+        let last = after.as_mut().filter(|_| !gone).map(|a| write(&count(a))).filter(|t| *t != text);
         let gap = match l.val("suff") {
             Some("nothing") => "",
             Some("space") => " ",
-            _ if hang < 0.0 => "",
+            // 폭이 없는 탭: 복사했을 때 번호와 글이 붙지 않는다.
+            _ if hang < 0.0 => "\t",
             _ => "  ",
         };
+        let last = last.map(|t| format!(" data-f=\"{}{gap}\"", esc(&t))).unwrap_or_default();
         let width = if hang < 0.0 && !matches!(l.val("suff"), Some("nothing" | "space")) { format!("min-width:{:.2}px;", -hang) } else { String::new() };
-        format!("<span class=\"bu\" style=\"{}{width}\">{}{gap}</span>", self.run_css(&chain), esc(&text))
+        format!("<span class=\"bu\"{last} style=\"{}{width}\">{}{gap}</span>", self.run_css(&chain), esc(&text))
     }
 
     fn inline(&self, kids: &[El], at: At, base: &[&El], fld: &mut Field, o: &mut String) {
         for k in kids {
             match k.name.as_str() {
-                "r" => self.run(k, at, base, fld, o),
+                "r" => {
+                    let from = o.len();
+                    let edit = k.at("rPr/rPrChange").filter(|_| self.inside.get() == 0);
+                    self.run(k, at, base, fld, o);
+                    if o.len() > from && self.inside.get() == 0 {
+                        match edit {
+                            Some(e) => {
+                                let inner = o.split_off(from);
+                                *o += &self.change(e, "", &inner);
+                            }
+                            None => self.review.borrow_mut().open = None,
+                        }
+                    }
+                }
                 "hyperlink" => {
                     let link = k.a("r:id").and_then(|r| at.rels.get(r)).filter(|r| r.external).map(|r| r.target.clone());
                     let href = link.or_else(|| k.a("anchor").map(|a| format!("#{}", self.anchor(a))));
                     let mut inner = String::new();
+                    let outer = fld.linked;
+                    fld.linked |= href.is_some();
                     self.inline(&k.kids, at, base, fld, &mut inner);
+                    fld.linked = outer;
                     match href {
                         Some(h) => {
                             let _ = write!(o, "<a href=\"{}\">{inner}</a>", esc(&h));
@@ -410,11 +555,7 @@ impl<'a> Doc<'a> {
                         None => *o += &inner,
                     }
                 }
-                "bookmarkStart" => {
-                    if let Some(n) = k.a("name").filter(|n| *n != "_GoBack") {
-                        let _ = write!(o, "<i id=\"{}\"></i>", esc(&self.anchor(n)));
-                    }
-                }
+                "bookmarkStart" | "commentRangeStart" | "commentRangeEnd" => self.spot(k, o),
                 "fldSimple" => match field_kind(k.a("instr").unwrap_or("")) {
                     Some(c) => {
                         let _ = write!(o, "<span class=\"{c}\"></span>");
@@ -422,7 +563,8 @@ impl<'a> Doc<'a> {
                     None => self.inline(&k.kids, at, base, fld, o),
                 },
                 "sdt" => self.inline(k.c("sdtContent").map_or(&[], |c| &c.kids), at, base, fld, o),
-                "ins" | "smartTag" | "customXml" | "moveTo" | "dir" | "bdo" => self.inline(&k.kids, at, base, fld, o),
+                "ins" | "del" | "moveFrom" | "moveTo" => self.marked(k, o, |o| self.inline(&k.kids, at, base, fld, o)),
+                "smartTag" | "customXml" | "dir" | "bdo" => self.inline(&k.kids, at, base, fld, o),
                 "oMath" => {
                     let _ = write!(o, "<math>{}</math>", math(k));
                 }
@@ -433,6 +575,58 @@ impl<'a> Doc<'a> {
                 }
                 _ => {}
             }
+        }
+    }
+
+    /// 넣거나 지운 내용을 감싼다.
+    fn marked(&self, e: &El, o: &mut String, f: impl FnOnce(&mut String)) {
+        self.inside.set(self.inside.get() + 1);
+        let mut inner = String::new();
+        f(&mut inner);
+        self.inside.set(self.inside.get() - 1);
+        if !blank(&inner) {
+            *o += &self.change(e, "", &inner);
+        } else {
+            *o += &inner;
+        }
+    }
+
+    fn change(&self, e: &El, cls: &str, inner: &str) -> String {
+        let (tag, attrs) = self.change_tag(e, cls);
+        format!("<{tag}{attrs}>{inner}</{tag}>")
+    }
+
+    /// 변경 하나를 적어 두고 (태그, 속성)을 돌려준다.
+    fn change_tag(&self, e: &El, cls: &str) -> (&'static str, String) {
+        let (tag, kind) = match e.name.as_str() {
+            "ins" => ("ins", "ins"),
+            "del" => ("del", "del"),
+            "moveFrom" => ("del", "from"),
+            "moveTo" => ("ins", "to"),
+            _ => ("span", "fmt"),
+        };
+        let mut r = self.review.borrow_mut();
+        let who = r.person(e.a("author").unwrap_or(""));
+        let new = (kind, who, e.a("date").unwrap_or("").to_string());
+        let i = match r.open.filter(|i| r.changes[*i] == new) {
+            Some(i) => i,
+            None => {
+                r.changes.push(new);
+                r.changes.len() - 1
+            }
+        };
+        r.open = Some(i);
+        (tag, format!(" class=\"rv {kind} w{} {cls}\" data-r=\"{i}\"", who % 6))
+    }
+
+    /// 눈에 보이지 않는 자리 표시: 책갈피, 메모가 붙은 글의 처음과 끝.
+    fn spot(&self, k: &El, o: &mut String) {
+        if k.name == "bookmarkStart" {
+            if let Some(n) = k.a("name").filter(|n| *n != "_GoBack") {
+                let _ = write!(o, "<i id=\"{}\"></i>", esc(&self.anchor(n)));
+            }
+        } else if let Some(i) = self.review.borrow().memos.get(k.a("id").unwrap_or("")) {
+            let _ = write!(o, "<i class=\"{}\" data-c=\"{i}\"></i>", if k.name.ends_with("Start") { "ca" } else { "cz" });
         }
     }
 
@@ -476,8 +670,8 @@ impl<'a> Doc<'a> {
                     }
                 }
                 _ if fld.hidden() => {}
-                "t" => t += &esc(&k.text),
-                "tab" | "ptab" => t += "<span class=\"ts\"></span>",
+                "t" | "delText" => t += &esc(&k.text),
+                "tab" | "ptab" => t += "<span class=\"ts\">\t</span>",
                 "br" => {
                     t += match k.a("type") {
                         Some("page") => "<br class=\"pb\">",
@@ -493,10 +687,17 @@ impl<'a> Doc<'a> {
                     t.push(symbol(k.a("font").unwrap_or(""), code));
                 }
                 "footnoteReference" | "endnoteReference" => {
-                    let kind = if k.name.starts_with('f') { "footnotes" } else { "endnotes" };
+                    let end = k.name.starts_with('e') as usize;
+                    let kind = ["footnotes", "endnotes"][end];
                     let mut n = self.notes.borrow_mut();
-                    n.push((kind.into(), k.a("id").unwrap_or("").into()));
-                    let _ = write!(t, "<sup><a href=\"#n{}-{}\">{}</a></sup>", self.pkg.id, n.len() - 1, n.len());
+                    let label = number(n.iter().filter(|x| x.0 == kind).count() as i64 + 1, &self.note_fmt[end]);
+                    let _ = write!(t, "<sup><a href=\"#n{}-{}\">{}</a></sup>", self.pkg.id, n.len(), esc(&label));
+                    n.push((kind, k.a("id").unwrap_or("").into(), label));
+                }
+                "commentReference" => {
+                    if let Some(i) = self.review.borrow().memos.get(k.a("id").unwrap_or("")) {
+                        let _ = write!(t, "<i class=\"cr\" data-c=\"{i}\"></i>");
+                    }
                 }
                 "drawing" => t += &self.drawing(k, at),
                 "pict" | "object" => t += &self.vml(k, at),
@@ -519,7 +720,9 @@ impl<'a> Doc<'a> {
             }
         }
         if !t.is_empty() {
-            let _ = write!(o, "<span style=\"{}\">{t}</span>", self.run_css(&chain));
+            let link = fld.link().map(|(out, to)| if out { to } else { format!("#{}", self.anchor(&to)) });
+            let (a, z) = link.map_or(Default::default(), |h| (format!("<a href=\"{}\">", esc(&h)), "</a>"));
+            let _ = write!(o, "{a}<span style=\"{}\">{t}</span>{z}", self.run_css(&chain));
         }
     }
 
@@ -725,7 +928,13 @@ impl<'a> Doc<'a> {
             }
             let tr = rows[ri];
             let h = tr.c("trPr").and_then(|p| p.c("trHeight")).and_then(|h| h.num("val")).unwrap_or(0.0) * TWIP;
-            let _ = write!(o, "<tr style=\"height:{h:.1}px{}\">", if tr.at("trPr/cantSplit").is_some_and(El::on) { ";break-inside:avoid" } else { "" });
+            // shortcut: 칸 하나만 넣거나 지운 흔적(cellIns·cellDel)은 표시하지 않는다. 실제 문서에서 보이면 더한다.
+            let edit = tr.c("trPr").and_then(|p| p.c("ins").or(p.c("del")));
+            // 줄째 넣거나 지웠으면 칸마다 세지 않고 한 곳으로 센다.
+            let changed = edit.is_some() as u32;
+            self.inside.set(self.inside.get() + changed);
+            let edit = edit.map(|e| self.change_tag(e, "").1).unwrap_or_default();
+            let _ = write!(o, "<tr{edit} style=\"height:{h:.1}px{}\">", if tr.at("trPr/cantSplit").is_some_and(El::on) { ";break-inside:avoid" } else { "" });
             if let Some(&(g, ..)) = row.first().filter(|c| c.0 > 0) {
                 let _ = write!(o, "<td colspan=\"{g}\"></td>");
             }
@@ -811,6 +1020,7 @@ impl<'a> Doc<'a> {
                 let _ = write!(o, "<td colspan=\"{span}\" rowspan=\"{rs}\" style=\"{css}\">{body}</td>");
             }
             o.push_str("</tr>");
+            self.inside.set(self.inside.get() - changed);
             if ri + 1 == head_rows {
                 o.push_str("</thead>");
             }
@@ -840,8 +1050,11 @@ impl<'a> Doc<'a> {
             data.kids.iter().map(|e| drawing::single(&dc, e, w, h)).collect()
         };
         let size = format!("width:{w:.1}px;height:{h:.1}px;");
+        // 그림 설명은 글상자가 아닐 때만 붙인다. 붙이면 화면 낭독기가 안의 글을 읽지 않는다.
+        let alt = k.c("docPr").and_then(|d| d.a("descr")).filter(|t| !t.trim().is_empty() && !body.contains("class=\"tx"));
+        let alt = alt.map(|t| format!(" role=\"img\" aria-label=\"{}\"", esc(t))).unwrap_or_default();
         if k.name == "inline" {
-            return format!("<span class=\"im\" style=\"{size}\">{body}</span>");
+            return format!("<span class=\"im\"{alt} style=\"{size}\">{body}</span>");
         }
 
         let pos = |n: &str| {
@@ -855,15 +1068,15 @@ impl<'a> Doc<'a> {
         let dist = |n: &str| k.num(n).unwrap_or(0.0) / 9525.0;
         let margin = format!("margin:{:.1}px {:.1}px {:.1}px {:.1}px;", dist("distT"), dist("distR"), dist("distB"), dist("distL"));
         if k.c("wrapTopAndBottom").is_some() {
-            return format!("<span class=\"im tb\" style=\"{size}{margin}\">{body}</span>");
+            return format!("<span class=\"im tb\"{alt} style=\"{size}{margin}\">{body}</span>");
         }
         if k.kids.iter().any(|c| matches!(c.name.as_str(), "wrapSquare" | "wrapTight" | "wrapThrough")) {
             let right = matches!(hx.2.as_str(), "right" | "outside") || hx.1.unwrap_or(0.0) > 200.0;
-            return format!("<span class=\"im\" style=\"{size}{margin}float:{}\">{body}</span>", if right { "right" } else { "left" });
+            return format!("<span class=\"im\"{alt} style=\"{size}{margin}float:{}\">{body}</span>", if right { "right" } else { "left" });
         }
         let behind = is_true(k.a("behindDoc"));
         format!(
-            "<span class=\"im anc\" style=\"{size}z-index:{}\" data-x=\"{:.1}\" data-y=\"{:.1}\" data-fx=\"{}\" data-fy=\"{}\" data-ax=\"{}\" data-ay=\"{}\">{body}</span>",
+            "<span class=\"im anc\"{alt} style=\"{size}z-index:{}\" data-x=\"{:.1}\" data-y=\"{:.1}\" data-fx=\"{}\" data-fy=\"{}\" data-ax=\"{}\" data-ay=\"{}\">{body}</span>",
             if behind { -1 } else { 1 },
             hx.1.unwrap_or(0.0), vy.1.unwrap_or(0.0), esc(&hx.0), esc(&vy.0), esc(&hx.2), esc(&vy.2)
         )
@@ -895,12 +1108,44 @@ impl<'a> Doc<'a> {
 struct Field {
     /// (명령, 결과가 시작됐는지)
     stack: Vec<(String, bool)>,
+    /// 이미 링크 안이라 필드로 링크를 또 만들지 않는다. <a> 안의 <a>는 브라우저가 끊어 버린다.
+    linked: bool,
 }
 impl Field {
+    /// 필드로 만든 링크의 (바깥 주소인지, 갈 곳): `HYPERLINK "주소"`, `HYPERLINK \l "책갈피"`, `REF 책갈피 \h`
+    fn link(&self) -> Option<(bool, String)> {
+        if self.linked {
+            return None;
+        }
+        self.stack.iter().rev().filter(|f| f.1).find_map(|(instr, _)| {
+            // 따옴표 안의 빈칸은 나누지 않는다.
+            let mut words: Vec<&str> = vec![];
+            for (i, part) in instr.split('"').enumerate() {
+                if i % 2 == 1 { words.push(part) } else { words.extend(part.split_whitespace()) }
+            }
+            let flag = |f: &str| words.iter().position(|w| w.eq_ignore_ascii_case(f));
+            match words.first()?.to_ascii_uppercase().as_str() {
+                "HYPERLINK" => match flag("\\l").and_then(|i| words.get(i + 1)) {
+                    Some(b) if words.get(1).is_none_or(|w| w.starts_with('\\')) => Some((false, b.to_string())),
+                    _ => words.get(1).filter(|w| !w.starts_with('\\')).map(|w| (true, w.to_string())),
+                },
+                "REF" | "PAGEREF" | "NOTEREF" => flag("\\h").and(words.get(1)).map(|b| (false, b.to_string())),
+                _ => None,
+            }
+        })
+    }
     /// 명령 부분이거나, 쪽 번호처럼 우리가 직접 채우는 필드의 옛 결과.
     fn hidden(&self) -> bool {
         self.stack.iter().any(|(i, shown)| !shown || field_kind(i).is_some())
     }
+}
+
+/// 눈에 보이는 것이 없는 HTML인가. 책갈피만 있는 문단도 한 줄을 차지해야 한다.
+fn blank(html: &str) -> bool {
+    !html.split('<').enumerate().any(|(i, s)| {
+        let (tag, text) = if i == 0 { ("", s) } else { s.split_once('>').unwrap_or((s, "")) };
+        !text.is_empty() || !(tag.is_empty() || tag.starts_with('/') || ["i ", "span style", "span class=\"rv", "ins", "del", "a "].iter().any(|t| tag.starts_with(t)))
+    })
 }
 
 fn field_kind(instr: &str) -> Option<&'static str> {
@@ -987,3 +1232,43 @@ fn math(e: &El) -> String {
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> Value {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/samples/검토.docx");
+        open(&Package::open(1, std::fs::read(path).unwrap()).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn tracked_changes_and_comments() {
+        let v = sample();
+        let (r, html) = (&v["review"], v["sections"][0]["html"].as_str().unwrap());
+        assert_eq!(r["people"], json!(["이서연", "김민수"]));
+        let kinds: Vec<&str> = r["changes"].as_array().unwrap().iter().map(|c| c[0].as_str().unwrap()).collect();
+        // 줄째 지운 표의 한 줄은 칸이 셋이어도 한 곳이다.
+        assert_eq!(kinds, ["del", "ins", "del", "fmt", "from", "del", "del", "ins", "to", "ins", "del", "ins", "del", "ins"]);
+        assert_eq!(r["memos"][0]["replies"][0]["text"], "어제 다시 받아 대금에 반영했습니다.");
+        assert_eq!((&r["memos"][1]["done"], r["memos"].as_array().unwrap().len()), (&json!(true), 3));
+        assert!(html.contains("<i class=\"ca\" data-c=\"0\"></i><del class=\"rv del w1 \" data-r=\"0\">"));
+        // 앞 번호의 문단을 지웠으므로 반영한 글에서는 3번이 2번이 된다.
+        assert!(html.contains("<span class=\"bu\" data-f=\"2.\t\""));
+        assert_eq!(html.matches("class=\"p gone\"").count(), 2);
+        assert!(!v["sections"][1]["html"].as_str().unwrap().contains("class=\"rv"));
+    }
+
+    #[test]
+    fn hostile_comments_do_not_loop_or_leak_markup() {
+        let c = parse_xml(r#"<comments><comment id="1" author="&lt;img src=x onerror=1&gt;"><p paraId="A"><r><t>가</t></r></p></comment><comment id="2"><p paraId="B"><r><t>나</t></r></p></comment><comment id="3"/></comments>"#).unwrap();
+        let ring = parse_xml(r#"<commentsEx><commentEx paraId="A" paraIdParent="B"/><commentEx paraId="B" paraIdParent="A"/></commentsEx>"#).unwrap();
+        let mut r = Review::default();
+        let m = memos(&c, &ring, &mut r);
+        // 서로를 답글로 가리켜도 끝나고, 어느 메모도 사라지지 않는다.
+        let all: usize = m.iter().map(|m| 1 + m["replies"].as_array().unwrap().len()).sum();
+        assert_eq!(all, 3);
+        // 이름은 그대로 넘기고 화면에서 이스케이프한다(JSON 문자열이라 HTML에 섞이지 않는다).
+        assert_eq!(r.people[0], "<img src=x onerror=1>");
+    }
+}
