@@ -92,6 +92,30 @@ fn powerpoint_show() {
 }
 
 #[test]
+fn hangul() {
+    let v = open("공문.hwpx");
+    assert_eq!((&v["kind"], v["sections"].as_array().map(Vec::len)), (&json!("hwp"), Some(2)), "{v}");
+    let first = v["sections"][0]["html"].as_str().unwrap();
+    for s in ["도서관 이용 시간 변경 안내", "rowspan=\"5\"", "colspan=\"3\"", "https://example.com/library", "하람 작은도서관"] {
+        assert!(first.contains(s), "{s}");
+    }
+    // 둘째 구역은 눕힌 종이다.
+    let last = &v["sections"][1];
+    assert!(last["w"].as_f64() > last["h"].as_f64());
+    let html = last["html"].as_str().unwrap();
+    let at = html.find("/m/").expect("그림 주소");
+    let src: String = html[at..].chars().take_while(|c| !"\"')".contains(*c)).collect();
+    let img = betterms::handle(&src, b"");
+    assert_eq!((img.status, img.mime), (200, "image/png"));
+    // 이름을 바꾼 파일도 내용으로 알아본다.
+    let copy = std::env::temp_dir().join(format!("bms-{}.hwp", std::process::id()));
+    std::fs::copy(format!("{}/tests/samples/공문.hwpx", env!("CARGO_MANIFEST_DIR")), &copy).unwrap();
+    let v = call("/api/open", json!({ "path": copy }));
+    std::fs::remove_file(&copy).unwrap();
+    assert_eq!(v["sections"].as_array().map(Vec::len), Some(2), "{v}");
+}
+
+#[test]
 fn bad_files_become_messages() {
     for name in ["없는 파일.docx", "옛날.xls"] {
         assert!(open(name)["error"].is_string(), "{name}");

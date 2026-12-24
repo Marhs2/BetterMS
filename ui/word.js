@@ -32,6 +32,8 @@ export async function pagesView(el, v, d) {
     return lay;
   };
   let lay;
+  // 한글 문서의 빈칸 폭을 정하는 글꼴이 와야 줄이 제자리에서 나뉜다.
+  if (v.kind === 'hwp') await document.fonts.load('1em hwp');
   const view = await frame(el, { side: 'outline', body: root => (lay = build(root)) });
   const { sc, root } = view, base = { state: view.state, restore: view.restore };
   const at = e => (e.getBoundingClientRect().top - root.getBoundingClientRect().top) / view.scale();
@@ -52,7 +54,7 @@ export async function pagesView(el, v, d) {
   };
 
   // ───────── 찾기와 링크 ─────────
-  view.find = domFind(view, () => root.querySelectorAll('.flow'), node => `${lay.pageOf(node) + 1}쪽`);
+  view.find = domFind(view, () => root.querySelectorAll('.flow, .pg > .anc'), node => `${lay.pageOf(node) + 1}쪽`);
   const { show, clear } = view.find;
   let seeking = false;
   view.find.show = i => { view.hop(() => { show(i); }, seeking); seeking = true; };
@@ -413,7 +415,7 @@ function layoutPages(root, v, { on, two, read, print } = {}) {
         d.className = kind === 'header' ? 'hd' : 'ft';
         d.style.cssText = `left:${s.ml}px;width:${cw}px;${kind === 'header' ? 'top:' + s.hd : 'bottom:' + s.ft}px`;
         d.innerHTML = html;
-        d.querySelectorAll('.pn').forEach(e => e.textContent = no);
+        d.querySelectorAll('.pn').forEach(e => e.textContent = e.dataset.list?.split(' ')[no - 1] ?? no);
         pg.append(d);
       }
       box.append(pg);
