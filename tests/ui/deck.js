@@ -141,7 +141,7 @@ module.exports = {
     t.match(await p.locator('#show .slide:not(.near) .nomedia').innerText(), /WMV 영상은/);
     await press(p, 'Escape');
     await t.until(p, () => document.querySelector('#show').hidden);
-    t.equal(await p.locator('.view.cur .nomedia button').innerText(), '다른 앱으로 열기');
+    t.equal(await p.locator('.view.cur .nomedia button').textContent(), '다른 앱으로 열기');
   },
   async '펜: 긋고, 되돌리고, 지우고, 슬라이드를 오가도 남는다'(t) {
     const p = await t.open(t.sample(DECK)), n = () => p.locator('#show .ink path').count();

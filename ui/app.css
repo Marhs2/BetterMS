@@ -462,7 +462,10 @@ mark, ::highlight(find) { background: #ffe07a; color: #1a1400; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  *, ::before, ::after, ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation-duration: 1ms !important; animation-delay: 0s !important; transition-duration: 1ms !important; }
+  /* 전환은 1ms라도 남기면 안 된다. 모든 요소의 visibility에 걸려, 막 보이게 한 화면이 그 순간에는 숨은 것으로 계산되고 초점을 받지 못한다. */
+  *, ::before, ::after, ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation-duration: 1ms !important; animation-delay: 0s !important; transition-duration: 0s !important; }
+  /* 폭이 다 바뀌었다는 신호(transitionend)를 frame.js가 기다린다. */
+  .side { transition-duration: 1ms !important; }
   .wait > i::after { animation: none; width: 100%; }
 }
 

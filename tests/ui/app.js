@@ -335,22 +335,16 @@ module.exports = {
       await t.until(p, n => document.querySelector('#find output').textContent !== n, n);
     }
   },
-  async '창이 초점을 되찾을 때 갈 곳을 잃었으면 찾기 칸이나 문서로 간다'(t) {
-    const p = await t.open(t.file('a.txt', lines(9)), t.sample('보고서.pdf'));
-    // Windows의 PDF 화면은 초점을 뒤늦게 놓으면서 새로 옮긴 초점까지 지운다.
-    const lose = () => p.evaluate(() => { document.activeElement.blur(); const was = document.activeElement.nodeName; dispatchEvent(new Event('focus')); return was; });
-    t.equal(await lose(), 'BODY');
-    await p.waitForTimeout(30);
-    t.equal(await at(p), '문서');
+  async '애니메이션을 끈 컴퓨터에서도 탭을 옮기자마자 초점이 따라온다'(t) {
+    const p = await t.open(t.file('a.txt', lines(9)), t.sample('보고서.docx'));
+    await p.emulateMedia({ reducedMotion: 'reduce' });
+    await p.keyboard.press('Control+Tab');
+    await p.waitForSelector('.view.cur .pg');
+    // 화면을 바꾼 바로 그 순간에 옮긴 초점이 먹어야 한다. 조금 뒤면 늦다.
+    t.equal(await p.evaluate(async () => { const a = await import('/app.js'); a.show(a.docs[0]); a.show(a.docs[1]); return !!document.activeElement.closest('.view.cur > *'); }), true);
+    await p.keyboard.press('Control+Tab');
     await p.keyboard.press('Control+f');
-    t.equal(await lose(), 'BODY');
-    await p.waitForTimeout(30);
     t.equal(await at(p), '찾기');
-    // 다른 곳에 초점이 있으면 그대로 둔다
-    await p.locator('#search').focus();
-    await p.evaluate(() => { dispatchEvent(new Event('focus')); });
-    await p.waitForTimeout(30);
-    t.equal(await at(p), 'search');
   },
   async '켜지는 사이에 연 문서를 처음 화면으로 덮지 않는다'(t) {
     let go;

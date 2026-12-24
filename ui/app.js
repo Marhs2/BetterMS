@@ -658,13 +658,6 @@ root.addEventListener('mousedown', e => { if (e.target === root) e.preventDefaul
 $('#menu').addEventListener('toggle', e => { if (e.newState === 'closed') setTimeout(() => { if (!e.target.matches(':popover-open')) regain(e.target); }); });
 // PDF 화면(iframe)을 누르면 이쪽에는 아무 이벤트도 오지 않으므로 초점이 옮겨 간 것으로 안다.
 addEventListener('blur', () => setTimeout(() => { const d = panes.find(p => p.el.contains(document.activeElement)); if (d) focusPane(d); }));
-// PDF 화면은 초점을 뒤늦게 놓으면서, 그사이 문서나 찾기 상자로 옮겨 둔 초점까지 지운다. 창이 초점을 되찾으면 다시 옮긴다.
-addEventListener('focus', () => setTimeout(() => {
-  const at = document.activeElement;
-  if (at !== document.body && at.checkVisibility() || $('#panel').open || !$('#show').hidden) return;
-  const input = cur && $('#find input', cur.el);
-  if (input) input.focus(); else focus();
-}));
 
 // ───────── 창 ─────────
 const sys = matchMedia('(prefers-color-scheme: dark)');
