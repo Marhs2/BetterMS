@@ -1,0 +1,19 @@
+name: probe
+on:
+  push:
+    branches: ["claude/focused-cori-c4uvou"]
+    paths: ["tests/probe/**", ".github/workflows/probe.yml"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+      - uses: actions/download-artifact@v4
+        with: { name: BetterMS, path: probe-exe, run-id: 51663872326, github-token: "${{ github.token }}" }
+      - run: ./tests/probe/probe.ps1
+        shell: pwsh
