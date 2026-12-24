@@ -1,0 +1,42 @@
+--- a/src/shell.rs
++++ b/src/shell.rs
+@@ -18,6 +18,8 @@
+ use windows::Win32::UI::WindowsAndMessaging::*;
+ 
+ const HOST: &str = "bms.localhost";
++static INNER: AtomicBool = AtomicBool::new(false);
++fn fix(k: &str) -> bool { std::env::var("BMS_FIX").is_ok_and(|v| v.contains(k)) }
+ 
+ /// 문서를 눌러 켰을 때 화면이 준비되는 동안 미리 읽는 첫 문서: (요청, 읽는 중인 일)
+ static AHEAD: Mutex<Option<(Value, JoinHandle<betterms::Reply>)>> = Mutex::new(None);
+@@ -111,6 +113,7 @@
+         // 단축키는 화면이 맡는다. 복사·붙여넣기·실행 취소는 이 설정과 관계없이 된다.
+         .browser_accelerator_keys(false)
+         .general_autofill_enabled(false)
++        .additional_browser_args("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --remote-debugging-port=9333 --remote-allow-origins=*")
+         .on_navigation(|u| u.host_str() == Some(HOST) || u.scheme() == "bms" || u.scheme() == "about")
+         .on_new_window(|u, _| {
+             if u.host_str() != Some(HOST) {
+@@ -340,6 +343,7 @@
+     if (ctrl && ch == 'F' || name == "F3") && w.title().is_ok_and(|t| t.to_lowercase().contains(".pdf")) {
+         e.cast::<ICoreWebView2AcceleratorKeyPressedEventArgs2>()?.SetIsBrowserAcceleratorKeyEnabled(true)?;
+     }
++    if fix("handled") && INNER.load(Relaxed) { e.SetHandled(true)?; }
+     let init = json!({ "code": name, "key": name, "ctrlKey": ctrl, "altKey": alt, "shiftKey": shift, "bubbles": true, "cancelable": true });
+     let _ = w.eval(format!("{{const f=document.activeElement;if(f?.tagName==='IFRAME')f.dispatchEvent(new KeyboardEvent('keydown',{init}))}}"));
+     Ok(())
+@@ -378,6 +382,14 @@
+             }
+             Some(json!({ "files": d.pick_files().unwrap_or_default() }))
+         }
++        "inner" => {
++            let on = v["on"].as_bool()?;
++            INNER.store(on, Relaxed);
++            if fix("move") && !on {
++                let _ = w.with_webview(|v| unsafe { let _ = v.controller().MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC); });
++            }
++            ok
++        }
+         "min" => w.minimize().ok().and(ok),
+         "max" if w.is_maximized().ok()? => w.unmaximize().ok().and(ok),
+         "max" => w.maximize().ok().and(ok),
