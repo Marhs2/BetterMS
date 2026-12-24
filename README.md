@@ -28,11 +28,11 @@ Word, Excel, PowerPoint 문서를 한 창에서 탭으로 여는 Windows 뷰어�
 
 ## 빌드
 
-Windows에서 [Rust](https://rustup.rs)(MSVC)와 Node.js를 설치한 뒤:
+Windows에서 [Rust](https://rustup.rs)(MSVC)와 [Bun](https://bun.sh)을 설치한 뒤:
 
 ```
 cargo test
-npx @tauri-apps/cli@2 build
+bunx --bun @tauri-apps/cli@2 build
 ```
 
 `target/release/betterms.exe`와 `target/release/bundle/nsis/`의 설치 파일이 나옵니다. GitHub에 올리면 Actions의 `Windows` 작업이 같은 파일을 만들어 `BetterMS`라는 이름으로 붙여 둡니다.

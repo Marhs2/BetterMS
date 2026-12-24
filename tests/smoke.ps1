@@ -34,12 +34,13 @@ function Page($js) {
   ([Text.Encoding]::UTF8.GetString($buf, 0, $r.Count) | ConvertFrom-Json).result.result.value
 }
 function Check($name, $js) {
-  foreach ($i in 1..20) {
-    if (Page "!!($js)") { "확인: $name"; return }
+  foreach ($i in 1..40) {
+    # WebView2가 아직 뜨는 중이면 접속이 거절된다. 다시 시도한다.
+    try { if (Page "!!($js)") { "확인: $name"; return } } catch { $last = $_ }
     Start-Sleep -Milliseconds 500
   }
   Shot 'failed'
-  throw "실패: $name"
+  throw "실패: $name $last"
 }
 
 $app = Start-Process $exe -PassThru
@@ -47,6 +48,8 @@ Title 'BetterMS'
 Check '창 단추가 보인다' '!document.querySelector("#win").hidden'
 Check '끌어서 창을 옮길 수 있다' 'getComputedStyle(document.querySelector(".drag")).getPropertyValue("app-region") === "drag"'
 Shot '1-home'
+$paint = Page 'performance.timeOrigin + performance.getEntriesByType("paint")[0].startTime'
+"측정: 실행부터 첫 화면까지 $([math]::Round($paint - ([DateTimeOffset]$app.StartTime).ToUnixTimeMilliseconds()))ms"
 
 $docs = [ordered]@{
   '보고서.docx' = 'document.querySelectorAll(".pg").length === 5'
@@ -64,6 +67,10 @@ foreach ($f in $docs.Keys) {
 Check '문서가 모두 한 창의 탭으로 열렸다' 'document.querySelectorAll(".tab").length === 4'
 if (@(Get-Process betterms).Count -ne 1) { throw '창이 여러 개 떴습니다.' }
 (Invoke-RestMethod http://127.0.0.1:9222/json/list) | ForEach-Object { "화면: $($_.type) $($_.url)" }
+
+$app.Refresh()
+$web = (Get-Process msedgewebview2 | Measure-Object PrivateMemorySize64 -Sum).Sum
+"측정: exe $([math]::Round((Get-Item $exe).Length / 1MB, 1))MB, 문서 4개를 연 메모리 엔진 $([math]::Round($app.PrivateMemorySize64 / 1MB))MB + 화면 $([math]::Round($web / 1MB))MB"
 
 # 창 단추: 최대화 뒤 닫기
 $wide = Page 'innerWidth'
