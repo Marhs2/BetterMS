@@ -1,4 +1,5 @@
 // 화면 시험. `cargo build --example serve` 뒤에 `node tests/ui/run.js [이름…]`. playwright와 Chromium이 필요하다.
+// PDF 뷰어까지 있는 온전한 브라우저를 쓴다.
 // tests/ui/<이름>.js마다 { '하는 일': async t => … }를 내보낸다. 시험마다 새 브라우저 화면에서 돌아 서로 영향이 없다.
 const { chromium } = require('playwright');
 const { spawn } = require('child_process');
@@ -10,7 +11,7 @@ const only = process.argv.slice(2);
 (async () => {
   const server = spawn(exe, ['0']);
   const url = await new Promise(r => server.stdout.once('data', d => r(String(d).trim())));
-  const browser = await chromium.launch(process.env.CI ? { channel: 'chrome' } : {});
+  const browser = await chromium.launch({ channel: process.env.CI ? 'chrome' : 'chromium' });
   const jobs = [];
   for (const f of fs.readdirSync(__dirname).filter(f => f.endsWith('.js') && f !== 'run.js' && (!only.length || only.includes(f.slice(0, -3)))))
     for (const [name, run] of Object.entries(require(path.join(__dirname, f)))) jobs.push({ name: `${f.slice(0, -3)}: ${name}`, run });

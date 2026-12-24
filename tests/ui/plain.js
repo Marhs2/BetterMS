@@ -202,8 +202,13 @@ module.exports = {
     t.ctx.on('request', r => { if (/\/m\/.*\.pdf$/.test(r.url())) asked.push(r.url()); });
     const p = await t.open(t.file('a.txt', '글'), t.sample('보고서.pdf'));
     t.equal(asked.length, 0);
-    for (const n of [1, 0, 1, 0]) await tab(p, n);
-    t.equal(asked.length, 1);
+    await tab(p, 1);
+    // 브라우저의 PDF 뷰어는 처음 열 때 두 번 읽기도 한다.
+    await p.waitForTimeout(1500);
+    const once = asked.length;
+    t.ok(once > 0);
+    for (const n of [0, 1, 0, 1]) await tab(p, n);
+    t.equal(asked.length, once);
   },
   async '찾기: 풀어 쓴 한글, 숨은 글자, 단어 단위, 돌아가기'(t) {
     const text = `사과나무 ${'사과'.normalize('NFD')} 사\u00ad과 사\u200b과\n포도 사과 끝`, p = await t.open(t.file('a.txt', text)), out = p.locator('#find output');
