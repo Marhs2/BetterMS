@@ -8,6 +8,24 @@ export const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const STOPS = [.1, .15, .2, .25, .33, .5, .67, .75, .8, .9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4];
 /** 확대 단추가 멈추는 자리. 모든 화면이 같은 단계를 쓴다. */
 export const zoomStop = (z, dir) => dir > 0 ? STOPS.find(s => s > z + .005) ?? z : STOPS.findLast(s => s < z - .005) ?? z;
+/** 맞은 글자(match.js의 at)를 표시한 HTML. from: t가 원래 이름의 몇 번째 글자부터인가 */
+export function lit(t, at, from = 0) {
+  if (!at?.size) return esc(t);
+  let o = '', was = false;
+  for (let i = 0; i < t.length; i++) {
+    const on = at.has(from + i);
+    if (on !== was) o += on ? '<em>' : '</em>';
+    o += esc(t[i]);
+    was = on;
+  }
+  return o + (was ? '</em>' : '');
+}
+/** 파일 이름에서 남길 끝: 확장자와 그 앞의 짧은 낱말. '지점별 매출 2026.xlsx' → ' 2026.xlsx' */
+const tailOf = t => (/[\s_(-][^\s_(-]{1,7}\.[^.]+$/.exec(t) ?? /.{0,3}\.[^.]+$/.exec(t))?.[0].length ?? 0;
+/** 길면 가운데를 줄여 끝(확장자, 마지막 폴더)이 늘 보이는 글. tail: 남길 끝 글자 수 */
+export const mid = (t, tail = tailOf(t), at) => t.length < 18 || !tail || tail >= t.length ? `<span class="mid">${lit(t, at)}</span>` : `<span class="mid two"><span>${lit(t.slice(0, -tail), at)}</span><span>${lit(t.slice(-tail), at, t.length - tail)}</span></span>`;
+export const dirOf = path => path.replace(/[\\/][^\\/]*$/, '');
+export const size = n => n < 1024 ? `${n}바이트` : n < 1048576 ? `${Math.round(n / 1024)}KB` : n < 1073741824 ? `${(n / 1048576).toFixed(1)}MB` : `${(n / 1073741824).toFixed(1)}GB`;
 /** 한 화면에 한 번만 실행한다. */
 export const perFrame = f => { let id = 0; return () => { id ||= requestAnimationFrame(() => { id = 0; f(); }); }; };
 
@@ -83,7 +101,8 @@ export function toast(msg, { act, key = msg, ms = act ? 7000 : 3200 } = {}) {
   t.className = 'toast';
   t.dataset.key = key;
   t.innerHTML = `<span></span>${act ? `<button class="act">${esc(act[0])}</button>` : ''}<button class="x" aria-label="알림 닫기">${icon('x')}</button>`;
-  t.firstChild.textContent = msg;
+  // 한 문장짜리 알림에는 마침표를 찍지 않는다.
+  t.firstChild.textContent = /[.] /.test(msg) ? msg : msg.replace(/[.]$/, '');
   let id;
   const end = () => {
     clearTimeout(id);
@@ -107,11 +126,13 @@ export const say = text => { const e = $('#say'); e.textContent = ''; requestAni
 export const copyText = (text, say = '복사했습니다') => navigator.clipboard.writeText(text).then(() => toast(say, { key: 'copy', ms: 1800 }), () => toast('클립보드에 복사하지 못했습니다', { key: 'copy' }));
 
 // ───────── 메뉴 ─────────
-/** 오른쪽 클릭·단추 메뉴. items: { name, key, run, on, off }, { head }(묶음 이름), null(구분선). at: 누른 이벤트. */
+/** 오른쪽 클릭·단추 메뉴. items: { name, key, run, on, off, kind }, { head }(묶음 이름), null(구분선). kind: 앞에 붙일 파일 아이콘. at: 누른 이벤트. */
 export function menu(items, at) {
   const box = $('#menu'), back = document.activeElement, by = at.type === 'click' && at.currentTarget;
   items = items.filter((x, i, a) => x || (i && a[i - 1] && a.slice(i).some(Boolean)));
-  box.innerHTML = items.map((x, i) => x?.head ? `<h2>${esc(x.head)}</h2>` : x ? `<button role="${x.on == null ? 'menuitem' : 'menuitemradio'}"${x.on == null ? '' : ` aria-checked="${!!x.on}"`} data-i="${i}"${x.off ? ' disabled' : ''} tabindex="-1"><span>${esc(x.name)}</span>${x.key ? `<kbd>${esc(x.key)}</kbd>` : ''}</button>` : '<hr>').join('');
+  box.innerHTML = items.map((x, i) => x?.head ? `<h2>${esc(x.head)}</h2>` : x ? `<button role="${x.on == null ? 'menuitem' : 'menuitemradio'}"${x.on == null ? '' : ` aria-checked="${!!x.on}"`} data-i="${i}"${x.kind ? ` data-kind="${x.kind}"` : ''}${x.off ? ' disabled' : ''} tabindex="-1">${x.kind ? icon(x.kind, 'fi') + mid(x.name) : `<span>${esc(x.name)}</span>`}${x.key ? `<kbd>${esc(caps(x.key).join('+'))}</kbd>` : ''}</button>` : '<hr>').join('');
+  // 고르는 항목이 하나라도 있으면 모든 이름이 표시 자리만큼 들어가 줄이 맞는다.
+  box.classList.toggle('checks', items.some(x => x?.on != null));
   box.onclick = e => { const b = e.target.closest('button'); if (b) { box.hidePopover(); items[b.dataset.i].run(); } };
   box.onkeydown = e => {
     const all = [...box.querySelectorAll('button:not(:disabled)')], i = all.indexOf(document.activeElement);
@@ -128,6 +149,7 @@ export function menu(items, at) {
   const w = box.offsetWidth, h = box.offsetHeight;
   box.style.left = clamp(by && r.right > innerWidth / 2 ? r.right - w : r.left, 6, innerWidth - w - 6) + 'px';
   box.style.top = (r.bottom + h + 6 > innerHeight ? Math.max(6, r.top - h - 4) : r.bottom + 4) + 'px';
+  box.querySelector('[aria-checked=true]')?.scrollIntoView({ block: 'nearest' });
   // 포인터로 연 메뉴는 항목을 미리 고르지 않는다.
   if (by ? !at.detail : !at.pointerType) box.querySelector('button:not(:disabled)')?.focus(); else box.focus();
 }
@@ -139,4 +161,8 @@ export function combo(e) {
   const k = KEYS[e.code] ?? (/^(Key|Digit)/.test(e.code) ? e.code.slice(-1) : e.key);
   return [(e.ctrlKey || e.metaKey) && 'Ctrl', e.altKey && 'Alt', e.shiftKey && 'Shift', k].filter(Boolean).join('+');
 }
+const CAPS = { ArrowLeft: '←', ArrowRight: '→', ArrowUp: '↑', ArrowDown: '↓', 방향키: '↑ ↓ ← →', PageUp: 'PgUp', PageDown: 'PgDn', Escape: 'Esc', '=': '+' };
+/** 단축키를 자판에 적힌 이름으로 나눈다: `Alt+ArrowLeft` → ['Alt', '←'] */
+export const caps = k => k.split(/\+(?=.)/).map(s => s.split(' / ').map(x => CAPS[x] ?? x).join(' / '));
+export const kbd = k => caps(k).map(c => `<kbd>${esc(c)}</kbd>`).join('');
 export const typing = e => !!e.target.closest?.('input, textarea, select, [contenteditable]');
