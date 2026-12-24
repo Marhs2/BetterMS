@@ -1,5 +1,6 @@
 /* ── 발표 화면 ── */
-#show { position: fixed; inset: 0; z-index: 40; overflow: hidden; background: #000; color: #fff; outline: 0; cursor: none; touch-action: none; }
+/* 뒤에 깔린 제목 표시줄의 끄는 자리는 가려도 듣는다. 여기서 도려내야 슬라이드 위쪽도 눌린다. */
+#show { position: fixed; inset: 0; z-index: 40; overflow: hidden; background: #000; color: #fff; outline: 0; cursor: none; touch-action: none; app-region: no-drag; }
 #show.move { cursor: default; }
 #show[data-tool=pen] { cursor: crosshair; }
 #show[data-tool=rub] { cursor: cell; }

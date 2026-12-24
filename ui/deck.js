@@ -11,7 +11,7 @@ const when = t => { const d = new Date(t); return isNaN(d) ? '' : d.toLocaleStri
 export async function deckView(el, v, d) {
   const all = v.slides;
   const seen = new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting) { e.target.classList.remove('lo'); seen.unobserve(e.target); } }));
-  const label = (s, i) => `슬라이드 ${i + 1} ${s.title}${s.hidden ? ' (숨김)' : ''}${s.comments ? `, 의견 ${s.comments.length}개` : ''}`;
+  const label = (s, i) => `슬라이드 ${i + 1} ${s.title}${s.hidden ? ' (숨김)' : ''}${s.comments ? `, 메모 ${s.comments.length}개` : ''}`;
   const view = await frame(el, {
     side: 'thumbs', fit: 'page', unit: '슬라이드',
     tools: `<button class="go" title="처음부터 발표 (F5)">${icon('play')}발표</button>`,
@@ -28,7 +28,7 @@ export async function deckView(el, v, d) {
       });
       return {
         w: v.w, h: v.h, tops: all.map((_, i) => i * (v.h + GAP)),
-        side: all.map((s, i) => ({ cls: s.hidden ? 't hid' : 't', i, y: i * (v.h + GAP), label: label(s, i), html: `<b>${i + 1}</b><span></span><small>${[s.hidden && '숨김', s.comments && `의견 ${s.comments.length}`].filter(Boolean).join(' · ')}</small>` })),
+        side: all.map((s, i) => ({ cls: s.hidden ? 't hid' : 't', i, y: i * (v.h + GAP), label: label(s, i), html: `<b>${i + 1}</b><span></span><small>${[s.hidden && '숨김', s.comments && `메모 ${s.comments.length}`].filter(Boolean).join(' · ')}</small>` })),
       };
     },
   });
@@ -49,7 +49,7 @@ export async function deckView(el, v, d) {
     const s = all[i], c = s.comments ?? [];
     $('h2', pane).textContent = `슬라이드 ${i + 1} 노트`;
     $('.text', pane).innerHTML = (s.notes ? `<p class="body">${esc(s.notes)}</p>` : c.length ? '' : '<p class="none">이 슬라이드에는 노트가 없습니다</p>')
-      + (c.length ? `<ul class="says" aria-label="의견 ${c.length}개">${c.map(c => `<li${c.re ? ' class="re"' : ''}><b>${esc(c.who)}</b><time>${when(c.when)}</time><p>${esc(c.text)}</p></li>`).join('')}</ul>` : '');
+      + (c.length ? `<ul class="says" aria-label="메모 ${c.length}개">${c.map(c => `<li${c.re ? ' class="re"' : ''}><b>${esc(c.who)}</b><time>${when(c.when)}</time><p>${esc(c.text)}</p></li>`).join('')}</ul>` : '');
     $('.text', pane).scrollTop = 0;
   };
   const tall = h => { h = clamp(h, 90, Math.max(90, el.clientHeight * .7)); el.style.setProperty('--np', h + 'px'); setPref('np', h); };
@@ -130,14 +130,14 @@ export async function deckView(el, v, d) {
   view.keys = KEYS.map(([k, t]) => [k, `발표 중: ${t}`]);
   view.print = () => sheets(v, `size: ${v.w >= v.h ? 'A4 landscape' : 'A4 portrait'}; margin: 0`, all.map((_, i) => {
     const [pw, ph] = v.w >= v.h ? [1122, 793] : [793, 1122];
-    return `<section class="one" style="height:${ph - 1}px">${shrunk(v, i, Math.min((pw - 60) / v.w, (ph - 60) / v.h))}</section>`;
+    return `<section class="paper-one" style="height:${ph - 1}px">${shrunk(v, i, Math.min((pw - 60) / v.w, (ph - 60) / v.h))}</section>`;
   }));
   if (showing(d)) swap(v, view);
   return view;
 }
 
 // ───────── 인쇄 ─────────
-const shrunk = (v, i, k) => `<div class="pic" style="width:${v.w * k}px;height:${v.h * k}px">${paper(v, i, `p${i}-`, { style: `transform:scale(${k});transform-origin:0 0;`, still: true })}</div>`;
+const shrunk = (v, i, k) => `<div class="paper-box" style="width:${v.w * k}px;height:${v.h * k}px">${paper(v, i, `p${i}-`, { style: `transform:scale(${k});transform-origin:0 0;`, still: true })}</div>`;
 /** 그림을 모두 받은 뒤에 인쇄 창이 뜨도록, 쪽을 미리 문서에 붙여 기다린다. */
 async function sheets(v, page, list) {
   const node = document.createElement('div');
@@ -146,17 +146,18 @@ async function sheets(v, page, list) {
   await Promise.all([...node.querySelectorAll('image')].map(i => Promise.race([new Promise(r => { i.onload = i.onerror = r; }), new Promise(r => setTimeout(r, 4000))])));
   return {
     node,
+    // 이름 앞에 paper-를 붙여 화면용 스타일(.pic 등)이 종이에 걸리지 않게 한다.
     css: `@page { ${page} }
       #print section { break-after: page; } #print section:last-child { break-after: auto; }
-      #print .one { display: grid; place-items: center; }
-      #print .pic { position: relative; contain: strict; } #print .pic::after { content: ""; position: absolute; inset: 0; border: 1px solid #bbb; }
+      #print .paper-one { display: grid; place-items: center; }
+      #print .paper-box { position: relative; contain: strict; } #print .paper-box::after { content: ""; position: absolute; inset: 0; border: 1px solid #bbb; }
       #print .slide { position: absolute; inset: 0 auto auto 0; }
-      #print .hand { display: grid; gap: 26px; height: 1000px; align-content: start; font-size: 12px; }
-      #print .hand figure { margin: 0; } #print .hand figcaption { margin-top: 5px; color: #333; }
-      #print .hand.x3 figure { display: grid; grid-template-columns: auto 1fr; gap: 5px 26px; }
-      #print .hand.x3 i { display: grid; } #print .hand.x3 b { border-bottom: 1px solid #aaa; }
-      #print .hand.x6 { grid-template-columns: 1fr 1fr; }
-      #print .talk p { margin: 22px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; line-height: 1.6; }`,
+      #print .paper-hand { display: grid; gap: 26px; height: 1000px; align-content: start; font-size: 12px; }
+      #print .paper-hand figure { margin: 0; } #print .paper-hand figcaption { margin-top: 5px; color: #333; }
+      #print .paper-hand.x3 figure { display: grid; grid-template-columns: auto 1fr; gap: 5px 26px; }
+      #print .paper-hand.x3 i { display: grid; } #print .paper-hand.x3 b { border-bottom: 1px solid #aaa; }
+      #print .paper-hand.x6 { grid-template-columns: 1fr 1fr; }
+      #print .paper-talk p { margin: 22px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; line-height: 1.6; }`,
   };
 }
 /** 한 쪽에 3장(옆에 적을 줄), 6장, 또는 1장과 노트 */
@@ -165,6 +166,6 @@ function handout(v, n) {
   const name = i => `${i + 1}${v.slides[i].hidden ? ' (숨긴 슬라이드)' : ''}`;
   const at = v.slides.map((_, i) => i);
   return sheets(v, 'size: A4 portrait; margin: 14mm 17mm', n === 1
-    ? at.map(i => `<section class="talk">${shrunk(v, i, k)}<p>${esc(`${name(i)}\n${v.slides[i].notes ?? ''}`)}</p></section>`)
-    : at.filter(i => i % n === 0).map(i => `<section class="hand x${n}">${at.slice(i, i + n).map(j => `<figure>${shrunk(v, j, k)}${n === 3 ? `<i>${'<b></b>'.repeat(7)}</i>` : ''}<figcaption>${name(j)}</figcaption></figure>`).join('')}</section>`));
+    ? at.map(i => `<section class="paper-talk">${shrunk(v, i, k)}<p>${esc(`${name(i)}\n${v.slides[i].notes ?? ''}`)}</p></section>`)
+    : at.filter(i => i % n === 0).map(i => `<section class="paper-hand x${n}">${at.slice(i, i + n).map(j => `<figure>${shrunk(v, j, k)}${n === 3 ? `<i>${'<b></b>'.repeat(7)}</i>` : ''}<figcaption>${name(j)}</figcaption></figure>`).join('')}</section>`));
 }

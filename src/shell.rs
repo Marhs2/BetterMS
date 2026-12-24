@@ -22,6 +22,9 @@ const HOST: &str = "bms.localhost";
 /// 문서를 눌러 켰을 때 화면이 준비되는 동안 미리 읽는 첫 문서: (요청, 읽는 중인 일)
 static AHEAD: Mutex<Option<(Value, JoinHandle<betterms::Reply>)>> = Mutex::new(None);
 
+/// 화면이 준비되기 전에 온 문서들. 여럿을 골라 열면 문서마다 프로그램이 켜져 창보다 먼저 온다. 화면이 `hello`로 받아 간 뒤에는 None
+static WAITING: Mutex<Option<Vec<String>>> = Mutex::new(Some(Vec::new()));
+
 pub fn run() {
     tauri::Builder::default()
         // 탐색기에서 문서를 또 열면 새 창 대신 이미 떠 있는 창의 탭으로 보낸다.
@@ -29,8 +32,8 @@ pub fn run() {
             if let Some(w) = window(app) {
                 let _ = w.unminimize();
                 let _ = w.set_focus();
-                send_files(&w, files(argv, Path::new(&cwd)));
             }
+            send_files(app, files(argv, Path::new(&cwd)));
         }))
         .register_asynchronous_uri_scheme_protocol("bms", |ctx, req, responder| {
             let app = ctx.app_handle().clone();
@@ -80,7 +83,14 @@ pub fn run() {
             w.on_window_event(move |e| match e {
                 WindowEvent::DragDrop(DragDropEvent::Enter { .. }) => drop(target.eval("bms.drag(true)")),
                 WindowEvent::DragDrop(DragDropEvent::Leave) => drop(target.eval("bms.drag(false)")),
-                WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) => send_files(&target, paths.iter().map(|p| p.to_string_lossy().into_owned()).collect()),
+                WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) => {
+                    let files: Vec<_> = paths.iter().filter(|p| p.is_file()).map(|p| p.to_string_lossy().into_owned()).collect();
+                    if files.is_empty() {
+                        let _ = target.eval("bms.drag(false);import(location.origin+'/base.js').then(m=>m.toast('폴더는 열 수 없습니다. 파일을 놓아 주세요.',{key:'drop'}))");
+                    } else {
+                        send_files(target.app_handle(), files);
+                    }
+                }
                 WindowEvent::Resized(_) => {
                     let now = target.is_maximized().unwrap_or(false);
                     if max.replace(now) != now {
@@ -155,8 +165,13 @@ fn ahead(path: &str, body: &[u8]) -> Option<betterms::Reply> {
     job.join().ok()
 }
 
-fn send_files(w: &WebviewWindow, files: Vec<String>) {
-    let _ = w.eval(format!("bms.drop({})", json!(files)));
+fn send_files(app: &AppHandle, files: Vec<String>) {
+    if let Some(list) = &mut *lock(&WAITING) {
+        return list.extend(files);
+    }
+    if let Some(w) = window(app) {
+        let _ = w.eval(format!("bms.drop({})", json!(files)));
+    }
 }
 
 fn tell_max(w: &WebviewWindow, on: bool) {
@@ -176,11 +191,11 @@ fn opened() -> Vec<String> {
 }
 
 /// 기본 브라우저로 연다. 셸을 거치지 않으므로 주소에 섞인 명령은 실행되지 않는다.
-fn browse(url: &str) {
-    let low = url.to_ascii_lowercase();
-    if ["http://", "https://", "mailto:"].iter().any(|s| low.starts_with(s)) {
-        let _ = std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", url]).spawn();
-    }
+/// rundll32는 시스템 코드 페이지에 없는 글자를 잃으므로 %로 적은 주소를 넘긴다.
+fn browse(url: &str) -> bool {
+    tauri::Url::parse(url).is_ok_and(|u| {
+        ["http", "https", "mailto"].contains(&u.scheme()) && std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", u.as_str()]).spawn().is_ok()
+    })
 }
 
 // ───────── 창 자리 ─────────
@@ -366,7 +381,11 @@ fn shell(f: impl FnOnce() -> windows::core::Result<()>) -> Option<Value> {
 fn win(w: &WebviewWindow, v: &Value) -> Option<Value> {
     let ok = Some(json!({ "ok": true }));
     match v["op"].as_str()? {
-        "hello" => Some(json!({ "files": opened(), "ver": env!("CARGO_PKG_VERSION") })),
+        "hello" => {
+            let mut files = opened();
+            files.extend(lock(&WAITING).take().unwrap_or_default());
+            Some(json!({ "files": files, "ver": env!("CARGO_PKG_VERSION") }))
+        }
         "pick" => {
             let of = |k: &str| betterms::EXTENSIONS.iter().copied().filter(|e| betterms::kind(e) == k).collect::<Vec<_>>();
             let mut d = rfd::FileDialog::new().set_parent(w).add_filter("모든 문서", betterms::EXTENSIONS);
@@ -383,16 +402,13 @@ fn win(w: &WebviewWindow, v: &Value) -> Option<Value> {
         "max" => w.maximize().ok().and(ok),
         "close" => w.close().ok().and(ok),
         "full" => {
-            let on = v["on"].as_bool()?;
+            let (on, was) = (v["on"].as_bool()?, w.is_fullscreen().ok()?);
             if on {
                 let _ = keep(w);
             }
-            w.set_fullscreen(on).ok().and(ok)
+            w.set_fullscreen(on).ok().map(|_| json!({ "ok": true, "was": was }))
         }
-        "link" => {
-            browse(v["url"].as_str()?);
-            ok
-        }
+        "link" => Some(json!({ "ok": browse(v["url"].as_str()?) })),
         "reveal" => {
             let path = real(v)?;
             shell(|| unsafe {

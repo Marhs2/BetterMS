@@ -37,11 +37,13 @@ export function tune(root, v) {
   }
   for (const b of root.querySelectorAll('.run')) b.onclick = () => { const m = b.previousSibling; if (m.paused) m.play().catch(() => {}); else m.pause(); };
   root.addEventListener('play', async ({ target: m }) => {
-    if (m.localName === 'video' && !m.controls) { m.controls = true; m.nextSibling.remove(); m.focus({ preventScroll: true }); }
+    // 영상만의 전체 화면은 나올 때 창의 전체 화면까지 풀어 발표가 창으로 돌아가 버린다.
+    if (m.localName === 'video' && !m.controls) { m.controls = true; m.controlsList = 'nofullscreen'; m.nextSibling.remove(); m.focus({ preventScroll: true }); }
     if (m.src.startsWith('blob:')) return;
     m.pause();
     m.src = await hold(m.src).catch(() => 'blob:');
-    m.play().catch(() => {});
+    // 받는 동안 슬라이드를 떠났으면 보이지 않는 곳에서 소리를 내지 않는다.
+    if (m.isConnected && !(S?.veil === 'over' && S.el.contains(m))) m.play().catch(() => {});
   }, true);
   root.addEventListener('error', e => {
     if (!e.target.matches?.('video, audio')) return;
@@ -53,8 +55,8 @@ export function tune(root, v) {
 }
 /** 링크가 가리키는 슬라이드 번호. 발표를 끝내는 링크는 null. */
 export function aim(v, go, at, was = at) {
-  const near = by => { const i = v.slides.findIndex((s, i) => i > at && !s.hidden), j = v.slides.findLastIndex((s, i) => i < at && !s.hidden); return by > 0 ? (i < 0 ? at : i) : j < 0 ? at : j; };
-  return { next: near(1), prev: near(-1), first: 0, last: v.slides.length - 1, back: was, end: null }[go] ?? (go === 'end' ? null : Math.max(-1, v.slides.findIndex(s => s.part === go)));
+  const open = v.slides.flatMap((s, i) => s.hidden ? [] : i);
+  return { next: open.find(i => i > at) ?? at, prev: open.findLast(i => i < at) ?? at, first: open[0] ?? 0, last: open.at(-1) ?? v.slides.length - 1, back: was, end: null }[go] ?? (go === 'end' ? null : Math.max(-1, v.slides.findIndex(s => s.part === go)));
 }
 
 // ───────── 단계 ─────────
@@ -111,14 +113,17 @@ export function overview(v, at, pick, close) {
   const all = [...el.children];
   lazy(all.map(b => b.firstChild), v, 'g', el);
   el.onclick = e => { const b = e.target.closest('button'); e.stopPropagation(); if (b) pick(all.indexOf(b)); else close(); };
+  // 빈 곳을 눌러 초점이 빠지면 글쇠가 뒤의 슬라이드를 넘긴다.
+  el.onmousedown = e => e.preventDefault();
   el.onkeydown = e => {
     const i = Math.max(0, all.indexOf(document.activeElement)), row = Math.max(1, all.findIndex(b => b.offsetTop > all[0].offsetTop));
     const to = { ArrowRight: i + 1, ArrowLeft: i - 1, ArrowDown: i + row, ArrowUp: i - row, PageDown: i + row * 3, PageUp: i - row * 3, Home: 0, End: all.length - 1 }[e.key];
     if (to != null) all[clamp(to, 0, all.length - 1)].focus();
+    else if (e.key === 'Tab') all.at((i + (e.shiftKey ? -1 : 1)) % all.length).focus();
     else if (e.key === 'Escape' || combo(e) === 'G') close();
-    else if (!['Enter', ' ', 'Tab'].includes(e.key)) return;
+    else if (!['Enter', ' '].includes(e.key)) return;
     e.stopPropagation();
-    if (!['Enter', ' ', 'Tab'].includes(e.key)) e.preventDefault();
+    if (!['Enter', ' '].includes(e.key)) e.preventDefault();
   };
   // 문서에 붙은 뒤에 지금 슬라이드로 간다.
   queueMicrotask(() => { all[at]?.focus(); all[at]?.scrollIntoView({ block: 'center' }); });
@@ -175,9 +180,13 @@ export async function present(d, v, view, { first, aside }) {
   });
 }
 async function full(on) {
-  S.full = on;
-  S.web = !await win('full', { on });
-  if (S.web) await (on ? document.documentElement.requestFullscreen?.() : document.fullscreenElement && document.exitFullscreen())?.catch(() => {});
+  const me = S;
+  me.full = on;
+  const r = await win('full', { on });
+  me.web = !r;
+  // 발표하기 전에 전체 화면이었는지. 끝나면 그대로 되돌린다.
+  me.before ??= !!(r ? r.was : document.fullscreenElement);
+  if (!r) await (on ? document.documentElement.requestFullscreen?.() : document.fullscreenElement && document.exitFullscreen())?.catch(() => {});
 }
 
 function build() {
@@ -192,6 +201,7 @@ const fit = () => {
   box.style.setProperty('--z', z);
   S.w = v.w * z; S.h = v.h * z;
   $('.screen', box).style.cssText = `width:${S.w}px;height:${S.h}px;left:${S.x = (innerWidth - S.w) / 2}px;top:${S.y = (innerHeight - S.h) / 2}px`;
+  zoom(1);
   look();
 };
 
@@ -332,7 +342,9 @@ const DO = {
   'Ctrl+E': () => toggle('rub'), E: () => { for (const l of [...lines()]) drop(l); }, 'Ctrl+Z': () => { if (lines().length) drop(lines().at(-1)); },
   G: pick, L: () => toggle('dot'), 'Ctrl+L': () => toggle('dot'), P: () => toggle('pen'), 'Ctrl+P': () => toggle('pen'),
   B: () => veil('black'), '.': () => veil('black'), W: () => veil('white'), ',': () => veil('white'),
-  Home: () => go(0), End: () => go(total() - 1), F1: help, 'Shift+/': help, F11: () => full(!S.full),
+  Home: () => go(aim(S.v, 'first', S.at)), End: () => go(aim(S.v, 'last', S.at)), F1: help, 'Shift+/': help,
+  // 발표자 창과 함께면 창이 이미 청중 화면을 채우고 있다. 풀면 슬라이드가 그 화면을 떠난다.
+  F11: () => S.aside || full(!S.full),
   '=': () => zoom(S.zoom.k * 1.25), '-': () => zoom(S.zoom.k / 1.25), 'Ctrl+0': () => zoom(1),
   steps: () => { stepped = !stepped; save('stepped', stepped); settle(); S.n = steps().length; pose(S.el, S.v, now(), stepped ? S.n : null); look(); },
   end: () => end(),
@@ -379,7 +391,7 @@ function listen() {
     idle = setTimeout(() => $('.deskbar:hover', box) ? wake() : box.classList.remove('move'), 2000);
   };
   // 펜을 들었거나 확대했을 때는 링크 위에서도 긋고 끌 수 있다.
-  const free = e => !e.target.closest(`${['pen', 'rub'].includes(S.tool) || S.zoom.k > 1 ? '' : 'a, '}video, audio, button, .deskbar, .all, .keys`);
+  const free = e => !e.target.closest(`${['pen', 'rub'].includes(S.tool) || S.zoom.k > 1 ? '' : 'a, '}video, audio, button, .deskbar, .tiles, .keys`);
   on('pointerdown', e => {
     S.mute = false;
     if (e.button || !free(e)) return;
@@ -428,7 +440,7 @@ function listen() {
   on('dragstart', e => e.preventDefault());
   on('contextmenu', e => {
     e.preventDefault();
-    if (e.target.closest('.all, .deskbar')) return;
+    if (e.target.closest('.tiles, .deskbar')) return;
     const t = (name, k, more) => ({ name, key: k, run: () => press(k), ...more });
     menu([t('다음', 'PageDown'), t('이전', 'PageUp'), t('슬라이드 고르기', 'G'), null, t('레이저 포인터', 'L', { on: S.tool === 'dot' }), t('펜', 'P', { on: S.tool === 'pen' }), t('검은 화면', 'B', { on: S.veil === 'black' }), null, t('단축키', 'F1'), { name: '발표 끝내기', key: 'Esc', run: end }], e);
   });
@@ -478,7 +490,7 @@ async function end() {
   off.abort();
   popup?.close();
   if (aside) win('present', { on: false });
-  if (was.full) await full(false);
+  if (was.full !== was.before) await full(was.before);
   S = null;
   for (const e of ['#bar', '#stage']) $(e).inert = false;
   view.goPage(at, false);

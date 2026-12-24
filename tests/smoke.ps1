@@ -154,6 +154,17 @@ foreach ($i in 1..3) {
   if (-not $app.WaitForExit(10000)) { Fail '창이 닫혀야 한다' }
 }
 
+# 탐색기에서 여럿을 골라 열면 문서마다 프로그램이 켜진다. 창이 준비되기 전에 온 것도 모두 탭이 된다.
+$many = '보고서.docx', '매출.xlsx', '발표.pptx'
+foreach ($f in $many) { Start-Process $exe -ArgumentList "`"$samples\$f`"" }
+Until '하나만 남아야 한다' { @(Get-Process betterms -ErrorAction SilentlyContinue).Count -eq 1 }
+$app = Get-Process betterms
+Until '창이 떠야 한다' { $app.Refresh(); $app.MainWindowHandle -ne 0 }
+foreach ($f in $many) { Check "한꺼번에 연 $f" $f }
+Shot '6-many'
+$app.CloseMainWindow() | Out-Null
+if (-not $app.WaitForExit(10000)) { Fail '창이 닫혀야 한다' }
+
 # 설치 파일: 설치, 연결 프로그램 등록, 설치된 앱으로 문서 열기, 제거
 $class = 'HKCU:\Software\Classes\BetterMS.Document'
 $setup = (Get-Item target/release/bundle/nsis/*_x64-setup.exe | Sort-Object LastWriteTime)[-1].FullName
