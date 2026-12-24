@@ -8,6 +8,14 @@ const allow = t => t.ctx.grantPermissions(['clipboard-read', 'clipboard-write'])
 /** 화면에 보이는 행 번호들 */
 const rows = p => p.evaluate(() => ['.cor', '.left'].flatMap(l => [...document.querySelectorAll(l + ' .hh')].map(h => +h.textContent).filter(Boolean)));
 const sheetTo = async (p, name) => { const b = p.locator('.sheets').getByText(name, { exact: true }); await b.click(); while (await b.getAttribute('aria-selected') !== 'true') await p.waitForTimeout(20); await p.waitForFunction(() => !document.querySelector('.view.cur .cv').getAnimations().length); };
+/** 엔진이 보내는 모양으로 지어낸 시트 하나를 연다. rows: 행마다 [[열, 스타일, 보이는 글자, 종류, 수, 원래 값]…] */
+async function made(t, rows, { css = [''], fmts = css.map(() => 0), ...more } = {}) {
+  const head = { cols: [], heights: [], defW: 72, defH: 20, merges: [], freeze: [0, 0], links: {}, drawings: [], grid: true, maxR: rows.length - 1, maxC: Math.max(...rows.flat().map(k => k[0])), hidden: [], tables: [], page: {}, ...more };
+  await t.ctx.route('**/api/open', async r => r.fulfill({ json: { ...await (await r.fetch()).json(), css, fmts, sheets: ['표'], hide: [0], tint: [null], active: 0, notes: [] } }));
+  await t.ctx.route('**/api/sheet', r => r.request().postDataJSON().nums ? r.continue() : r.fulfill({ body: JSON.stringify(head) + '\n' + JSON.stringify(rows.map((k, i) => [i, k])) }));
+  return t.open(t.sample('매출.xlsx'));
+}
+const bar = p => p.locator('.fx .v').innerText();
 
 module.exports = {
   async '정렬: 행 번호는 그대로 두고 순서만 바꾼다'(t) {
@@ -218,5 +226,107 @@ module.exports = {
       return { cells: document.querySelectorAll('.c').length, ink: cv.getContext('2d').getImageData(0, 0, cv.width, cv.height).data.some(Boolean), head: Math.round(h.height), wide: all.width >= sc.clientWidth && all.height >= sc.clientHeight };
     });
     t.deepEqual(r, { cells: 0, ink: true, head: 24, wide: true });
+  },
+  async '긴 수: 줄어 보여도 입력 줄, 복사, 찾기는 모두 적은 값을 쓴다'(t) {
+    await allow(t);
+    const p = await made(t, [
+      [[0, 0, '8.80123E+12', 1, 8801234567890, '8801234567890'], [1, 1, '8801234567890', 1, 8801234567890]],
+      [[0, 0, '8.80123E+12', 1, 8801234567891, '=A1+1'], [1, 2, '12월 24일', 1, 46380.545138889, '2026-12-24 13:05:00']],
+      [[0, 3, '1,234.50', 1, 1234.5, '1234.5'], [2, 0, '3.141592654', 1, 3.14159265358979, '3.14159265358979'], [3, 3, '1234567.89', 1, 1234567.89]],
+    ], { css: ['', '', '', ''], fmts: [0, 1, -2, 3], cols: [[2, 3, 60, 0, null]] });
+    // 좁은 칸의 소수는 일반 형식만 줄이고, 형식이 있는 수는 #으로 채운다.
+    const shown = await p.evaluate(() => [...document.querySelectorAll('.c.k1')].map(e => e.textContent));
+    t.ok(shown.some(x => /^3\.14\d*$/.test(x)), shown.join());
+    t.ok(shown.some(x => /^#+$/.test(x)), shown.join());
+    t.equal(await bar(p), '8801234567890');
+    await go(p, 'B2');
+    t.equal(await bar(p), '2026-12-24 13:05:00');
+    await p.keyboard.press('Control+a');
+    await p.keyboard.press('Control+c');
+    await t.until(p, () => document.querySelector('.toast'));
+    t.equal(await clip(p, 'text/plain'), '8801234567890\t8801234567890\t\t\n8801234567891\t12월 24일\t\t\n1,234.50\t\t3.14159265358979\t1234567.89');
+    t.match(await clip(p, 'text/html'), />8801234567890<.*>8801234567891<.*>1,234\.50</);
+    await p.keyboard.press('Control+f');
+    for (const [q, n] of [['880123456789', '1 / 3'], ['2026-12-24', '1 / 1'], ['=A1', '없음']]) {
+      await p.fill('#find input', q);
+      await t.until(p, n => document.querySelector('#find output').textContent === n, n);
+    }
+  },
+  async '통계: 아주 작은 수도 0으로 적지 않는다'(t) {
+    const p = await made(t, [[[0, 0, '0.00001', 1, .00001]], [[0, 0, '0.00002', 1, .00002]], [[0, 0, '12345678901234', 1, 12345678901234]]]);
+    await p.keyboard.press('Shift+ArrowDown');
+    const stat = async () => (await p.locator('.stat').innerText()).replace(/\s+/g, ' ');
+    t.match(await stat(), /^평균 0\.000015 개수 2 최소 0\.00001 최대 0\.00002 합계 0\.00003/);
+    await go(p, 'A2');
+    await p.keyboard.press('Shift+ArrowDown');
+    t.match(await stat(), /최대 12,345,678,901,234/);
+  },
+  async '줄 바꿈: 높이가 적히지 않은 행도 첫 줄이 잘리지 않는다'(t) {
+    const p = await made(t, ['Quarterly maintenance documentation requires authorization before deployment of infrastructure components', '담당자는 계약서 원본을 확인한 뒤 전자결재 시스템에 등록해야 합니다', 'https://example.com/very/long/path/without/any/space/in/it', '짧은 글'].map(x => [[0, 0, x, 0]]), { css: ['white-space:pre-wrap;overflow-wrap:anywhere;--wrap:1;'], cols: [[0, 0, 145, 0, null]] });
+    const cells = await p.evaluate(() => [...document.querySelectorAll('.cells > .c')].map(c => [c.offsetHeight, c.firstElementChild.offsetHeight]));
+    t.equal(cells.length, 4);
+    for (const [box, text] of cells) t.ok(box >= text && box < text + 30, cells.join(' / '));
+  },
+  async '틀 고정: 화면을 다 덮을 만큼은 고정하지 않아 끝까지 볼 수 있다'(t) {
+    const p = await made(t, Array.from({ length: 200 }, (_, i) => [[0, 0, `${i + 1}째`, 0], [1, 0, '값', 0]]), { freeze: [150, 1] });
+    const held = () => p.evaluate(() => [document.querySelectorAll('.ly.cor .hh').length > 3, document.querySelector('.ly.left').offsetWidth > 60]);
+    // 파일에 적힌 150행은 너무 많아 열만 고정한다.
+    t.deepEqual(await held(), [false, true]);
+    await go(p, 'B190');
+    t.ok((await rows(p)).includes(190));
+    await run(p, '여기서 틀 고정');
+    t.match(await p.locator('.toast').last().innerText(), /고정하지 않았습니다/);
+    await go(p, 'B11');
+    await run(p, '여기서 틀 고정');
+    t.deepEqual(await held(), [true, true]);
+    // 창이 낮아져 고정한 곳이 다 덮게 되면 그동안만 풀린다.
+    await p.setViewportSize({ width: 1280, height: 380 });
+    await t.until(p, () => document.querySelectorAll('.ly.cor .hh').length < 4);
+    await p.setViewportSize({ width: 1280, height: 820 });
+    await t.until(p, () => document.querySelectorAll('.ly.cor .hh').length > 3);
+  },
+  async '합친 칸과 찾기: 걸러서 첫 행이 숨어도 이름을 복사하고 찾는다'(t) {
+    await allow(t);
+    const names = ['과일', '채소', '육류'], data = Array.from({ length: 12 }, (_, i) => [...(i % 4 ? [] : [[0, 0, names[i / 4], 0]]), [1, 0, `품목${i}`, 0], [2, 0, String(12 - i), 1, 12 - i]]);
+    const p = await made(t, [[[0, 0, '분류', 0], [1, 0, '품목', 0], [2, 0, '수량', 0]], ...data], { merges: [[1, 0, 4, 0], [5, 0, 8, 0], [9, 0, 12, 0]] });
+    await p.keyboard.press('Control+f');
+    await p.keyboard.type('품목');
+    await t.until(p, () => document.querySelector('#find output').textContent.endsWith('/ 13'));
+    // 찾는 동안 거르면 보이는 것만 다시 센다.
+    await go(p, 'C5');
+    await run(p, '이 열 정렬과 필터');
+    await p.selectOption('.bpop select', 'lt');
+    await p.fill('.bpop .a', '7');
+    await t.until(p, () => document.querySelector('#find output').textContent.endsWith('/ 7'));
+    await p.keyboard.press('Escape');
+    await p.locator('#find .next').click();
+    t.match(await bar(p), /품목/);
+    await p.fill('#find input', '채소');
+    await t.until(p, () => document.querySelector('#find output').textContent === '1 / 1');
+    t.deepEqual([await at(p), await bar(p), await p.locator('.c.hit').innerText()], ['A8', '채소', '채소']);
+    await p.fill('#find input', '과일');
+    await t.until(p, () => document.querySelector('#find output').textContent === '없음');
+    await p.locator('.sc').focus();
+    await p.keyboard.press('Control+a');
+    await p.keyboard.press('Control+c');
+    await t.until(p, () => /복사했습니다/.test(document.querySelector('#toasts').textContent));
+    t.equal(await clip(p, 'text/plain'), '분류\t품목\t수량\n채소\t품목6\t6\n\t품목7\t5\n육류\t품목8\t4\n\t품목9\t3\n\t품목10\t2\n\t품목11\t1');
+  },
+  async '열 통계는 Esc로 닫히고 초점은 표에 남는다'(t) {
+    const p = await t.open(t.sample('매출.xlsx'));
+    await go(p, 'C5');
+    await run(p, '열 통계');
+    t.equal(await p.locator('.bpop').isVisible(), true);
+    await p.keyboard.press('Escape');
+    t.equal(await p.locator('.bpop').isVisible(), false);
+    t.equal(await p.evaluate(() => document.activeElement.className), 'sc');
+  },
+  async '좁은 칸에서도 펼치기와 확대 단추가 잘리지 않는다'(t) {
+    const p = await t.open(t.sample('시트.xlsx'));
+    for (const width of [255, 272]) {
+      await p.setViewportSize({ width, height: 700 });
+      const right = await p.evaluate(() => ['.fx .more', '.foot .in'].map(q => document.querySelector(q).getBoundingClientRect().right));
+      t.ok(right.every(x => x <= width), `${width}: ${right}`);
+    }
   },
 };

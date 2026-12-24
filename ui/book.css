@@ -6,14 +6,14 @@
 .fx .at { flex: none; width: 92px; height: 100%; text-align: center; font-weight: 600; font-variant-numeric: tabular-nums; border: 0; border-right: 1px solid var(--line); border-radius: 0; }
 .fx button.at:hover { background: var(--hover); }
 .fx .at:focus-visible, .fx input.at { outline: 2px solid var(--mark); outline-offset: -2px; background: none; }
-.fx .v { flex: 1; min-width: 0; padding: 0 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; }
+.fx .v { flex: 1; min-width: 3em; padding: 0 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; }
 .tall .fx { align-items: stretch; }
 .tall .fx .at { height: auto; }
 .tall .fx .v { white-space: pre-wrap; overflow-wrap: anywhere; overflow-y: auto; min-height: 84px; max-height: min(220px, 34vh); padding: 7px 14px; }
 .fx .more { margin: 0 4px; height: 28px; } .fx .more svg { transition: transform .25s var(--out); }
 .tall .fx .more { margin-top: 4px; } .tall .fx .more svg { transform: scaleY(-1); }
 .cutoff .fx .more { color: var(--mark); }
-.facts { display: flex; gap: 4px; flex: none; max-width: 62%; overflow: hidden; }
+.facts { display: flex; gap: 4px; flex: 0 1 auto; min-width: 0; max-width: 62%; overflow: hidden; }
 .tall .facts { align-items: flex-start; padding-top: 5px; }
 .fact { display: inline-flex; align-items: center; gap: 2px; flex: none; height: 26px; padding: 0 9px; border-radius: 7px; font-size: 13px; white-space: nowrap; color: var(--ink2); font-variant-numeric: tabular-nums; }
 .facts span.fact { color: var(--mark); font-weight: 600; padding-right: 0; }
@@ -95,6 +95,7 @@ button.fact:hover, .fact button:hover { background: var(--hover); color: var(--i
 /* 좁은 창에서는 합계만 남기고 나머지는 단추 안으로 넣어 시트 탭이 눌리지 않게 한다. */
 @container foot (width < 1080px) { .stat button:not(.key, .rest) { display: none; } .stat .rest { display: grid; } }
 @container foot (width < 520px) { .foot .hid, .foot .csv { display: none; } .sheets { min-width: 90px; } }
+@container foot (width < 300px) { .sheets { min-width: 40px; } }
 .foot .z { min-width: 50px; font-variant-numeric: tabular-nums; height: 30px; border-radius: 8px; } .foot .z:hover { background: var(--hover); }
 
 /* ── 옆 상자·메모·필터 ── */
