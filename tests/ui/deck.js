@@ -8,6 +8,18 @@ const start = async (t, p, key = 'F5') => {
   await p.keyboard.press(key);
   await t.until(p, () => document.querySelector('#show .slide:not(.near)') && !document.querySelector('#show').hidden && !document.documentElement.matches(':active-view-transition'));
 };
+/** 실제 창인 것처럼 답하고, 받은 명령을 적어 둔다. more: 명령 이름 → 답 */
+const shell = async (t, more = {}) => {
+  const ops = [];
+  let full = false;
+  await t.ctx.route('**/api/win', r => {
+    const m = r.request().postDataJSON(), was = full;
+    if (!['hello', 'screens', 'scale'].includes(m.op)) ops.push(m.op + ('on' in m ? ':' + m.on : ''));
+    if (m.op === 'full') full = m.on;
+    r.fulfill({ json: { ok: true, files: m.op === 'hello' ? [t.sample(DECK)] : undefined, was, n: 1, ...more[m.op] } });
+  });
+  return ops;
+};
 /** 지금 슬라이드에서 보이는 글 */
 const seen = p => p.evaluate(() => {
   const s = [...document.querySelectorAll('#show .screen > .slide:not(.near)')].at(-1);
@@ -166,6 +178,7 @@ module.exports = {
     t.match(await text(), /^첫인사를 하고/);
     await press(p, 'PageDown');
     t.match(await text(), /하나씩 눌러 보인다[^]*박서준/);
+    t.match(await p.locator('.speak .says').getAttribute('aria-label'), /^메모 \d+개$/);
     await press(p, 'PageDown');
     t.equal(await text(), '이 슬라이드에는 노트가 없습니다');
     const size = () => p.evaluate(() => parseFloat(getComputedStyle(document.querySelector('.speak .text > *')).fontSize));
@@ -237,6 +250,15 @@ module.exports = {
     const run = async (n, go) => {
       await go();
       await p.waitForFunction(n => window.asked === n, n);
+      // 슬라이드가 저마다 제 쪽 안에 온전히 놓이고, 유인물의 줄이나 노트와 겹치지 않는다.
+      await p.emulateMedia({ media: 'print' });
+      t.deepEqual(await p.evaluate(() => {
+        const r = e => e.getBoundingClientRect(), all = [...document.querySelectorAll('#print section .slide')].map(e => e.parentNode);
+        const inside = (a, b) => a.left >= b.left - 1 && a.top >= b.top - 1 && a.right <= b.right + 1 && a.bottom <= b.bottom + 1;
+        const meet = (a, b) => a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1;
+        return [all.length, all.filter(e => !inside(r(e), r(e.closest('section'))) || [...e.closest('section').querySelectorAll('figcaption, figure > i, p')].some(x => !e.contains(x) && meet(r(e), r(x)))).length];
+      }), [6, 0]);
+      await p.emulateMedia({ media: null });
       const pdf = (await p.pdf({ preferCSSPageSize: true })).toString('latin1');
       await p.evaluate(() => dispatchEvent(new Event('afterprint')));
       return [pdf.match(/\/Type\s*\/Page\b/g).length, pdf.match(/\/MediaBox\s*\[0 0 (\d+)/)[1] > 800 ? '가로' : '세로'];
@@ -246,5 +268,126 @@ module.exports = {
     t.deepEqual(await run(2, command('유인물로 인쇄 (한 쪽에 3장)')), [2, '세로']);
     t.deepEqual(await run(3, command('유인물로 인쇄 (한 쪽에 6장)')), [1, '세로']);
     t.deepEqual(await run(4, command('노트와 함께 인쇄')), [6, '세로']);
+  },
+  async '찾기로 옮겨 가면 쪽 번호와 발표할 슬라이드도 따라간다'(t) {
+    const p = await t.open(t.sample(DECK));
+    await p.click('.side .t:nth-of-type(2)');
+    await t.until(p, () => document.querySelector('.view.cur .dock .n').textContent === '2 / 6');
+    await press(p, 'Control+f');
+    await p.keyboard.type('끝');
+    await t.until(p, () => document.querySelector('.view.cur .dock .n').textContent === '6 / 6');
+    await press(p, 'Escape');
+    await start(t, p, 'Shift+F5');
+    t.equal(await at(p), '6 / 6');
+  },
+  async '문서 자리의 이름은 파일 이름이다'(t) {
+    const p = await t.open(t.sample(DECK));
+    t.equal(await p.getByRole('region', { name: DECK, exact: true }).count(), 1);
+  },
+  async 'Home과 End, 처음과 마지막 단추는 숨긴 슬라이드를 건너뛴다'(t) {
+    await t.ctx.route('**/api/open', async r => {
+      const a = await r.fetch(), v = await a.json();
+      v.slides[0].hidden = v.slides[5].hidden = true;
+      v.slides[1].html += '<a class="hot" data-go="last" href="#">마지막</a>';
+      await r.fulfill({ response: a, json: v });
+    });
+    const p = await t.open(t.sample(DECK));
+    await start(t, p);
+    t.equal(await at(p), '2 / 6');
+    await press(p, 'End'); t.equal(await at(p), '5 / 6');
+    await press(p, 'Home'); t.equal(await at(p), '2 / 6');
+    await p.locator('#show .slide:not(.near) .hot[data-go=last]').dispatchEvent('click');
+    t.equal(await at(p), '5 / 6');
+  },
+  async '영상을 다 받기 전에 넘기면 재생하지 않는다'(t) {
+    let free;
+    const wait = new Promise(r => { free = r; });
+    const p = await t.open(t.sample(DECK));
+    await p.route('**/m/**', async r => { if (r.request().resourceType() === 'fetch') await wait; await r.continue(); });
+    await p.evaluate(() => { const { play } = HTMLMediaElement.prototype; HTMLMediaElement.prototype.play = function () { window.media = this; return play.call(this); }; });
+    await start(t, p);
+    await press(p, '5', 'Enter');
+    await Promise.all([p.waitForRequest(r => r.url().includes('/m/') && r.resourceType() === 'fetch'), p.click('#show .slide:not(.near) .run')]);
+    await press(p, 'PageDown');
+    await t.until(p, () => !window.media.isConnected);
+    free();
+    await t.until(p, () => window.media.src.startsWith('blob:'));
+    t.equal(await p.evaluate(() => window.media.paused), true);
+  },
+  async '영상만 따로 전체 화면이 되지 않는다'(t) {
+    const p = await t.open(t.sample(DECK));
+    await start(t, p);
+    await press(p, '5', 'Enter');
+    await p.click('#show .slide:not(.near) .run');
+    await t.until(p, () => document.querySelector('#show .slide:not(.near) video').currentTime > .1);
+    await p.evaluate(() => document.addEventListener('fullscreenchange', () => { window.whole = document.fullscreenElement?.localName; }));
+    await p.dblclick('#show .slide:not(.near) video');
+    await p.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+    t.notEqual(await p.evaluate(() => window.whole ?? document.fullscreenElement?.localName), 'video');
+  },
+  async '확대한 채로 창 크기가 바뀌어도 눌러서 넘어간다'(t) {
+    const p = await t.open(t.sample(DECK));
+    await start(t, p);
+    await press(p, '=', '=');
+    t.equal(await p.evaluate(() => document.querySelector('#show').dataset.tool), 'pan');
+    await p.setViewportSize({ width: 1100, height: 700 });
+    await t.until(p, () => document.querySelector('#show').dataset.tool === '');
+    await p.mouse.click(1000, 600);
+    t.equal(await at(p), '2 / 6');
+  },
+  async '슬라이드 고르기가 떠 있으면 뒤의 슬라이드는 가만히 있다'(t) {
+    const p = await t.open(t.sample(DECK)), tiles = () => p.locator('#show .tiles').count();
+    await start(t, p);
+    await press(p, 'p', 'g');
+    await p.click('#show .tiles', { button: 'right', position: { x: 10, y: 600 } });
+    t.equal(await p.evaluate(() => document.querySelector('#menu').matches(':popover-open')), false);
+    // Tab은 고르는 화면 안에서 돈다.
+    const on = () => p.evaluate(() => document.activeElement.ariaLabel?.slice(0, 6));
+    await press(p, 'End', 'Tab'); t.equal(await on(), '슬라이드 1');
+    await press(p, 'Shift+Tab'); t.equal(await on(), '슬라이드 6');
+    t.equal(await tiles(), 1);
+    await p.mouse.move(100, 600); await p.mouse.down(); await p.mouse.move(400, 650, { steps: 3 }); await p.mouse.up();
+    t.equal(await tiles(), 0);
+    t.equal(await p.locator('#show .ink path').count(), 0);
+    t.equal(await at(p), '1 / 6');
+  },
+  async '발표가 끝나면 창은 발표하기 전의 전체 화면 상태로 돌아간다'(t) {
+    const ops = await shell(t), p = await t.open(), end = async () => { await press(p, 'Escape'); await t.until(p, () => document.querySelector('#show').hidden); };
+    await t.until(p, () => document.querySelector('.view.cur .slide'));
+    await press(p, 'F11');
+    await start(t, p); await end();
+    t.deepEqual(ops.splice(0), ['full:true', 'full:true']);
+    // 발표 중에 풀었으면 다시 켠다. 바깥의 F11도 한 번에 듣는다.
+    await start(t, p); await press(p, 'F11'); await end();
+    await Promise.all([p.waitForResponse('**/api/win'), press(p, 'F11')]);
+    t.deepEqual(ops.splice(0), ['full:true', 'full:false', 'full:true', 'full:false']);
+    await start(t, p);
+    // 숨은 제목 표시줄이 슬라이드 위쪽을 창 끄는 자리로 만들지 않는다.
+    t.equal(await p.evaluate(() => getComputedStyle(document.querySelector('#show')).getPropertyValue('app-region')), 'no-drag');
+    await end();
+    t.deepEqual(ops, ['full:true', 'full:false']);
+  },
+  async '모니터가 둘이면 발표 중의 F11이 슬라이드를 청중 화면에서 내리지 않는다'(t) {
+    const ops = await shell(t, { screens: { n: 2 } }), p = await t.open();
+    await t.until(p, () => document.querySelector('.view.cur .slide'));
+    await start(t, p);
+    await press(p, 'F11', 'F11', 'Escape');
+    await t.until(p, () => document.querySelector('#show').hidden);
+    t.deepEqual(ops, ['present:true', 'present:false']);
+  },
+  async '발표자 창: 좁아도 슬라이드와 단추가 창 안에 있다'(t) {
+    const p = await t.open(t.sample(DECK));
+    const [q] = await Promise.all([p.waitForEvent('popup'), press(p, 'Alt+F5')]);
+    await t.until(q, () => document.querySelector('#no').textContent);
+    await q.evaluate(async () => { await document.fonts.ready; });
+    for (const [width, height] of [[1180, 720], [960, 600], [800, 600], [480, 320]]) {
+      await q.setViewportSize({ width, height });
+      t.deepEqual(await q.evaluate(() => {
+        const r = e => e.getBoundingClientRect(), out = [...document.querySelectorAll('header, main, footer, button, output, time, #here .slide, #next .slide, .text')].filter(e => { const b = r(e); return b.left < -1 || b.top < -1 || b.right > innerWidth + 1 || b.bottom > innerHeight + 1 || !b.width || !b.height; });
+        // 단추 글이 한 줄이다.
+        const tall = [...document.querySelectorAll('.watch .btn')].filter(b => { const t = document.createRange(); t.selectNodeContents(b); return t.getClientRects().length > 1; });
+        return { out: out.map(e => e.outerHTML.slice(0, 60)), tall: tall.length, wide: r(document.querySelector('body > header')).width === innerWidth, big: r(document.querySelector('#here .slide')).width > innerWidth * .2 };
+      }), { out: [], tall: 0, wide: true, big: true }, `${width}x${height}`);
+    }
   },
 };
