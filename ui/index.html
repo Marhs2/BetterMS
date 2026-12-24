@@ -31,51 +31,73 @@
   <symbol id="i-fit" viewBox="0 0 16 16"><path d="M2 5V2h3M14 5V2h-3M2 11v3h3M14 11v3h-3"/></symbol>
   <symbol id="i-up" viewBox="0 0 16 16"><path d="M3.5 10L8 5.5l4.5 4.5"/></symbol>
   <symbol id="i-down" viewBox="0 0 16 16"><path d="M3.5 6L8 10.5 12.5 6"/></symbol>
+  <symbol id="i-restore" viewBox="0 0 16 16"><path d="M3 5.5h7.5V13H3zM5.5 5.5V3H13v7.5h-2.5"/></symbol>
+  <symbol id="i-pin" viewBox="0 0 16 16"><path d="M5.5 2.5h5M6.3 2.5v4L4 9.5h8L9.7 6.5v-4M8 9.5v4.2"/></symbol>
+  <symbol id="i-home" viewBox="0 0 16 16"><path d="M2.5 7.5L8 3l5.5 4.5M4 6.5V13h8V6.5"/></symbol>
   <symbol id="i-find" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4"/><path d="M10 10l4 4"/></symbol>
 </svg>
 
 <header id="bar">
-  <button id="home" title="처음 화면" aria-label="처음 화면">BetterMS</button>
+  <button id="home" title="처음 화면" aria-label="처음 화면"><svg><use href="#i-home"/></svg><span>BetterMS</span></button>
   <div id="tabs" role="tablist" aria-label="열린 문서"><span class="glide" aria-hidden="true"></span></div>
-  <button class="ib" id="more" title="열린 문서 목록" aria-label="열린 문서 목록" aria-haspopup="menu" hidden><svg><use href="#i-down"/></svg></button>
+  <button class="ib" id="more" aria-haspopup="menu" hidden><span></span><svg><use href="#i-down"/></svg></button>
   <button class="ib" id="add" title="파일 열기 (Ctrl+O)" aria-label="파일 열기"><svg><use href="#i-plus"/></svg></button>
   <div class="drag"></div>
-  <button id="search" title="열린 문서, 최근 문서, 기능 찾기"><svg><use href="#i-find"/></svg>검색 <kbd>Ctrl K</kbd></button>
-  <button class="ib" id="split" aria-pressed="false" aria-label="나란히 보기" title="나란히 보기 (Ctrl+\)" disabled><svg><use href="#i-split"/></svg></button>
+  <button id="search" title="문서와 기능 검색 (Ctrl+K)" aria-label="검색"><svg><use href="#i-find"/></svg><span>검색 <kbd>Ctrl K</kbd></span></button>
+  <button class="ib" id="split" aria-pressed="false" aria-label="나란히 보기" title="나란히 보기 (Ctrl+\)&#10;오른쪽 클릭: 옆에 볼 문서 고르기" disabled><svg><use href="#i-split"/></svg></button>
   <button class="ib" id="look" title="화면과 종이 색" aria-label="화면과 종이 색" aria-haspopup="menu"><svg><use href="#i-theme"/></svg></button>
   <div id="win" hidden>
-    <button data-op="min" aria-label="최소화"><svg><use href="#i-minus"/></svg></button>
-    <button data-op="max" aria-label="최대화"><svg><use href="#i-max"/></svg></button>
-    <button data-op="close" aria-label="닫기"><svg><use href="#i-x"/></svg></button>
+    <button data-op="min" aria-label="최소화" title="최소화"><svg><use href="#i-minus"/></svg></button>
+    <button data-op="max" aria-label="최대화" title="최대화"><svg><use href="#i-max"/></svg></button>
+    <button data-op="close" aria-label="창 닫기" title="창 닫기"><svg><use href="#i-x"/></svg></button>
   </div>
 </header>
 
+<aside id="folder" aria-label="같은 폴더의 파일" hidden></aside>
+
 <main id="stage">
-  <section id="start">
-    <button id="drop">
-      <span class="fan" aria-hidden="true">
-        <span class="sheet x"><i></i></span>
-        <span class="sheet p"><i></i></span>
-        <span class="sheet d"><i></i></span>
-      </span>
-      <strong>파일을 여기에 놓으세요</strong>
-      <span class="how">눌러서 고르기 <kbd>Ctrl</kbd> <kbd>O</kbd></span>
-    </button>
+  <section id="start" aria-label="처음 화면" hidden>
+    <div id="hero">
+      <button id="drop">
+        <span class="fan" aria-hidden="true"><span class="sheet x"><i></i></span><span class="sheet p"><i></i></span><span class="sheet d"><i></i></span></span>
+        <strong><span class="idle">파일을 여기에 놓으세요</span><span class="go">놓으면 열립니다</span></strong>
+        <span class="how">눌러서 고르기 <kbd>Ctrl</kbd><kbd>O</kbd></span>
+      </button>
+      <button id="again" hidden></button>
+      <div id="intro">
+        <ul aria-label="열 수 있는 파일">
+          <li data-kind="docx"><svg class="fi" aria-hidden="true"><use href="#i-docx"/></svg>Word</li>
+          <li data-kind="xlsx"><svg class="fi" aria-hidden="true"><use href="#i-xlsx"/></svg>Excel</li>
+          <li data-kind="pptx"><svg class="fi" aria-hidden="true"><use href="#i-pptx"/></svg>PowerPoint</li>
+          <li data-kind="hwp"><svg class="fi" aria-hidden="true"><use href="#i-hwp"/></svg>한글</li>
+          <li data-kind="pdf"><svg class="fi" aria-hidden="true"><use href="#i-pdf"/></svg>PDF</li>
+          <li data-kind="xlsx"><svg class="fi" aria-hidden="true"><use href="#i-xlsx"/></svg>CSV</li>
+          <li data-kind="image"><svg class="fi" aria-hidden="true"><use href="#i-image"/></svg>이미지</li>
+          <li data-kind="text"><svg class="fi" aria-hidden="true"><use href="#i-text"/></svg>텍스트</li>
+        </ul>
+        <p>옛 형식(.doc, .xls, .ppt)은 Office에서 새 형식으로 저장한 뒤 열 수 있습니다</p>
+        <dl>
+          <div><dt>보기 전용</dt><dd>원본을 고치지 않습니다</dd></div>
+          <div><dt>파일을 잠그지 않음</dt><dd>보는 동안에도 다른 프로그램에서 저장할 수 있습니다</dd></div>
+          <div><dt>밖으로 보내지 않음</dt><dd>문서는 이 PC 안에서만 읽습니다</dd></div>
+          <div><dt>광고 없음</dt><dd>로그인도 필요 없습니다</dd></div>
+        </dl>
+      </div>
+    </div>
     <div id="recent">
-      <button class="btn" id="again" hidden></button>
-      <h1>최근 문서</h1>
-      <ol></ol>
-      <p class="none">연 문서가 여기에 쌓입니다.<br>Word, Excel, PowerPoint, PDF, CSV, 이미지, 텍스트를 열 수 있습니다.</p>
+      <header><h1>최근 문서</h1><input id="sift" type="text" placeholder="이름이나 폴더로 찾기" aria-label="최근 문서에서 찾기" spellcheck="false" autocomplete="off"></header>
+      <div id="rows"></div>
     </div>
   </section>
   <div id="grip" role="separator" aria-orientation="vertical" aria-label="나란히 보기 경계" tabindex="0" hidden></div>
+  <div id="over" aria-hidden="true"><span class="fan"><span class="sheet x"><i></i></span><span class="sheet p"><i></i></span><span class="sheet d"><i></i></span></span><strong>놓으면 새 탭으로 열립니다</strong></div>
 </main>
 
 <div id="show" hidden tabindex="-1" role="dialog" aria-label="발표 화면"><div class="screen"></div><div class="prog"><i></i></div><output></output></div>
 <div id="toasts" role="status"></div>
 <div id="say" role="status"></div>
 <div id="menu" popover role="menu" tabindex="-1"></div>
-<dialog id="panel"></dialog>
+<dialog id="panel" tabindex="-1" aria-labelledby="panel-name"></dialog>
 <div id="print"></div>
 </body>
 </html>

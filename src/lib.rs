@@ -86,7 +86,7 @@ pub fn handle(path: &str, body: &[u8]) -> Reply {
         "/" => "/index.html",
         p => p,
     };
-    let file = ui!(path; "index.html" "app.css" "doc.css" "book.css" "show.css" "plain.css" "app.js" "base.js" "frame.js" "word.js" "deck.js" "book.js" "plain.js" "find.js" "print.js" "start.js" "panels.js" "pretendard.woff2");
+    let file = ui!(path; "index.html" "app.css" "doc.css" "book.css" "show.css" "plain.css" "app.js" "base.js" "frame.js" "word.js" "deck.js" "book.js" "plain.js" "find.js" "print.js" "start.js" "panels.js" "match.js" "pretendard.woff2");
     if let Some(b) = file {
         let mime = match path.rsplit('.').next() {
             Some("html") => "text/html; charset=utf-8",
