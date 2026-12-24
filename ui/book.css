@@ -39,7 +39,7 @@ button.fact:hover, .fact button:hover { background: var(--hover); color: var(--i
 /* 어두운 종이에서는 채우기가 없는 칸의 글자만 같은 색조로 밝힌다. */
 [data-tone=dark] .sc .c:not(.fl), [data-tone=dark] .sc .c:not(.fl) span span { color: oklch(from var(--fc, #000) max(l, calc(.92 - c * .9)) c h); }
 .c.k1 { justify-content: flex-end; text-align: right; font-variant-numeric: tabular-nums; } .c.k2 { justify-content: center; text-align: center; }
-.c > span { min-width: 0; rotate: var(--rot, 0deg); }
+.c > span { min-width: 0; rotate: var(--rot, 0deg); transform-origin: var(--pin, 50%); }
 .c.sp1 { overflow: visible; z-index: 1; }
 .c.sp1 > span { flex: none; }
 .c.k1 > span { white-space: pre; }
@@ -144,10 +144,11 @@ button.fact:hover, .fact button:hover { background: var(--hover); color: var(--i
 }
 
 /* ── 인쇄 ── */
-.prt { --paper: #fff; --bl: #000; }
+/* 옆으로 길게 넘친 글자가 남아 있으면 브라우저가 쪽 전체를 줄여 찍는다. */
+.prt { --paper: #fff; --bl: #000; overflow-x: clip; }
 .prt table { border-collapse: collapse; table-layout: fixed; }
 .prt section.next, .prt tr.next { break-before: page; }
-.prt td { padding: 0; position: relative; vertical-align: bottom; overflow: visible; } .prt tr { break-inside: avoid; }
+.prt td { padding: 0 !important; position: relative; vertical-align: bottom; overflow: visible; } .prt tr { break-inside: avoid; }
 .prt .grid td { outline: 1px solid #d5d8dd; outline-offset: -.5px; }
 .prt .c { position: static; width: 100%; border: 0 !important; background: none !important; }
 .prt .c.sp1 { position: relative; }

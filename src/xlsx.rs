@@ -780,7 +780,9 @@ impl Book {
             let _ = parse_each(&text, "c", |c| {
                 if let Some((r, col)) = c.a("r").and_then(parse_ref) {
                     if let Some(v) = self.cell(&c, r - 1, col) {
-                        m.insert((v.r, v.c), (v.num.map_or(v.text, |n| n.to_string()), v.s));
+                        // 차트는 날짜를 1900년부터 센다.
+                        let days = if self.date1904 && self.styles.codes[v.s].day { 1462.0 } else { 0.0 };
+                        m.insert((v.r, v.c), (v.num.map_or(v.text, |n| (n + days).to_string()), v.s));
                     }
                 }
             });
@@ -1095,7 +1097,14 @@ impl Styles {
                     Some(180.0) => css += "writing-mode:sideways-rl;",
                     // shortcut: 비스듬한 글자는 상자 안에서 돌린다. 테두리까지 기울이려면 SVG가 필요하다.
                     Some(r) if r > 0.0 => {
-                        let _ = write!(css, "--rot:{}deg;", if r > 90.0 { r - 90.0 } else { -r });
+                        // 칸의 안쪽 모서리를 축으로 돌려야 글자의 처음이나 끝이 칸 밖으로 나가 잘리지 않는다.
+                        let y = match a.a("vertical") {
+                            Some("top") => 100,
+                            Some("center" | "justify" | "distributed") => 50,
+                            _ => 0,
+                        };
+                        let (turn, x) = if r > 90.0 { (r - 90.0, 100 - y) } else { (-r, y) };
+                        let _ = write!(css, "--rot:{turn}deg;--pin:{x}% {y}%;");
                     }
                     _ => {}
                 }
@@ -1675,12 +1684,25 @@ b</t></is></c><c r="H1" t="str"><f>"_x0041_"</f><v>_x0041__xD83D__xDE00_ _x00g1_
     }
 
     #[test]
+    fn slanted_text_turns_on_the_inner_corner() {
+        let styles = r#"<s><cellXfs><xf><alignment textRotation="45"/></xf><xf><alignment textRotation="135" vertical="top"/></xf><xf><alignment textRotation="30" vertical="center"/></xf></cellXfs></s>"#;
+        let css = book("<sheetData/>", &[("st.xml", styles)]).styles.css;
+        for (css, want) in css.iter().zip(["--rot:-45deg;--pin:0% 0%;", "--rot:45deg;--pin:0% 100%;", "--rot:-30deg;--pin:50% 50%;"]) {
+            assert!(css.ends_with(want), "{css}");
+        }
+    }
+
+    #[test]
     fn chart_values_bring_their_format() {
         let sheet = r#"<sheetData><row r="1"><c r="A1" t="str"><v>달</v></c></row><row r="2"><c r="A2" s="1"><v>46023</v></c></row></sheetData>"#;
-        let b = book(sheet, &[("st.xml", r#"<s><numFmts><numFmt numFmtId="170" formatCode="yyyy-mm"/></numFmts><cellXfs><xf/><xf numFmtId="170"/></cellXfs></s>"#)]);
-        let mut x = parse_xml("<cat><numRef><f>'가'!$A$1:$A$2</f></numRef></cat>").unwrap();
-        b.fill_refs(&mut x, &mut Values::new());
-        assert_eq!(x.at("numRef/numCache/formatCode").unwrap().text, "yyyy-mm");
+        let mut b = book(sheet, &[("st.xml", r#"<s><numFmts><numFmt numFmtId="170" formatCode="yyyy-mm"/></numFmts><cellXfs><xf/><xf numFmtId="170"/></cellXfs></s>"#)]);
+        for (old, want) in [(false, "46023"), (true, "47485")] {
+            b.date1904 = old;
+            let mut x = parse_xml("<cat><numRef><f>'가'!$A$1:$A$2</f></numRef></cat>").unwrap();
+            b.fill_refs(&mut x, &mut Values::new());
+            let c = x.at("numRef/numCache").unwrap();
+            assert_eq!((c.c("formatCode").unwrap().text.as_str(), c.cs("pt").last().unwrap().c("v").unwrap().text.as_str()), ("yyyy-mm", want));
+        }
     }
 
     #[test]
