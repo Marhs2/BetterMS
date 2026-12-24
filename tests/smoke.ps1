@@ -88,3 +88,21 @@ foreach ($i in 1..3) {
   $app.CloseMainWindow() | Out-Null
   if (-not $app.WaitForExit(10000)) { Fail '창이 닫혀야 한다' }
 }
+
+# 설치 파일: 설치, 연결 프로그램 등록, 설치된 앱으로 문서 열기, 제거
+$class = 'HKCU:\Software\Classes\BetterMS.Document'
+$setup = (Get-Item target/release/bundle/nsis/*_x64-setup.exe | Sort-Object LastWriteTime)[-1].FullName
+$p = Start-Process $setup -ArgumentList '/S' -PassThru -Wait
+if ($p.ExitCode) { throw "실패: 설치 (종료 코드 $($p.ExitCode))" }
+$installed = (Get-ItemProperty "$class\shell\open\command").'(default)' -replace '^"(.+?)".*', '$1'
+$dir = Split-Path $installed
+"확인: 설치 ($((Get-ChildItem $dir -Recurse -File | ForEach-Object { $_.FullName.Substring($dir.Length + 1) }) -join ', '))"
+$app = Start-Process $installed -ArgumentList "`"$samples\보고서.docx`"" -PassThru
+Title '보고서.docx - BetterMS'
+Check '설치된 앱으로 문서 열기' '하반기 운영 보고서'
+$app.CloseMainWindow() | Out-Null
+if (-not $app.WaitForExit(10000)) { Fail '창이 닫혀야 한다' }
+Start-Process "$dir\uninstall.exe" -ArgumentList '/S' -Wait
+foreach ($i in 1..40) { if (-not (Test-Path $installed) -and -not (Test-Path $class)) { break }; Start-Sleep -Milliseconds 500 }
+if ((Test-Path $installed) -or (Test-Path $class)) { throw '실패: 제거한 뒤에도 파일이나 등록이 남았다' }
+'확인: 제거'

@@ -2,6 +2,10 @@
 
 Word, Excel, PowerPoint 문서를 한 창에서 탭으로 여는 Windows 뷰어입니다. 문서를 해석하고 배치하는 엔진은 Rust로 직접 만들었고, 창은 Tauri 2가 맡습니다. Office가 없어도 열립니다.
 
+## 설치
+
+[Releases](https://github.com/Marhs2/BetterMS/releases/latest)에서 `x64-setup.exe`를 받아 실행합니다. 설치하지 않으려면 `x64-portable.zip`을 풀어 `betterms.exe`를 실행합니다.
+
 ## 열 수 있는 파일
 
 | 종류 | 확장자 | 보여주는 것 |
@@ -35,7 +39,7 @@ cargo test
 bunx --bun @tauri-apps/cli@2 build
 ```
 
-`target/release/betterms.exe`와 `target/release/bundle/nsis/`의 설치 파일이 나옵니다. GitHub에 올리면 Actions의 `Windows` 작업이 같은 파일을 만들어 `BetterMS`라는 이름으로 붙여 둡니다.
+`target/release/betterms.exe`와 `target/release/bundle/nsis/`의 설치 파일이 나옵니다. GitHub에 올리면 Actions의 `Windows` 작업이 같은 파일을 만들어 `BetterMS`라는 이름으로 붙여 둡니다. `Cargo.toml`의 버전과 같은 `v0.1.0` 꼴의 태그를 올리면 릴리즈까지 만듭니다.
 
 화면만 고칠 때는 어느 OS에서나 `cargo run --example serve`를 실행하고 `http://127.0.0.1:4173/?open=<파일 경로>`를 엽니다.
 

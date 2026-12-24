@@ -9,7 +9,7 @@
     "icon": ["icons/icon.ico"],
     "category": "Productivity",
     "shortDescription": "Word, Excel, PowerPoint 문서를 한 창에서 보는 뷰어",
-    "resources": ["THIRD_PARTY.md"],
+    "resources": ["THIRD_PARTY.md", "assets/PRETENDARD-LICENSE.txt"],
     "windows": {
       "nsis": {
         "installerIcon": "icons/icon.ico",
