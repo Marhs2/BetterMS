@@ -22,6 +22,8 @@ pub struct Book {
     strings: Vec<Text>,
     styles: Styles,
     date1904: bool,
+    /// (그 이름이 통하는 시트. 어디서나 통하면 None, 소문자로 쓴 이름) → 가리키는 자리
+    names: HashMap<(Option<usize>, String), String>,
     ids: Mutex<u32>,
 }
 
@@ -74,7 +76,14 @@ struct Part {
     heights: Vec<(u32, f64)>,
     /// 숨은 행과 원래 높이
     hidden: Vec<(u32, Option<f64>)>,
+    /// 아래로 채운 수식은 첫 칸에만 글이 있다: 묶음 번호 → (행, 열, 수식)
+    masters: HashMap<u32, (u32, u32, String)>,
+    /// 묶음 번호만 적힌 칸: (`cells`에서의 자리, 묶음 번호)
+    shared: Vec<(usize, u32)>,
 }
+
+/// 묶음의 수식을 아직 모르는 칸의 수식 자리. 끝내 찾지 못하면 수식이 있다는 것만 보인다.
+const HOLE: &str = "…";
 
 impl Part {
     /// row는 1부터
@@ -88,6 +97,42 @@ impl Part {
             self.heights.push((row - 1, 0.0));
         } else if let Some(h) = h {
             self.heights.push((row - 1, h));
+        }
+    }
+
+    /// 방금 넣은 셀이 묶음 `si`의 수식을 쓴다.
+    fn share(&mut self, si: u32, f: &str) {
+        let Some(c) = self.cells.last() else { return };
+        if f == HOLE {
+            self.shared.push((self.cells.len() - 1, si));
+        } else {
+            self.masters.insert(si, (c.r, c.c, f.into()));
+        }
+    }
+
+    /// 뒤쪽 행의 조각을 잇는다.
+    fn append(&mut self, p: Part) {
+        let n = self.cells.len();
+        self.cells.extend(p.cells);
+        self.heights.extend(p.heights);
+        self.hidden.extend(p.hidden);
+        self.masters.extend(p.masters);
+        self.shared.extend(p.shared.into_iter().map(|(i, si)| (n + i, si)));
+    }
+
+    /// 묶음의 첫 칸이 다른 조각에 있을 수 있어 다 모은 뒤에 수식을 채운다.
+    fn unshare(&mut self) {
+        // 긴 수식 하나를 수백만 칸이 나눠 쓰게 꾸민 파일이 메모리를 다 쓰지 못하게 한다.
+        let mut room = 256usize << 20;
+        for (i, si) in std::mem::take(&mut self.shared) {
+            let (c, Some((r, col, f))) = (&mut self.cells[i], self.masters.get(&si)) else { continue };
+            let Some(left) = room.checked_sub(f.len()) else { break };
+            room = left;
+            let f = format!("={}", shift(f, c.r as i64 - *r as i64, c.c as i64 - *col as i64));
+            if c.raw.as_ref() == Some(&c.text) {
+                c.text = f.clone();
+            }
+            c.raw = Some(f);
         }
     }
 }
@@ -146,7 +191,9 @@ impl Book {
             "d1904": wb.c("workbookPr").is_some_and(|p| is_true(p.a("date1904"))),
         });
         let date1904 = wb.c("workbookPr").is_some_and(|p| is_true(p.a("date1904")));
-        Ok((Book { pkg, theme, sheets, strings, styles, date1904, ids: Mutex::new(0) }, meta))
+        let names = wb.c("definedNames").into_iter().flat_map(|n| n.cs("definedName"));
+        let names = names.filter_map(|d| Some(((d.num("localSheetId").map(|i| i as usize), d.a("name")?.to_lowercase()), d.text.trim().into()))).collect();
+        Ok((Book { pkg, theme, sheets, strings, styles, date1904, names, ids: Mutex::new(0) }, meta))
     }
 
     /// 트리로 읽는 느리지만 너그러운 길. `fast`가 못 다루는 파일만 온다.
@@ -164,6 +211,9 @@ impl Book {
                 col = c.a("r").and_then(parse_ref).map_or(col + 1, |p| p.1 + 1);
                 if col <= MAX_COL {
                     p.cells.extend(self.cell(c, row - 1, col - 1));
+                    if let Some((f, si)) = c.c("f").and_then(|f| Some((f, f.num("si")?))) {
+                        p.share(si as u32, formula(f));
+                    }
                 }
             }
         })?;
@@ -175,11 +225,13 @@ impl Book {
         let tab = self.sheets.get(i).ok_or("없는 시트입니다.")?;
         let path = &tab.path;
         let text = self.pkg.text(path).ok_or("시트를 읽을 수 없습니다.")?;
-        let (x, Part { mut cells, heights, hidden }) = match self.fast(&text) {
+        let (x, mut part) = match self.fast(&text) {
             Some(r) => r,
             None => self.slow(&text)?,
         };
         drop(text);
+        part.unshare();
+        let Part { mut cells, heights, hidden, .. } = part;
 
         let fmt = x.c("sheetFormatPr");
         let digit = self.styles.digit;
@@ -218,22 +270,25 @@ impl Book {
                 tables.extend(tb.c("autoFilter").and_then(filter));
             }
         }
-        for cf in x.cs("conditionalFormatting") {
-            let ranges: Vec<[u32; 4]> = cf.a("sqref").unwrap_or("").split(' ').filter_map(parse_range).collect();
-            for rule in cf.cs("cfRule") {
-                self.conditional(rule, &ranges, &mut cells);
-            }
+        self.conditionals(&x, &mut cells);
+        let mut links: HashMap<String, String> = HashMap::new();
+        // 넓은 범위에 건 링크는 이만큼(바이트)까지만 칸마다 옮겨 적는다.
+        let mut room = 1usize << 20;
+        for h in x.c("hyperlinks").iter().flat_map(|h| h.cs("hyperlink")) {
+            let Some(g) = h.a("ref").and_then(parse_range) else { continue };
+            let out = h.a("r:id").and_then(|i| rels.get(i)).filter(|l| l.external);
+            let to = match (out, h.a("location").filter(|l| !l.is_empty())) {
+                // 주소의 # 뒤쪽은 따로 적혀 있다.
+                (Some(l), Some(part)) => format!("{}#{part}", l.target),
+                (Some(l), None) => l.target.clone(),
+                (None, Some(part)) => format!("#{}", self.named(i, part)),
+                _ => continue,
+            };
+            let w = g[3] - g[1] + 1;
+            let n = ((g[2] - g[0] + 1) as usize * w as usize).min(1 + room / (to.len() + 32)) as u32;
+            room -= (n - 1) as usize * (to.len() + 32);
+            links.extend((0..n).map(|k| (format!("{},{}", g[0] + k / w, g[1] + k % w), to.clone())));
         }
-        let links: HashMap<String, String> = x
-            .c("hyperlinks")
-            .iter()
-            .flat_map(|h| h.cs("hyperlink"))
-            .filter_map(|h| {
-                let (r, c) = parse_ref(h.a("ref")?.split(':').next()?)?;
-                let out = h.a("r:id").and_then(|i| rels.get(i)).filter(|l| l.external).map(|l| l.target.clone());
-                Some((format!("{},{c}", r - 1), out.or_else(|| Some(format!("#{}", h.a("location")?)))?))
-            })
-            .collect();
 
         let col_x = |c: u32, off: f64| {
             let custom: f64 = cols.iter().filter(|k| k.0 < c).map(|k| (k.1.min(c - 1) - k.0 + 1) as f64 * (k.2 - def_w)).sum();
@@ -276,6 +331,13 @@ impl Book {
         Ok(out)
     }
 
+    /// 정의된 이름이 칸을 가리키면 그 자리를, 아니면 받은 글을 그대로 돌려준다.
+    fn named<'a>(&'a self, sheet: usize, name: &'a str) -> &'a str {
+        let find = |s| self.names.get(&(s, name.to_lowercase()));
+        let to = find(Some(sheet)).or_else(|| find(None)).filter(|t| t.rsplit_once('!').is_some_and(|(_, r)| parse_range(r).is_some()));
+        to.map_or(name, String::as_str)
+    }
+
     /// 숫자들을 어떤 셀의 표시 형식으로 적는다. 화면 아래의 합계와 평균이 쓴다.
     pub fn format(&self, style: usize, nums: &[f64]) -> Vec<String> {
         let code = self.styles.codes.get(style).unwrap_or(&self.styles.codes[0]);
@@ -285,7 +347,7 @@ impl Book {
     fn cell(&self, c: &El, r: u32, col: u32) -> Option<Cell> {
         let is = c.c("is").map(|i| rich(i, &self.theme));
         let v = c.c("v").map(|v| v.text.as_str()).filter(|v| !v.is_empty());
-        self.make(r, col, c.num("s").unwrap_or(0.0) as usize, c.a("t").unwrap_or("n"), v, c.c("f").map_or("", |f| f.text.as_str()), is)
+        self.make(r, col, c.num("s").unwrap_or(0.0) as usize, c.a("t").unwrap_or("n"), v, c.c("f").map_or("", formula), is)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -316,10 +378,8 @@ impl Book {
             ("n", Some(v)) => match num(v) {
                 Some(n) => {
                     let (t, color) = code.format(n, self.date1904);
-                    if !code.is_general() && !code.date {
-                        let g = numfmt::general(n);
-                        o.raw = (t != g).then_some(g);
-                    }
+                    let full = code.full(n, self.date1904);
+                    o.raw = (t != full).then_some(full);
                     (o.text, o.kind, o.num) = (t, 1, Some(n));
                     if let Some(c) = color {
                         let _ = write!(o.css, "color:{c};");
@@ -327,18 +387,18 @@ impl Book {
                 }
                 None => o.text = v.into(),
             },
-            (_, Some(v)) => text(&mut o, v),
+            (_, Some(v)) => text(&mut o, &unescape(v)),
             _ => {}
         }
         if !f.is_empty() {
             let f = format!("={f}");
-            // 계산된 값이 저장되지 않은 파일은 수식을 그대로 보여준다.
-            if v.is_none() {
+            // 계산된 값이 저장되지 않은 파일은 수식을 그대로 보여준다. 빈 글자(`str`)는 계산된 값이다.
+            if v.is_none() && t != "str" {
                 o.text = f.clone();
             }
             o.raw = Some(f);
         }
-        (s != 0 || !o.text.is_empty()).then_some(o)
+        (s != 0 || !o.text.is_empty() || o.raw.is_some()).then_some(o)
     }
 
     /// `<sheetData>` 조각을 트리 없이 읽는다. 조각의 첫 행에 번호가 없으면 None (앞 조각이 필요하다).
@@ -349,6 +409,8 @@ impl Book {
         let (mut row, mut col, mut known) = (0u32, 0u32, first);
         // 지금 읽는 셀: 열, 스타일, 종류, 값, 수식, 글자
         let (mut s, mut t, mut v, mut f, mut is) = (0usize, String::new(), String::new(), String::new(), None);
+        // 나눠 쓰는 수식의 묶음 번호
+        let mut si = None;
         let clean = |raw: &str, out: &mut String| {
             out.clear();
             match quick_xml::escape::unescape(raw) {
@@ -380,7 +442,7 @@ impl Book {
                         p.row(row, ht, hidden);
                     }
                     "c" => {
-                        (s, is) = (0, None);
+                        (s, is, si) = (0, None, None);
                         t.clear();
                         v.clear();
                         f.clear();
@@ -399,7 +461,16 @@ impl Book {
                         }
                     }
                     "v" if !empty => clean(&rd.read_text(e.name()).ok()?, &mut v),
-                    "f" if !empty => clean(&rd.read_text(e.name()).ok()?, &mut f),
+                    "f" => {
+                        let shared = e.attributes().with_checks(false).flatten().find(|a| a.key.as_ref() == "si");
+                        si = shared.and_then(|a| a.value.parse().ok());
+                        if !empty {
+                            clean(&rd.read_text(e.name()).ok()?, &mut f);
+                        }
+                        if f.is_empty() && si.is_some() {
+                            f.push_str(HOLE);
+                        }
+                    }
                     "is" if !empty => {
                         let raw = rd.read_text(e.name()).ok()?;
                         let one = raw.trim().strip_suffix("</t>").and_then(|b| b.strip_prefix("<t")?.split_once('>')).filter(|(_, b)| !b.contains('<'));
@@ -407,7 +478,7 @@ impl Book {
                             Some((_, b)) => {
                                 let mut plain = String::new();
                                 clean(b, &mut plain);
-                                Text { plain, html: None }
+                                Text { plain: unescape(&plain).into_owned(), html: None }
                             }
                             None => rich(&parse_xml(&format!("<is>{}</is>", &*raw)).ok()?, &self.theme),
                         });
@@ -417,6 +488,9 @@ impl Book {
                 Event::End(e) if e.name().as_ref() == "c" && row > 0 && row <= MAX_ROW && col <= MAX_COL => {
                     let v = Some(v.as_str()).filter(|v| !v.is_empty());
                     p.cells.extend(self.make(row - 1, col - 1, s, if t.is_empty() { "n" } else { &t }, v, &f, is.take()));
+                    if let Some(si) = si {
+                        p.share(si, &f);
+                    }
                 }
                 Event::Eof => return Some(p),
                 _ => {}
@@ -450,10 +524,7 @@ impl Book {
         let mut it = parts.into_iter();
         let mut all = it.next()??;
         for p in it {
-            let p = p?;
-            all.cells.extend(p.cells);
-            all.heights.extend(p.heights);
-            all.hidden.extend(p.hidden);
+            all.append(p?);
         }
         Some((x, all))
     }
@@ -517,17 +588,42 @@ impl Book {
         }
     }
 
-    /// 조건부 서식 중 수식 계산이 필요 없는 규칙.
-    fn conditional(&self, rule: &El, ranges: &[[u32; 4]], cells: &mut [Cell]) {
+    /// 조건부 서식. 순위는 시트 전체에서 하나로 이어지며 1이 가장 높다.
+    fn conditionals(&self, x: &El, cells: &mut [Cell]) {
+        let mut rules: Vec<(f64, &El, Vec<[u32; 4]>)> = vec![];
+        for cf in x.cs("conditionalFormatting") {
+            let ranges: Vec<[u32; 4]> = cf.a("sqref").unwrap_or("").split(' ').filter_map(parse_range).collect();
+            rules.extend(cf.cs("cfRule").map(|r| (r.num("priority").unwrap_or(f64::MAX), r, ranges.clone())));
+        }
+        rules.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // 셀마다 "맞으면 멈춤" 규칙이 처음 맞은 순위. 그보다 낮은 규칙은 건너뛴다.
+        let mut stops: Vec<f64> = vec![];
+        for (p, rule, ranges) in rules.iter().filter(|r| is_true(r.1.a("stopIfTrue"))) {
+            stops.resize(cells.len(), f64::MAX);
+            self.conditional(rule, ranges, cells, |i, _, _| stops[i] = stops[i].min(*p));
+        }
+        // CSS는 뒤에 적은 것이 이기므로 낮은 순위부터 적는다. 채우기가 막대를 지우지 않도록 막대는 맨 뒤에 적는다.
+        let (bars, rest): (Vec<_>, Vec<_>) = rules.iter().rev().partition(|r| r.1.a("type") == Some("dataBar"));
+        for (p, rule, ranges) in rest.into_iter().chain(bars) {
+            self.conditional(rule, ranges, cells, |i, c, css| {
+                if stops.get(i).is_none_or(|s| p <= s) {
+                    c.css += css;
+                }
+            });
+        }
+    }
+
+    /// 조건부 서식 중 수식 계산이 필요 없는 규칙. 맞는 셀마다 (자리, 셀, 입힐 모양)을 넘긴다.
+    fn conditional(&self, rule: &El, ranges: &[[u32; 4]], cells: &mut [Cell], mut paint: impl FnMut(usize, &mut Cell, &str)) {
         let hit = |c: &Cell| ranges.iter().any(|g| (g[0]..=g[2]).contains(&c.r) && (g[1]..=g[3]).contains(&c.c));
-        let dxf = rule.num("dxfId").and_then(|i| self.styles.dxfs.get(i as usize)).cloned().unwrap_or_default();
+        let dxf = rule.num("dxfId").and_then(|i| self.styles.dxfs.get(i as usize)).map_or("", String::as_str);
         let args: Vec<&str> = rule.cs("formula").map(|f| f.text.trim()).collect();
         match rule.a("type").unwrap_or("") {
             "cellIs" => {
                 let arg = |i: usize| args.get(i).and_then(|s| num(s));
                 let op = rule.a("operator").unwrap_or("equal");
                 let word = args.first().and_then(|s| s.strip_prefix('"')?.strip_suffix('"'));
-                for c in cells.iter_mut().filter(|c| hit(c)) {
+                for (i, c) in cells.iter_mut().enumerate().filter(|(_, c)| hit(c)) {
                     let ok = match (c.num, arg(0), word) {
                         (Some(v), Some(a), _) => match op {
                             "greaterThan" => v > a,
@@ -544,13 +640,13 @@ impl Book {
                         _ => false,
                     };
                     if ok {
-                        c.css += &dxf;
+                        paint(i, c, dxf);
                     }
                 }
             }
             k @ ("containsText" | "notContainsText" | "beginsWith" | "endsWith") => {
                 let want = rule.a("text").unwrap_or("").to_lowercase();
-                for c in cells.iter_mut().filter(|c| hit(c)) {
+                for (i, c) in cells.iter_mut().enumerate().filter(|(_, c)| hit(c)) {
                     let t = c.text.to_lowercase();
                     let ok = match k {
                         "containsText" => t.contains(&want),
@@ -559,7 +655,7 @@ impl Book {
                         _ => t.ends_with(&want),
                     };
                     if ok {
-                        c.css += &dxf;
+                        paint(i, c, dxf);
                     }
                 }
             }
@@ -583,17 +679,17 @@ impl Book {
                 if stops.len() < 2 || colors.is_empty() || (k == "colorScale" && colors.len() != stops.len()) {
                     return;
                 }
-                for c in cells.iter_mut().filter(|c| hit(c)) {
+                for (i, c) in cells.iter_mut().enumerate().filter(|(_, c)| hit(c)) {
                     let Some(n) = c.num else { continue };
                     if k == "dataBar" {
                         let (a, b) = (stops[0].min(0.0f64.min(lo)), stops[1]);
                         let p = if b > a { ((n - a) / (b - a)).clamp(0.0, 1.0) * 100.0 } else { 0.0 };
-                        let _ = write!(c.css, "background-image:linear-gradient({0} 0 0);background-size:{p:.1}% 100%;background-repeat:no-repeat;", colors[0].tint(0.25).css());
+                        paint(i, c, &format!("background-image:linear-gradient({0} 0 0);background-size:{p:.1}% 100%;background-repeat:no-repeat;", colors[0].tint(0.25).css()));
                     } else {
-                        let i = (1..stops.len() - 1).find(|i| n <= stops[*i]).unwrap_or(stops.len() - 1);
-                        let d = stops[i] - stops[i - 1];
-                        let t = if d > 0.0 { ((n - stops[i - 1]) / d).clamp(0.0, 1.0) } else { 0.0 };
-                        let _ = write!(c.css, "background:{};", colors[i - 1].mix(colors[i], t).css());
+                        let k = (1..stops.len() - 1).find(|k| n <= stops[*k]).unwrap_or(stops.len() - 1);
+                        let d = stops[k] - stops[k - 1];
+                        let t = if d > 0.0 { ((n - stops[k - 1]) / d).clamp(0.0, 1.0) } else { 0.0 };
+                        paint(i, c, &format!("background:{};", colors[k - 1].mix(colors[k], t).css()));
                     }
                 }
             }
@@ -746,18 +842,40 @@ fn line(cells: &[Cell]) -> String {
     String::from_utf8(o).expect("JSON은 UTF-8이다")
 }
 
+/// 파일에 `_x000D_`처럼 적힌 문자를 되돌리고 줄바꿈을 \n으로 맞춘다. `_x005F_`는 밑줄 자신이다.
+fn unescape(s: &str) -> Cow<'_, str> {
+    if !s.contains("_x") {
+        return s.into();
+    }
+    let hex = |s: &str| s.get(..7).filter(|t| t.starts_with("_x") && t.ends_with('_') && t[2..6].bytes().all(|b| b.is_ascii_hexdigit())).and_then(|t| u16::from_str_radix(&t[2..6], 16).ok());
+    // 짝을 이루어야 한 글자가 되는 코드도 따로 적혀 있어 UTF-16으로 모은다.
+    let (mut o, mut rest): (Vec<u16>, _) = (vec![], s);
+    while let Some(c) = rest.chars().next() {
+        let code = hex(rest);
+        rest = &rest[if code.is_some() { 7 } else { c.len_utf8() }..];
+        match code {
+            Some(13) if rest.starts_with('\n') || hex(rest) == Some(10) => {}
+            Some(13) => o.push(10),
+            Some(0..=8 | 11..=31) => {}
+            Some(u) => o.push(u),
+            None => o.extend(c.encode_utf16(&mut [0; 2]).iter()),
+        }
+    }
+    String::from_utf16_lossy(&o).into()
+}
+
 fn rich(si: &El, theme: &Theme) -> Text {
     let runs: Vec<&El> = si.cs("r").collect();
     if runs.is_empty() {
-        return Text { plain: si.c("t").map(|t| t.text.clone()).unwrap_or_default(), html: None };
+        return Text { plain: si.c("t").map(|t| unescape(&t.text).into_owned()).unwrap_or_default(), html: None };
     }
     let mut o = Text::default();
     let mut html = String::new();
     for r in runs {
-        let t = r.c("t").map_or("", |t| t.text.as_str());
-        o.plain += t;
+        let t = unescape(r.c("t").map_or("", |t| t.text.as_str()));
+        o.plain += &t;
         let css = r.c("rPr").map(|p| font(p, theme)).unwrap_or_default();
-        let _ = write!(html, "<span style=\"{css}\">{}</span>", esc(t));
+        let _ = write!(html, "<span style=\"{css}\">{}</span>", esc(&t));
     }
     o.html = Some(html);
     o
@@ -915,10 +1033,10 @@ impl Styles {
             let code = custom.get(id).copied().unwrap_or(builtin_code(id));
             s.codes.push(numfmt::Code::new(code));
             let n = seen.len() as i32;
-            let n = *seen.entry(code.into()).or_insert(n);
+            let shape = &s.codes[s.codes.len() - 1];
+            let n = *seen.entry(if shape.is_general() { "General" } else { code }.into()).or_insert(n);
             // 시각만 적는 형식은 더해도 뜻이 있으므로 날짜로 치지 않는다.
-            let day = s.codes.last().is_some_and(|c| c.date) && code.to_lowercase().replace("red]", "").contains(['y', 'd']);
-            s.alike.push(if day { -n } else { n });
+            s.alike.push(if shape.day { -n } else { n });
         }
         if s.css.is_empty() {
             s.css.push(String::new());
@@ -961,10 +1079,13 @@ fn builtin_code(id: &str) -> &'static str {
         "20" => "h:mm",
         "21" => "h:mm:ss",
         "22" => "yyyy-mm-dd h:mm",
+        "27" | "36" | "50" | "57" => "yyyy\"年\" mm\"月\" dd\"日\"",
+        "28" | "29" | "51" | "54" | "58" => "mm-dd",
         "30" => "mm-dd-yy",
         "31" => "yyyy\"년\" mm\"월\" dd\"일\"",
         "32" => "h\"시\" mm\"분\"",
         "33" => "h\"시\" mm\"분\" ss\"초\"",
+        "34" | "35" | "52" | "53" | "55" | "56" => "yyyy-mm-dd",
         "37" | "38" => "#,##0;-#,##0",
         "39" | "40" => "#,##0.00;-#,##0.00",
         "41" => "_-* #,##0_-;-* #,##0_-;_-* \"-\"_-;_-@_-",
@@ -980,6 +1101,78 @@ fn builtin_code(id: &str) -> &'static str {
     }
 }
 
+/// 셀의 수식 글. 묶음 번호만 있으면 HOLE이다.
+fn formula(f: &El) -> &str {
+    if f.text.is_empty() && f.a("si").is_some() { HOLE } else { &f.text }
+}
+
+/// 수식을 다른 칸으로 옮겼을 때처럼 `$`가 없는 자리를 (행, 열)만큼 민다. 따옴표와 대괄호 안, 함수와 시트 이름은 그대로 둔다.
+fn shift(f: &str, dr: i64, dc: i64) -> String {
+    // "$B$12" → ("$B", "$12"). 열이나 행 전체를 가리키면 한쪽이 비어 있다.
+    let split = |s: &str| {
+        let i = s.find(|c: char| c.is_ascii_digit()).unwrap_or(s.len());
+        i - (i < s.len() && s[..i].ends_with('$')) as usize
+    };
+    let moved = |s: &str| {
+        let (c, r) = s.split_at(split(s));
+        let (row, col) = parse_ref(&[if c.is_empty() { "A" } else { c }, if r.is_empty() { "1" } else { r }].concat())?;
+        let row = row as i64 + if r.is_empty() || r.starts_with('$') { 0 } else { dr };
+        let col = col as i64 + if c.is_empty() || c.starts_with('$') { 0 } else { dc };
+        if !(1..=MAX_ROW as i64).contains(&row) || !(0..MAX_COL as i64).contains(&col) {
+            return Some("#REF!".into());
+        }
+        let c = if c.is_empty() || c.starts_with('$') { c.into() } else { col_name(col as u32) };
+        Some(if r.is_empty() || r.starts_with('$') { c + r } else { format!("{c}{row}") })
+    };
+    let word = |c: char| c.is_alphanumeric() || "$_.\\?:".contains(c);
+    let mut o = String::with_capacity(f.len() + 8);
+    let mut rest = f;
+    while let Some(c) = rest.chars().next() {
+        let n = match c {
+            '"' | '\'' => rest[1..].find(c).map_or(rest.len(), |n| n + 2),
+            '[' => {
+                let mut deep = 0;
+                let end = rest.find(|c| {
+                    deep += (c == '[') as i32 - (c == ']') as i32;
+                    deep == 0
+                });
+                end.map_or(rest.len(), |n| n + 1)
+            }
+            c if word(c) => rest.find(|c| !word(c)).unwrap_or(rest.len()),
+            c => c.len_utf8(),
+        };
+        let (run, next) = rest.split_at(n);
+        rest = next;
+        if !word(c) || next.starts_with('!') {
+            o += run;
+            continue;
+        }
+        let list: Vec<&str> = run.split(':').collect();
+        // 0 칸, 1 열 전체, 2 행 전체. `A:C`처럼 짝이 맞지 않는 글자만의 이름은 자리가 아니다.
+        let kind = |s: &str| if split(s) == s.len() { 1 } else { 2 * (split(s) == 0) as u8 };
+        let whole = list.len() == 2 && kind(list[0]) == kind(list[1]);
+        let call = next.starts_with(['(', '[']);
+        for (i, s) in list.iter().enumerate() {
+            let name = call && i + 1 == list.len() || kind(s) > 0 && !whole;
+            o += if i > 0 { ":" } else { "" };
+            o += &moved(s).filter(|_| !name).unwrap_or_else(|| s.to_string());
+        }
+    }
+    o
+}
+
+/// 0 → "A", 27 → "AB"
+fn col_name(mut n: u32) -> String {
+    let mut s = String::new();
+    loop {
+        s.insert(0, (b'A' + (n % 26) as u8) as char);
+        if n < 26 {
+            return s;
+        }
+        n = n / 26 - 1;
+    }
+}
+
 /// `"B12"` → (12, 1). 행은 1부터, 열은 0부터.
 fn parse_ref(s: &str) -> Option<(u32, u32)> {
     let s = s.replace('$', "");
@@ -988,7 +1181,7 @@ fn parse_ref(s: &str) -> Option<(u32, u32)> {
         b.is_ascii_alphabetic().then(|| a.checked_mul(26)?.checked_add((b.to_ascii_uppercase() - 64) as u32))?
     })?;
     let row: u32 = s[split..].parse().ok()?;
-    (col > 0 && row > 0 && col <= MAX_COL && row <= MAX_ROW).then_some((row, col - 1))
+    (col > 0 && row > 0 && col <= MAX_COL && row <= MAX_ROW).then(|| (row, col - 1))
 }
 
 /// `"A1:C3"` → [r1, c1, r2, c2] (0부터).
@@ -1027,7 +1220,7 @@ fn notes(pkg: &Package, wb: &Rels, sheets: &[Tab]) -> Vec<Value> {
                 let Some((row, col)) = c.a("ref").and_then(parse_ref) else { continue };
                 let who = c.a("personId").and_then(|p| names.get(p)).copied().unwrap_or("");
                 let when = c.a("dT").unwrap_or("").get(..16).unwrap_or("").replace('T', " ");
-                at.entry((row - 1, col)).or_default().push(json!([who, when, c.c("text").map_or("", |t| &t.text)]));
+                at.entry((row - 1, col)).or_default().push(json!([who, when, unescape(c.c("text").map_or("", |t| &t.text))]));
             }
         }
         if let Some(x) = rel_of(&rels, "comments").and_then(|p| pkg.xml(p)) {
@@ -1038,7 +1231,7 @@ fn notes(pkg: &Package, wb: &Rels, sheets: &[Tab]) -> Vec<Value> {
                     continue;
                 }
                 let who = c.num("authorId").and_then(|i| authors.get(i as usize)).copied().unwrap_or("");
-                let text: String = c.c("text").map(|t| t.c("t").into_iter().chain(t.cs("r").filter_map(|r| r.c("t"))).map(|t| t.text.as_str()).collect()).unwrap_or_default();
+                let text: String = c.c("text").map(|t| t.c("t").into_iter().chain(t.cs("r").filter_map(|r| r.c("t"))).map(|t| unescape(&t.text)).collect()).unwrap_or_default();
                 // Excel은 글 첫 줄에 쓴 사람을 한 번 더 적는다.
                 let body = text.trim().strip_prefix(who).and_then(|t| t.strip_prefix(':')).filter(|_| !who.is_empty()).unwrap_or(&text).trim();
                 at.insert((row - 1, col), vec![json!([who, "", body])]);
@@ -1069,12 +1262,6 @@ fn csv_text<'a>(b: &'a [u8], enc: Option<&str>) -> (Cow<'a, str>, &'static str) 
         };
         if let Some(e) = wide {
             return (e.decode_without_bom_handling(b).0, e.name());
-        }
-        // 몇 글자만 깨진 UTF-8을 통째로 CP949로 읽지 않는다.
-        if std::str::from_utf8(b).is_err() {
-            let bad = |s: &str| s.matches('\u{fffd}').count();
-            let (u, k) = (String::from_utf8_lossy(b), encoding_rs::EUC_KR.decode_without_bom_handling(b).0);
-            return if bad(&u) < bad(&k) { (u, "UTF-8") } else { (k, "EUC-KR") };
         }
     }
     crate::decode(b)
@@ -1276,5 +1463,116 @@ mod tests {
         let got = csv(text.as_bytes(), None, None);
         let head: Value = serde_json::from_str(got.lines().next().unwrap()).unwrap();
         assert_eq!((head["maxR"].as_u64(), head["csv"]["rows"].as_u64()), (Some(1_048_575), Some(1_048_581)));
+    }
+
+    /// 시트 하나짜리 통합 문서. `more`는 [경로, 내용]이다.
+    fn book(sheet: &str, more: &[(&str, &str)]) -> Book {
+        let rel = |list: &[(&str, &str)]| list.iter().map(|(id, to)| format!(r#"<Relationship Id="{id}" Type="x/{id}" Target="{to}"/>"#)).collect::<String>();
+        let mut files = vec![
+            ("_rels/.rels", format!("<R>{}</R>", rel(&[("officeDocument", "b.xml")]))),
+            ("_rels/b.xml.rels", format!("<R>{}</R>", rel(&[("s1", "s.xml"), ("styles", "st.xml"), ("sharedStrings", "t.xml")]))),
+            ("b.xml", r#"<w><sheets><sheet name="가" r:id="s1"/></sheets><definedNames><definedName name="Goal">'가'!$B$3</definedName></definedNames></w>"#.into()),
+            ("s.xml", format!("<worksheet>{sheet}</worksheet>")),
+        ];
+        files.extend(more.iter().map(|(p, t)| (*p, t.to_string())));
+        let mut z = zip::ZipWriter::new(std::io::Cursor::new(vec![]));
+        for (path, text) in files {
+            z.start_file(path, zip::write::SimpleFileOptions::default()).unwrap();
+            std::io::Write::write_all(&mut z, text.as_bytes()).unwrap();
+        }
+        Book::open(Package::open(1, z.finish().unwrap().into_inner()).unwrap()).unwrap().0
+    }
+
+    /// (틀, 셀 이름 → 셀)
+    fn read(b: &Book) -> (Value, HashMap<String, Value>) {
+        let text = b.sheet(0).unwrap();
+        let mut lines = text.lines().map(|l| serde_json::from_str::<Value>(l).unwrap());
+        let head = lines.next().unwrap();
+        let rows: Vec<Value> = lines.flat_map(|l| l.as_array().unwrap().clone()).collect();
+        let name = |r: &Value, c: &Value| format!("{}{}", col_name(c[0].as_u64().unwrap() as u32), r[0].as_u64().unwrap() + 1);
+        (head, rows.iter().flat_map(|r| r[1].as_array().unwrap().iter().map(move |c| (name(r, c), c.clone()))).collect())
+    }
+
+    #[test]
+    fn formulas_shift() {
+        for (f, want) in [
+            ("A1*2", "C4*2"),
+            ("$A1+A$1+$A$1", "$A4+C$1+$A$1"),
+            ("SUM(A1:B2,$C:$C,D:E,2:3,$4:$4)", "SUM(C4:D5,$C:$C,F:G,5:6,$4:$4)"),
+            ("LOG10(A1)&\"A1 \"\"B2\"&B2", "LOG10(C4)&\"A1 \"\"B2\"&D5"),
+            ("Q1!A1+'It''s A1'!A1+[1]Jan:Mar!B2", "Q1!C4+'It''s A1'!C4+[1]Jan:Mar!D5"),
+            ("표1[[#This Row],[A1]]+표A1+A1.B+_A1", "표1[[#This Row],[A1]]+표A1+A1.B+_A1"),
+            ("IF(TRUE,1E5,#N/A)+XFD1", "IF(TRUE,1E5,#N/A)+#REF!"),
+            ("A1:INDEX(B:B,2)", "C4:INDEX(D:D,2)"),
+            ("\"닫히지 않은 A1", "\"닫히지 않은 A1"),
+        ] {
+            assert_eq!(shift(f, 3, 2), want);
+        }
+        assert_eq!(shift("A3+$B5", -3, 0), "#REF!+$B2");
+    }
+
+    #[test]
+    fn filled_down_formulas() {
+        // 여러 조각으로 나누어 읽을 만큼 길고, 묶음의 첫 칸은 맨 앞에만 있다.
+        let rows: String = (2..=20_000).map(|r| format!(r#"<row r="{r}"><c r="A{r}"><v>{r}</v></c><c r="B{r}"><f t="shared" si="0"/><v>7</v></c></row>"#)).collect();
+        let first = r#"<row r="1"><c r="B1"><f t="shared" ref="B1:B20000" si="0">A1*$A$1</f><v>1</v></c><c r="C1" t="str"><f t="shared" ref="C1:C2" si="1">IF(A1="","",A1)</f><v></v></c><c r="D1"><f t="shared" si="1"/></c><c r="E1"><f t="shared" si="9"/><v>3</v></c></row>"#;
+        let b = book(&format!("<sheetData>{first}{rows}</sheetData>"), &[]);
+        let text = b.pkg.text("s.xml").unwrap();
+        for mut part in [b.fast(&text).unwrap().1, b.slow(&text).unwrap().1] {
+            part.unshare();
+            let raw = |r, c| part.cells.iter().find(|x| (x.r, x.c) == (r, c)).map(|x| (x.text.as_str(), x.raw.as_deref().unwrap()));
+            assert_eq!(raw(1, 1), Some(("7", "=A2*$A$1")));
+            assert_eq!(raw(19_999, 1), Some(("7", "=A20000*$A$1")));
+            // 빈 글자로 계산된 칸은 비어 보이고, 값이 없는 칸은 수식을 보인다.
+            assert_eq!(raw(0, 2), Some(("", r#"=IF(A1="","",A1)"#)));
+            assert_eq!(raw(0, 3), Some((r#"=IF(B1="","",B1)"#, r#"=IF(B1="","",B1)"#)));
+            assert_eq!(raw(0, 4), Some(("3", "=…")));
+        }
+    }
+
+    #[test]
+    fn values_and_escaped_text() {
+        let sheet = r#"<sheetData><row r="1"><c r="A1"><v>8801234567890</v></c><c r="B1" s="1"><v>46380.75</v></c><c r="C1" s="1"><v>46380</v></c><c r="D1"><v>12.5</v></c><c r="E1" t="s"><v>0</v></c><c r="F1" t="s"><v>1</v></c><c r="G1" t="inlineStr"><is><t>a_x000D_
+b</t></is></c><c r="H1" t="str"><f>"_x0041_"</f><v>_x0041__xD83D__xDE00_ _x00g1_ _x</v></c></row></sheetData>"#;
+        let strings = "<sst><si><t>줄_x000D_\n_x005F_x0041_</t></si><si><r><t>가_x000D__x000A_</t></r><r><t>_x0007_나</t></r></si></sst>";
+        let b = book(sheet, &[("t.xml", strings), ("st.xml", r#"<s><cellXfs><xf/><xf numFmtId="34"/></cellXfs></s>"#)]);
+        let c = read(&b).1;
+        assert_eq!((&c["A1"][2], &c["A1"][5]), (&json!("8.80123E+12"), &json!("8801234567890")));
+        assert_eq!((&c["B1"][2], &c["B1"][5]), (&json!("2026-12-24"), &json!("2026-12-24 18:00:00")));
+        assert_eq!((&c["C1"][5], &c["D1"][5]), (&Value::Null, &Value::Null));
+        assert_eq!((&c["E1"][2], &c["F1"][2], &c["G1"][2]), (&json!("줄\n_x0041_"), &json!("가\n나"), &json!("a\nb")));
+        assert!(c["F1"][7].as_str().unwrap().contains(">가\n</span>"));
+        assert_eq!((&c["H1"][2], &c["H1"][5]), (&json!("A😀 _x00g1_ _x"), &json!("=\"_x0041_\"")));
+    }
+
+    #[test]
+    fn conditional_formats_by_priority() {
+        let rule = |p: u8, min: u8, dxf: u8, more: &str| format!(r#"<cfRule type="cellIs" operator="greaterThan" priority="{p}" dxfId="{dxf}"{more}><formula>{min}</formula></cfRule>"#);
+        let data = r#"<sheetData><row r="1"><c r="A1"><v>95</v></c></row><row r="2"><c r="A2"><v>75</v></c></row></sheetData>"#;
+        let bar = r#"<cfRule type="dataBar" priority="9"><dataBar><cfvo type="min"/><cfvo type="max"/><color rgb="FF0000FF"/></dataBar></cfRule>"#;
+        let fills = ["00FF00", "FFFF00"].map(|c| format!(r#"<dxf><fill><patternFill><bgColor rgb="FF{c}"/></patternFill></fill></dxf>"#)).concat();
+        let styles = format!("<s><dxfs>{fills}</dxfs></s>");
+        let css = |stop: &str| {
+            // 순위는 파일에 적힌 순서나 묶음과 상관없다.
+            let sheet = format!(r#"{data}<conditionalFormatting sqref="A1:A2">{bar}{}</conditionalFormatting><conditionalFormatting sqref="A1">{}</conditionalFormatting>"#, rule(1, 90, 0, stop), rule(2, 50, 1, ""));
+            let c = read(&book(&sheet, &[("st.xml", &styles)])).1;
+            ["A1", "A2"].map(|k| c[k][6].as_str().unwrap_or("").to_string())
+        };
+        let [a, b] = css("");
+        assert!(a.starts_with("background:#ffff00;background:#00ff00;background-image:"), "{a}");
+        assert!(b.starts_with("background-image:"), "{b}");
+        assert_eq!(css(r#" stopIfTrue="1""#)[0], "background:#00ff00;");
+    }
+
+    #[test]
+    fn hyperlinks() {
+        let rels = r#"<R><Relationship Id="a" Type="x/hyperlink" Target="https://example.com/app/" TargetMode="External"/></R>"#;
+        let links = r#"<sheetData/><hyperlinks><hyperlink ref="A1:B2" r:id="a" location="/issue/12"/><hyperlink ref="C1" r:id="a"/><hyperlink ref="C2" location="goal"/><hyperlink ref="C3" location="'가'!A1"/><hyperlink ref="D1:XFD1048576" location="none"/></hyperlinks>"#;
+        let l = read(&book(links, &[("_rels/s.xml.rels", rels)])).0["links"].clone();
+        for at in ["0,0", "0,1", "1,0", "1,1"] {
+            assert_eq!(l[at], "https://example.com/app/#/issue/12", "{at}");
+        }
+        assert_eq!((&l["0,2"], &l["1,2"], &l["2,2"], &l["0,3"]), (&json!("https://example.com/app/"), &json!("#'가'!$B$3"), &json!("#'가'!A1"), &json!("#none")));
+        assert!(l.as_object().unwrap().len() < 40_000);
     }
 }
