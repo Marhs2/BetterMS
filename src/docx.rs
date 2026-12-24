@@ -560,7 +560,11 @@ impl<'a> Doc<'a> {
                     }
                 }
                 "hyperlink" => {
-                    let link = k.a("r:id").and_then(|r| at.rels.get(r)).filter(|r| r.external).map(|r| r.target.clone());
+                    // 주소의 # 뒤쪽은 따로 적혀 있다.
+                    let link = k.a("r:id").and_then(|r| at.rels.get(r)).filter(|r| r.external).map(|r| match k.a("anchor") {
+                        Some(a) => format!("{}#{a}", r.target),
+                        None => r.target.clone(),
+                    });
                     let href = link.or_else(|| k.a("anchor").map(|a| format!("#{}", self.anchor(a))));
                     let mut inner = String::new();
                     let outer = fld.linked;
@@ -1126,7 +1130,7 @@ struct Field {
     linked: bool,
 }
 impl Field {
-    /// 필드로 만든 링크의 (바깥 주소인지, 갈 곳): `HYPERLINK "주소"`, `HYPERLINK \l "책갈피"`, `REF 책갈피 \h`
+    /// 필드로 만든 링크의 (바깥 주소인지, 갈 곳): `HYPERLINK "주소" \l "부분"`, `HYPERLINK \l "책갈피"`, `REF 책갈피 \h`
     fn link(&self) -> Option<(bool, String)> {
         if self.linked {
             return None;
@@ -1139,9 +1143,10 @@ impl Field {
             }
             let flag = |f: &str| words.iter().position(|w| w.eq_ignore_ascii_case(f));
             match words.first()?.to_ascii_uppercase().as_str() {
-                "HYPERLINK" => match flag("\\l").and_then(|i| words.get(i + 1)) {
-                    Some(b) if words.get(1).is_none_or(|w| w.starts_with('\\')) => Some((false, b.to_string())),
-                    _ => words.get(1).filter(|w| !w.starts_with('\\')).map(|w| (true, w.to_string())),
+                "HYPERLINK" => match (words.get(1).filter(|w| !w.starts_with('\\')), flag("\\l").and_then(|i| words.get(i + 1))) {
+                    (Some(url), Some(part)) => Some((true, format!("{url}#{part}"))),
+                    (Some(url), None) => Some((true, url.to_string())),
+                    (None, part) => part.map(|b| (false, b.to_string())),
                 },
                 "REF" | "PAGEREF" | "NOTEREF" => flag("\\h").and(words.get(1)).map(|b| (false, b.to_string())),
                 _ => None,
@@ -1307,6 +1312,14 @@ mod tests {
             ["제1장", "제1조", "1항", "1호", "제2조", "2항", "1호", "제2장", "제3조", "1항", "1호"]
         );
         assert_eq!(numbers(&[(2, 0), (2, 1), (2, 1), (2, 0), (2, 1)]), ["1.", "1.1", "1.2", "2.", "2.1"]);
+    }
+
+    #[test]
+    fn web_links_keep_the_part_after_the_hash() {
+        let field = |i: &str| format!("<p><r><fldChar fldCharType='begin'/></r><r><instrText>{i}</instrText></r><r><fldChar fldCharType='separate'/></r><r><t>글</t></r><r><fldChar fldCharType='end'/></r></p>");
+        let v = made(&[field("HYPERLINK \"https://a.kr/b\" \\l \"c\""), field("HYPERLINK \"https://a.kr/b\" \\o \"설명\"")].concat(), &[]);
+        let html = v["sections"][0]["html"].as_str().unwrap();
+        assert!(html.contains("href=\"https://a.kr/b#c\"") && html.contains("href=\"https://a.kr/b\""), "{html}");
     }
 
     #[test]

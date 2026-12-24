@@ -195,7 +195,7 @@ def pptx():
     p.save(HERE / "발표.pptx")
 
 def deck():
-    """발표 기능: 단계별로 보이기, 전환, 노트, 의견, 구역, 숨긴 슬라이드, 링크, 영상과 소리. ffmpeg가 필요하다."""
+    """발표 기능: 단계별로 보이기, 전환, 노트, 메모, 구역, 숨긴 슬라이드, 링크, 영상과 소리. ffmpeg가 필요하다."""
     import math, struct, subprocess, tempfile, wave
     from lxml import etree
     from pptx import Presentation

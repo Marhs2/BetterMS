@@ -88,7 +88,7 @@ pub fn open(pkg: &Package) -> Res<Value> {
     Ok(json!({ "type": "slides", "w": w, "h": h, "slides": slides, "sections": sections }))
 }
 
-// ───────────────────────── 노트·의견 ─────────────────────────
+// ───────────────────────── 노트·메모 ─────────────────────────
 
 /// 발표자 노트. 문단마다 한 줄.
 fn notes(pkg: &Package, rels: &Rels) -> String {
@@ -103,7 +103,7 @@ fn plain(body: &El) -> String {
     body.cs("p").map(line).collect::<Vec<_>>().join("\n")
 }
 
-/// 의견을 쓴 사람: 번호 → 이름. 옛 의견과 요즘 의견이 파일을 따로 쓴다.
+/// 메모를 쓴 사람: 번호 → 이름. 옛 메모와 요즘 메모가 파일을 따로 쓴다.
 fn authors(pkg: &Package, rels: &Rels) -> HashMap<String, String> {
     let lists = ["commentAuthors", "authors"].iter().filter_map(|k| pkg.xml(rel_of(rels, k)?));
     lists.flat_map(|x| x.kids).filter_map(|a| Some((a.a("id")?.to_string(), a.a("name")?.to_string()))).collect()

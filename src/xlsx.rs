@@ -147,7 +147,8 @@ impl Book {
         let mut strings = vec![];
         if let Some(t) = rel_of(&rels, "sharedStrings").and_then(|p| pkg.text(p)) {
             // 문자열이 하나도 없는 파일은 빈 루트만 있어 오류가 아니다.
-            let _ = parse_each(&t, "si", |si| strings.push(rich(&si, &theme)));
+            // 빈 문자열만 수억 개 적은 파일이 메모리를 다 쓰지 못하게 한다. 실제 문서는 수백만 개를 넘지 않는다.
+            let _ = parse_each(&t, "si", |si| if strings.len() < 1 << 24 { strings.push(rich(&si, &theme)) });
         }
         let listed: Vec<&El> = wb.c("sheets").iter().flat_map(|s| s.cs("sheet")).collect();
         let named = |i: usize, name: &str| {
@@ -225,6 +226,10 @@ impl Book {
         let tab = self.sheets.get(i).ok_or("없는 시트입니다.")?;
         let path = &tab.path;
         let text = self.pkg.text(path).ok_or("시트를 읽을 수 없습니다.")?;
+        // 서식만 있는 빈 칸을 수천만 개 적은 파일이 메모리를 다 쓰지 못하게 한다. 이보다 작은 파트에는 그만큼 들어가지 않는다.
+        if text.len() > 256 << 20 && text.matches("<c").count() > 1 << 25 {
+            return Err("시트에 칸이 너무 많아 열 수 없습니다.".into());
+        }
         let (x, mut part) = match self.fast(&text) {
             Some(r) => r,
             None => self.slow(&text)?,

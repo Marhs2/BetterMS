@@ -12,4 +12,4 @@ Copyright 2003-2025 The Apache Software Foundation
 This product includes software developed at The Apache Software Foundation (https://www.apache.org/).
 Licensed under the Apache License, Version 2.0: https://www.apache.org/licenses/LICENSE-2.0
 
-Rust 의존성 목록은 `Cargo.lock`에 있습니다. 암호가 걸린 Office 문서는 office-crypto(MIT, https://github.com/udbhav1/office-crypto)로 풉니다.
+Rust 의존성 목록은 `Cargo.lock`에 있습니다.
