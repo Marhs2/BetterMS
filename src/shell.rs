@@ -51,6 +51,8 @@ pub fn run() {
                     browse(u.as_str());
                     NewWindowResponse::Deny
                 })
+                // 작업 표시줄에도 보고 있는 문서 이름이 나온다.
+                .on_document_title_changed(|w, title| drop(w.set_title(&title)))
                 // 첫 화면이 그려진 뒤에 창을 띄워 흰 깜빡임을 막는다.
                 .on_page_load(|w, p| {
                     if p.event() == PageLoadEvent::Finished {
