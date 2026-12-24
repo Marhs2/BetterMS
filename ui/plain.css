@@ -23,8 +23,8 @@ pre.nums > div { padding-left: calc(var(--g) + 34px); }
 .scroll:has(> .txt.code) .tell { max-width: none; }
 .scroll > .tell button { padding: 4px 8px; border-radius: 7px; color: var(--ink); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
 .scroll > .tell button:hover { background: var(--hover); }
-::highlight(all) { background: Highlight; color: HighlightText; }
-::highlight(line) { background: color-mix(in oklab, #ffcf4a 45%, transparent); }
+:root::highlight(all) { background: Highlight; color: HighlightText; }
+:root::highlight(line) { background: color-mix(in oklab, #ffcf4a 45%, transparent); }
 
 /* ── Markdown ── */
 .txt.md { white-space: normal; padding: 44px 52px 56px; font-size: calc(15.5px * var(--z)); overflow-wrap: break-word; }
@@ -64,8 +64,8 @@ pre.nums > div { padding-left: calc(var(--g) + 34px); }
 .dark .ticks { color: #ffc64d; outline-color: #fff; }
 .view > .ticks, .view > .ring { animation: none !important; }
 .ring { position: absolute; z-index: 6; pointer-events: none; border-radius: 3px; outline: 3px solid var(--mark); opacity: 0; }
-::highlight(find-at) { text-decoration: underline 2px #1a0c00; }
-@media (forced-colors: active) { ::highlight(find) { background: Mark; color: MarkText; } ::highlight(find-at) { background: Highlight; color: HighlightText; } .txt { outline: 1px solid; } }
+:root::highlight(find-at) { text-decoration: underline 2px #1a0c00; }
+@media (forced-colors: active) { :root::highlight(find) { background: Mark; color: MarkText; } :root::highlight(find-at) { background: Highlight; color: HighlightText; } .txt { outline: 1px solid; } }
 @media (max-width: 820px) { pre.prose > div, .txt.md { padding-inline: 26px; } }
 
 @media print {

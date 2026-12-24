@@ -62,8 +62,8 @@ ins.rv, del.rv { text-decoration: none; }
 .marked tr.rv.now > td { outline: 2px solid var(--ink-who); outline-offset: -2px; }
 .marked .cr { display: inline; font: 600 11px/1 Pretendard, sans-serif; vertical-align: super; user-select: none; cursor: default; }
 .marked .cr::before { content: "메모 " attr(data-n); margin: 0 2px; }
-::highlight(memo) { background: var(--memo, #fff0b3); }
-::highlight(memo-at) { background: var(--memo-at, #ffd95a); }
+.view::highlight(memo) { background: var(--memo, #fff0b3); }
+.view::highlight(memo-at) { background: var(--memo-at, #ffd95a); }
 
 .wbar { grid-row: 1; display: flex; flex-wrap: wrap; justify-content: center; gap: 0 26px; padding: 0 16px; min-height: 36px; border-bottom: 1px solid var(--line); background: color-mix(in oklab, var(--surface) 45%, transparent); color: var(--ink2); font-size: 13px; }
 .wbar > div { display: flex; align-items: center; gap: 4px; min-width: 0; }

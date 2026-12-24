@@ -263,6 +263,9 @@ module.exports = {
     await p.keyboard.press('ArrowDown');
     await p.keyboard.press('Escape');
     t.equal(await p.evaluate(() => !!document.activeElement.closest('#folder li')), true);
+    // 고르자마자 목록을 떠났으면 뒤늦게 미리 보기를 열어 화면을 가로채지 않는다
+    await p.waitForTimeout(250);
+    t.equal(await p.locator('#folder [aria-current]').getAttribute('title'), '2.txt');
     // 처음 화면에 다녀오는 사이에 바뀐 것도 보인다
     await p.click('#home');
     fs.rmSync(t.dir + '/4.txt');

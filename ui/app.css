@@ -166,7 +166,7 @@ kbd { font: inherit; font-size: 12px; line-height: 1.5; border: 1px solid var(--
 .sheet.p i { background: linear-gradient(#c4461d 0 0) 0 100%/18% 34% no-repeat, linear-gradient(#e08b6c 0 0) 28% 100%/18% 58% no-repeat, linear-gradient(#c4461d 0 0) 58% 100%/18% 46% no-repeat, linear-gradient(#e08b6c 0 0) 100% 100%/18% 78% no-repeat; }
 :is(#drop:hover, #drop:focus-visible) .d { transform: translateY(-19px); }
 :is(#drop:hover, #drop:focus-visible) .x { transform: rotate(-18deg) translate(-42px, -8px); }
-:is(#drop:hover, #drop:focus-visible) .p { transform: rotate(18deg) translate(42px, -8px); }
+:is(#drop:hover, #drop:focus-visible) .fan .p { transform: rotate(18deg) translate(42px, -8px); }
 .dragging .fan .d { transform: translateY(-46px) scale(1.05); }
 .dragging .fan .x { transform: rotate(-24deg) translate(-56px, -34px); }
 .dragging .fan .p { transform: rotate(24deg) translate(56px, -34px); }
@@ -409,8 +409,9 @@ label[data-tone=white] { --tone: #fff; --tone-ink: #1a1f28; }
 #find li button:hover { background: var(--hover); } #find li [aria-current] { background: var(--pick); }
 #find li small { flex: none; min-width: 58px; max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink2); font-size: 12.5px; padding-top: 1px; }
 #find li span { overflow-wrap: anywhere; }
-mark, ::highlight(find) { background: #ffe07a; color: #1a1400; }
-::highlight(find-at) { background: #ff9a2e; color: #1a0c00; }
+/* ::highlight는 물려받으므로 뿌리에만 적는다. 앞에 아무것도 없으면 문서의 모든 요소에 따로 계산되어 긴 Word 문서가 0.1초 늦게 뜬다. */
+mark, :root::highlight(find) { background: #ffe07a; color: #1a1400; }
+:root::highlight(find-at) { background: #ff9a2e; color: #1a0c00; }
 
 /* ── 여는 중·못 열 때 ── */
 .wait, .fail { position: absolute; inset: 0; z-index: 7; display: grid; place-content: center; justify-items: center; gap: 18px; color: var(--ink2); }

@@ -244,9 +244,9 @@ side.onkeydown = e => {
     if (!b) return void (to < 0 && i >= 0 && find.focus());
     roving(b);
     b.focus();
-    // 빠르게 지나가는 파일은 읽지 않는다.
+    // 빠르게 지나가는 파일은 읽지 않는다. 그사이 목록을 떠났어도 읽지 않는다.
     clearTimeout(later);
-    later = setTimeout(peek, 160, b);
+    later = setTimeout(() => { if (b === document.activeElement) peek(b); }, 160);
   }
   else if (e.key === 'Enter' && i >= 0) { clearTimeout(later); settled(all[i]); }
   else if (e.key === 'Enter' && e.target === find && all[0]) settled(all[0]);
