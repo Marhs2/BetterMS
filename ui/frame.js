@@ -6,9 +6,9 @@ const PAD = 28;
 /**
  * body(root)는 내용을 채우고 배치를 돌려준다: { w, h?, tops, side }
  *   tops: 쪽마다의 위치(px, 확대 전), side: [{ cls, html, label, style, y, i }] 옆 목록
- * side: 'outline' | 'thumbs', fit: 'width' | 'page'(처음 확대 방식), unit: 쪽을 부르는 말, tools: 단추 줄 끝에 더할 HTML
+ * side: 'outline' | 'thumbs', fit: 'width' | 'page'(처음 확대 방식), unit: 쪽을 부르는 말, tools: 단추 줄 끝에 더할 HTML, range: 확대할 수 있는 범위
  */
-export async function frame(el, { side, fit = 'width', unit = '쪽', tools = '', body }) {
+export async function frame(el, { side, fit = 'width', unit = '쪽', tools = '', range = [.1, 4], body }) {
   el.innerHTML = `<div class="reader"><nav class="side" aria-label="${side === 'thumbs' ? '슬라이드' : '목차'}"><div><span class="glide"></span></div><i class="rz" role="separator" aria-orientation="vertical" aria-label="목록 폭" tabindex="0"></i></nav><div class="scroll" tabindex="0"><div class="zoomer"><div class="scaled"></div></div></div></div>
     <div class="dock"><button class="ib list" aria-label="목록" title="옆 목록 (Ctrl+B)" aria-pressed="false">${icon('list')}</button><button class="ib out" aria-label="축소" title="축소 (Ctrl+-)">${icon('minus')}</button><button class="z" title="확대 방식" aria-haspopup="menu"></button><button class="ib in" aria-label="확대" title="확대 (Ctrl++)">${icon('plus')}</button><button class="n" title="${unit}으로 이동 (Ctrl+G)"></button>${tools}</div>`;
   const sc = $('.scroll', el), zm = $('.zoomer', el), root = $('.scaled', el), nav = $('.side', el), box = nav.firstElementChild, n = $('.dock .n', el), list = $('.list', el);
@@ -23,7 +23,7 @@ export async function frame(el, { side, fit = 'width', unit = '쪽', tools = '',
   };
   /** x, y: 그대로 있어야 할 자리 (스크롤 상자 안의 좌표) */
   const setZoom = (to, { x = sc.clientWidth / 2, y = sc.clientHeight / 2, smooth = true } = {}) => {
-    to = clamp(to, .1, 4);
+    to = clamp(to, ...range);
     const px = (sc.scrollLeft + x - zm.offsetLeft) / z, py = (sc.scrollTop + y - PAD) / z, k = to / z;
     z = to;
     zm.style.width = c.w * z + 'px';

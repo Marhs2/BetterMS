@@ -1,6 +1,6 @@
 // 앱 위에 잠깐 뜨는 창들: 검색(Ctrl+K), 단축키(F1), 설정, 문서 정보, 폴더.
 import { $, esc, api, toast, prefs, setPref } from '/base.js';
-import { commands, docs, recent, show, openPath } from '/app.js';
+import { commands, cur, docs, recent, show, openPath } from '/app.js';
 
 const box = $('#panel');
 /** 가운데 뜨는 창. 바깥을 누르거나 Esc로 닫힌다. */
@@ -44,7 +44,7 @@ export function palette() {
 }
 
 export function help() {
-  const by = Object.groupBy(commands().filter(c => c.key), c => c.group);
+  const by = Object.groupBy([...commands().filter(c => c.key), ...(cur?.view?.keys ?? []).map(([key, name]) => ({ group: '이 문서', key, name }))], c => c.group);
   open('help', '단축키', `<h2>단축키</h2><div>${Object.entries(by).map(([g, l]) => `<section><h3>${esc(g)}</h3><dl>${l.map(c => `<div><dt>${esc(c.name)}</dt><dd><kbd>${esc(c.key)}</kbd></dd></div>`).join('')}</dl></section>`).join('')}</div>`);
 }
 

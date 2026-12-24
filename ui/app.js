@@ -360,15 +360,35 @@ export async function reload(d = cur, more) {
     toast(e.locked ? `${d.name}: 암호가 걸린 문서입니다. 탭을 닫고 다시 열어 주세요.` : `${d.name}: ${e.message}`, { key: 'reload' + d.path });
   } finally { d.busy = false; }
 }
+/** 탭은 그대로 두고 문서만 바꾼다 (그림 넘겨 보기). v: 이미 읽어 둔 응답 */
+export async function become(d, v, back) {
+  if (d.busy) return void api('close', { id: v.id }).catch(() => {});
+  d.busy = true;
+  keepPlace(d);
+  const { id, view, path } = d;
+  Object.assign(d, { path: v.path, name: v.name, kind: v.kind, id: v.id, stamp: v.stamp, info: v.info, state: places[v.path]?.s, more: undefined });
+  d.tab.title = d.path;
+  d.el.ariaLabel = d.name;
+  d.el.classList.toggle('back', back);
+  dress(d);
+  view.destroy?.();
+  await draw(d, v);
+  d.busy = false;
+  // 넘겨 본 그림마다 최근 문서에 쌓지 않고, 지금 그림 하나만 남긴다.
+  save('recent', recent().filter(r => r.path !== path || r.pin));
+  api('close', { id }).catch(() => {});
+}
 /** 다른 프로그램이 저장하면 알아차린다. 저장이 끝나 두 번 연속 같을 때만 움직인다. */
 async function watch() {
   const list = docs.filter(d => d.status === 'ready');
   if (document.hidden || !list.length) return;
   const now = await api('stat', { paths: list.map(d => d.path) }).catch(() => null);
   now?.forEach((s, i) => {
-    const d = list[i], key = String(s);
+    const d = list[i], key = String(s), view = d.view;
     d.tab.classList.toggle('lost', !s);
     if (!s || key === String(d.stamp)) return void (d.next = null);
+    // 로그처럼 뒤에 덧붙기만 한 글은 쓰는 도중이라도 덧붙은 만큼만 읽는다.
+    if (prefs.reload && view?.grow && s[1] > d.stamp[1]) return void view.grow().then(ok => { if (ok) d.stamp = s; else view.grow = null; });
     if (d.next !== key) return void (d.next = key);
     d.stamp = s;
     if (prefs.reload) reload(d).then(ok => ok && toast(`${d.name}: 바뀐 내용을 불러왔습니다`, { key: 'reload' + d.path }));
