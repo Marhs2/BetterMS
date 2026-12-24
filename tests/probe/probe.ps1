@@ -15,7 +15,7 @@ $state = "(()=>{const a=document.activeElement;return [a?.tagName+'.'+a?.classNa
 function S($why) { Start-Sleep -Milliseconds 500; $f = try { $n = $uia::FocusedElement.Current.Name; $n.Substring(0, [math]::Min(40, $n.Length)) } catch { '?' }; Write-Host "  [$why] $(J $state) || UIA '$f'" }
 function Keys($k) { foreach ($i in 1..20) { [Win.Api]::SetForegroundWindow($app.MainWindowHandle) | Out-Null; if ([Win.Api]::GetForegroundWindow() -eq $app.MainWindowHandle) { break }; Start-Sleep -Milliseconds 100 }; [System.Windows.Forms.SendKeys]::SendWait($k) }
 function Click($x, $y) { [Win.Api]::SetCursorPos($x, $y) | Out-Null; [Win.Api]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [Win.Api]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero) }
-$log = "window.__l=[];for(const k of ['keydown','focus','blur','focusin'])addEventListener(k,e=>__l.push(k+(e.isTrusted?'':'*')+':'+(e.code??'')+'@'+(e.target===window?'win':(e.target.tagName??'doc')+'.'+(e.target.className??''))),true);1"
+$log = "window.__l=[];for(const k of ['keydown','focus','blur'])addEventListener(k,e=>__l.push(Math.round(performance.now())+k+(e.isTrusted?'':'*')+':'+(e.code??'')+'@'+(e.target===window?'win':(e.target.tagName??'doc')+'.'+(e.target.className??''))),true);1"
 function OpenApp($name, $fix = '', $click = $false, $docs = @('보고서.docx')) {
   $env:BMS_FIX = $fix
   Write-Host "== $name"
@@ -33,19 +33,30 @@ function OpenApp($name, $fix = '', $click = $false, $docs = @('보고서.docx'))
   if ($click) { Click 500 420; S 'PDF를 누른 뒤' }
 }
 function CloseApp { Stop-Process $app -Force; Start-Sleep 2 }
-function Keyboard($how) { S $how; Keys '^f'; S 'Ctrl+F'; Keys 'abc'; S 'abc'; Keys '{ESC}'; Keys '^k'; S 'Ctrl+K'; CloseApp }
-
-$early = "addEventListener('keydown',e=>{const f=e.target;if(!e.isTrusted&&f.tagName==='IFRAME'){f.blur();window.focus()}},true);1"
-OpenApp '1 지금대로'; Keys '^{TAB}'; Keyboard '탭 옮김'
-OpenApp '1b PDF를 누르고' '' $true; Keys '^{TAB}'; Keyboard '탭 옮김'
-OpenApp '2 handled' 'handled' $true; Keys '^{TAB}'; Keyboard '탭 옮김'
-OpenApp '3 move' 'move' $true; Keys '^{TAB}'; Keyboard '탭 옮김'
-OpenApp '4 handled move' 'handled,move' $true; Keys '^{TAB}'; Keyboard '탭 옮김'
-OpenApp '5 옮긴 뒤 blur, focus' '' $true; Keys '^{TAB}'; Start-Sleep 1; J "document.querySelector('iframe')?.blur();window.focus();document.querySelector('.view.cur .scroll').focus();1"; Keyboard '초점 되찾기'
-OpenApp '6 옮긴 뒤 iframe을 없앤다' '' $true; Keys '^{TAB}'; Start-Sleep 1; J "document.querySelector('iframe')?.remove();document.querySelector('.view.cur .scroll').focus();1"; Keyboard '없앤 뒤'
-OpenApp '7 마우스로 탭을 누른다' '' $true; Click 160 58; Keyboard '누른 뒤'
-OpenApp '8 옮기기 전에 blur' '' $true; J $early; Keys '^{TAB}'; Keyboard '탭 옮김'
-OpenApp '9 옮기기 전에 blur + handled' 'handled' $true; J $early; Keys '^{TAB}'; Keyboard '탭 옮김'
-OpenApp '10 PDF에서 바로 Ctrl+K' '' $true; Keys '^k'; S 'Ctrl+K'; Keys 'abc'; S 'abc'; CloseApp
-OpenApp '11 PDF에서 바로 Ctrl+K handled' 'handled' $true; Keys '^k'; S 'Ctrl+K'; Keys 'abc'; S 'abc'; CloseApp
+function All { $uia::FromHandle($app.MainWindowHandle).FindAll('Descendants', [System.Windows.Automation.Condition]::TrueCondition) }
+$regain = "addEventListener('focus',()=>setTimeout(()=>{const a=document.activeElement;if(a===document.body||!a.checkVisibility()){__l.push('regain');document.querySelector('.view.cur .scroll')?.focus()}}));1"
+# 창 시험과 같은 간격으로 누른다. 사이에 화면을 살피면 간격이 달라지므로 끝난 뒤에 기록을 읽는다.
+function Quick($how, $clip, $wait = 0) {
+  J "__l.push('--탭');1" | Out-Null
+  Keys '^{TAB}'
+  foreach ($i in 1..300) { $app.Refresh(); if ($app.MainWindowTitle -eq '보고서.docx - BetterMS') { break }; Start-Sleep -Milliseconds 50 }
+  if ($clip) { Set-Clipboard '담당자' }
+  Start-Sleep -Milliseconds $wait
+  Keys '^f'
+  S "$how Ctrl+F"; Start-Sleep 1; Keys 'abc'; S 'abc'; Keys '{ESC}'; Keys '^f'; S '다시 Ctrl+F'; CloseApp
+}
+$four = @('보고서.docx', '매출.xlsx', '발표.pptx')
+foreach ($n in 1..2) {
+  OpenApp "바로 $n"; Quick '바로' $false
+  OpenApp "클립보드 $n"; Quick '클립보드' $true
+  OpenApp "UIA $n"; [void]@(All).Count; Quick 'UIA' $true
+  OpenApp "넷 UIA $n" '' $false $four; [void]@(All).Count; Quick '넷 UIA' $true
+}
+OpenApp "넷 UIA 300ms" '' $false $four; [void]@(All).Count; Quick '넷 UIA 300ms' $true 300
+OpenApp "넷 UIA 1s" '' $false $four; [void]@(All).Count; Quick '넷 UIA 1s' $true 1000
+foreach ($n in 1..2) {
+  OpenApp "되찾기 $n" '' $false $four; [void]@(All).Count; J $regain | Out-Null; Quick '되찾기' $true
+  OpenApp "되찾기 handled $n" 'handled' $false $four; [void]@(All).Count; J $regain | Out-Null; Quick '되찾기 handled' $true
+  OpenApp "handled move $n" 'handled,move' $false $four; [void]@(All).Count; Quick 'handled move' $true
+}
 exit 0
