@@ -12,6 +12,8 @@ pub type Res<T> = Result<T, String>;
 const MAX_PART: u64 = 1 << 30;
 /// 재귀 렌더러의 스택을 지키는 XML 최대 깊이.
 const MAX_DEPTH: usize = 400;
+/// 트리 하나에 담는 요소와 속성의 최대 수. 300쪽 문서가 4만쯤이고, 꽉 차면 메모리를 600MB쯤 쓴다.
+const MAX_NODES: usize = if cfg!(test) { 40_000 } else { 1 << 22 };
 
 // ───────────────────────── XML ─────────────────────────
 
@@ -85,41 +87,49 @@ pub fn parse_xml(xml: &str) -> Res<El> {
 pub fn parse_each(xml: &str, each: &str, mut f: impl FnMut(El)) -> Res<El> {
     let mut rd = quick_xml::Reader::from_str(xml);
     let mut rel_prefix = String::from("r");
-    let mut stack = vec![El::default()];
-    let mut close = |stack: &mut Vec<El>| {
+    // 열려 있는 요소와, 그것을 열기 전에 트리에 있던 요소·속성의 수
+    let mut stack = vec![(El::default(), 0)];
+    let mut kept = 0;
+    let mut close = |stack: &mut Vec<(El, usize)>, kept: &mut usize| {
         if stack.len() > 1 {
-            let el = stack.pop().unwrap();
+            let (el, before) = stack.pop().unwrap();
             if !each.is_empty() && el.name == each {
+                *kept = before;
                 f(el)
             } else {
-                stack.last_mut().unwrap().kids.push(el)
+                stack.last_mut().unwrap().0.kids.push(el)
             }
         }
     };
     loop {
         let ev = rd.read_event().map_err(|e| format!("XML 오류: {e}"))?;
+        let empty = matches!(ev, Event::Empty(_));
         match ev {
-            Event::Start(s) => {
+            Event::Start(s) | Event::Empty(s) => {
                 if stack.len() > MAX_DEPTH {
                     return Err("XML 구조가 비정상적으로 깊습니다".into());
                 }
-                stack.push(open_el(&s, &mut rel_prefix));
+                let (el, before) = (open_el(&s, &mut rel_prefix), kept);
+                kept += 1 + el.attrs.len();
+                if kept > MAX_NODES {
+                    return Err("XML 요소가 비정상적으로 많습니다".into());
+                }
+                stack.push((el, before));
+                if empty {
+                    close(&mut stack, &mut kept);
+                }
             }
-            Event::Empty(s) => {
-                stack.push(open_el(&s, &mut rel_prefix));
-                close(&mut stack);
-            }
-            Event::End(_) => close(&mut stack),
+            Event::End(_) => close(&mut stack, &mut kept),
             Event::Text(t) => {
-                stack.last_mut().unwrap().text.push_str(&t);
+                stack.last_mut().unwrap().0.text.push_str(&t);
             }
             Event::CData(t) => {
-                stack.last_mut().unwrap().text.push_str(&t);
+                stack.last_mut().unwrap().0.text.push_str(&t);
             }
             Event::GeneralRef(r) => {
                 let ent = format!("&{};", &*r);
                 if let Ok(s) = quick_xml::escape::unescape(&ent) {
-                    stack.last_mut().unwrap().text.push_str(&s);
+                    stack.last_mut().unwrap().0.text.push_str(&s);
                 }
             }
             Event::Eof => break,
@@ -127,9 +137,9 @@ pub fn parse_each(xml: &str, each: &str, mut f: impl FnMut(El)) -> Res<El> {
         }
     }
     while stack.len() > 1 {
-        close(&mut stack);
+        close(&mut stack, &mut kept);
     }
-    let mut root = stack.pop().unwrap();
+    let mut root = stack.pop().unwrap().0;
     if root.kids.is_empty() {
         return Err("빈 XML 파트입니다".into());
     }
@@ -139,7 +149,7 @@ pub fn parse_each(xml: &str, each: &str, mut f: impl FnMut(El)) -> Res<El> {
 fn open_el(s: &BytesStart, rel_prefix: &mut String) -> El {
     let name = s.local_name().as_ref().to_string();
     let mut attrs = Vec::new();
-    for a in s.attributes().with_checks(false).flatten() {
+    for a in s.attributes().with_checks(false).flatten().take(MAX_NODES) {
         let key = a.key.as_ref().to_string();
         let val = quick_xml::escape::unescape(&a.value).map_or_else(|_| a.value.to_string(), |c| c.into_owned());
         match key.split_once(':') {
@@ -572,8 +582,9 @@ pub fn font_css(faces: &[&str]) -> String {
 pub fn number(n: i64, kind: &str) -> String {
     let nth = |s: &str| {
         let v: Vec<char> = s.chars().collect();
-        let i = (n - 1).max(0) as usize;
-        v[i % v.len()].to_string().repeat(i / v.len() + 1)
+        let i = n.saturating_sub(1).max(0) as usize;
+        // Word처럼 같은 글자를 30번까지만 겹쳐 쓴다. 그 뒤로는 숫자로 적는다.
+        if i / v.len() >= 30 { n.to_string() } else { v[i % v.len()].to_string().repeat(i / v.len() + 1) }
     };
     let k = kind.to_ascii_lowercase();
     if k.contains("roman") {
@@ -587,6 +598,7 @@ pub fn number(n: i64, kind: &str) -> String {
         "koreandigital" | "koreancounting" => n.to_string().chars().map(|c| "영일이삼사오육칠팔구".chars().nth(c as usize - 48).unwrap_or(c)).collect(),
         "decimalzero" => format!("{n:02}"),
         "ordinal" => format!("{n}."),
+        "numberindash" => format!("- {n} -"),
         _ if k.contains("circle") && (1..=20).contains(&n) => char::from_u32(0x2460 + n as u32 - 1).unwrap().into(),
         _ if k.contains("lowerletter") || k.contains("alphalc") => nth("abcdefghijklmnopqrstuvwxyz"),
         _ if k.contains("upperletter") || k.contains("alphauc") => nth("ABCDEFGHIJKLMNOPQRSTUVWXYZ"),
@@ -666,6 +678,17 @@ mod tests {
     }
 
     #[test]
+    fn huge_trees_stop_but_streamed_rows_do_not() {
+        let many = |s: &str| format!("<x>{}</x>", s.repeat(MAX_NODES));
+        assert!(parse_xml(&many("<a/>")).is_err());
+        assert!(parse_xml(&format!("<x{}/>", " a=''".repeat(MAX_NODES))).is_err());
+        // 하나씩 넘기고 버리는 요소는 몇 개든 읽는다.
+        let mut n = 0;
+        assert!(parse_each(&many("<row r='1'><c/></row>"), "row", |r| n += r.kids.len()).is_ok());
+        assert_eq!(n, MAX_NODES);
+    }
+
+    #[test]
     fn colors_paths_and_numbers() {
         let t = Theme { colors: [("accent1".into(), Rgba::hex("4472C4").unwrap())].into(), ..Default::default() };
         let c = parse_xml(r#"<f><schemeClr val="accent1"><lumMod val="75000"/></schemeClr></f>"#).unwrap();
@@ -673,6 +696,9 @@ mod tests {
         assert_eq!(resolve("ppt/slides", "../media/a.png"), "ppt/media/a.png");
         assert_eq!(url_decode(&url_path("a b/가.png")), "a b/가.png");
         assert_eq!((number(3, "ganada"), number(4, "lowerRoman"), number(28, "upperLetter")), ("다".into(), "iv".into(), "BB".into()));
+        // 글자 번호는 Word처럼 30번 겹칠 때까지만 쓴다.
+        assert_eq!((number(780, "upperLetter"), number(781, "upperLetter")), ("Z".repeat(30), "781".into()));
+        assert_eq!((number(i64::MAX, "ganada"), number(i64::MIN, "alphaLcPeriod")), (i64::MAX.to_string(), "a".into()));
         assert_eq!(esc("<img onerror='x'>"), "&lt;img onerror=&#39;x&#39;&gt;");
     }
 }

@@ -231,14 +231,17 @@ fn media(dc: &Dc, el: &El) -> Option<String> {
 
 /// SmartArt는 Office가 함께 저장해 둔 도형 버전(`diagramDrawing`)을 그린다.
 fn smart_art(dc: &Dc, ids: &El) -> Option<String> {
-    let data = dc.pkg.xml(&dc.target(ids.a("r:dm"))?.target)?;
+    const DIAGRAM: &str = "diagramData";
+    let data = dc.pkg.xml(&dc.target(ids.a("r:dm")).filter(|r| r.kind == DIAGRAM)?.target)?;
     let rid = data.find("dataModelExt").and_then(|e| e.a("relId"));
     let path = match dc.target(rid) {
         Some(r) => &r.target,
         None => rel_of(dc.rels, "diagramDrawing")?,
     };
     let x = dc.pkg.xml(path)?;
-    let rels = dc.pkg.rels(path);
+    let mut rels = dc.pkg.rels(path);
+    // 그림 안에서 다시 SmartArt를 부르는 손상된 파일은 끝없이 돈다. Office는 여기에 SmartArt를 넣지 않는다.
+    rels.retain(|_, r| r.kind != DIAGRAM);
     let none = |_: &El| Inherit::default();
     let sub = Dc { rels: &rels, inherit: &none, text: None, ..*dc };
     Some(tree(&sub, x.c("spTree")?))
