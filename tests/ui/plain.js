@@ -132,6 +132,15 @@ module.exports = {
     await t.until(p, () => document.querySelector('.view.cur h1')?.textContent === '다음 문서');
     t.ok(!out.some(u => u.includes('example.com')));
   },
+  async 'Markdown: 할 일 네모는 앱이 아니라 종이의 밝기를 따르고, 문서 자리에는 이름이 있다'(t) {
+    const p = await t.open(t.file('할 일.md', '- [ ] 남은 일\n- [x] 끝낸 일\n'));
+    t.equal(await p.getByRole('region', { name: '할 일.md', exact: true }).getAttribute('class'), 'scroll');
+    for (const [theme, tone, want] of [['dark', 'sepia', 'light'], ['dark', 'grey', 'light'], ['light', 'dark', 'dark'], ['dark', 'white', 'dark'], ['light', 'white', 'light']]) {
+      await p.evaluate(async ([theme, tone]) => { const { setPref } = await import('/base.js'); setPref('theme', theme); setPref('tone', tone); }, [theme, tone]);
+      // 네모는 color-scheme에 따라 색이 달라지는 light-dark()로 본다.
+      await p.waitForFunction(want => { const i = document.querySelector('.task input'); i.style.setProperty('outline-color', 'light-dark(rgb(1, 1, 1), rgb(2, 2, 2))'); return getComputedStyle(i).outlineColor === (want === 'light' ? 'rgb(1, 1, 1)' : 'rgb(2, 2, 2)'); }, want);
+    }
+  },
   async 'Markdown: 일부러 꼬아 쓴 글에도 멈추지 않는다'(t) {
     const p = await t.open();
     const slow = await p.evaluate(async () => {

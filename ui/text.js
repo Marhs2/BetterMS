@@ -20,7 +20,7 @@ export function textView(el, v, d) {
 
 /** 종이와 확대 단추. 원문 보기와 읽기 모양이 함께 쓴다. keep(): 배치가 바뀌어도 보던 줄을 지키는 함수를 돌려준다. */
 function paper(el, v, html, { keep, commands }) {
-  el.innerHTML = `<div class="scroll" tabindex="0">${html}</div><div class="dock"><button class="ib out" aria-label="축소" title="축소 (Ctrl+-)">${icon('minus')}</button><button class="z" title="원래 크기 (Ctrl+0)">100%</button><button class="ib in" aria-label="확대" title="확대 (Ctrl++)">${icon('plus')}</button></div>`;
+  el.innerHTML = `<div class="scroll" tabindex="0" role="region" aria-label="${esc(v.name)}">${html}</div><div class="dock"><button class="ib out" aria-label="축소" title="축소 (Ctrl+-)">${icon('minus')}</button><button class="z" title="원래 크기 (Ctrl+0)">100%</button><button class="ib in" aria-label="확대" title="확대 (Ctrl++)">${icon('plus')}</button></div>`;
   const sc = $('.scroll', el), root = $('.txt', el);
   const view = {
     sc, root, el, z: 1,
