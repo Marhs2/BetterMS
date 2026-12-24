@@ -1,8 +1,8 @@
 const open = (t, f = '검토.docx') => t.open(t.sample(f));
 const text = p => p.evaluate(() => document.querySelector('.view.cur .flow').textContent);
 const top = p => p.evaluate(() => document.querySelector('.view.cur .scroll').scrollTop);
-/** 움직임이 끝날 때까지 */
-const still = async p => { await p.evaluate(() => { window.same = 0; }); await p.waitForFunction(() => { const y = document.querySelector('.view.cur .scroll').scrollTop; window.same = window.lastY === y ? window.same + 1 : 0; window.lastY = y; return window.same > 3; }, null, { polling: 60 }); };
+/** 움직임이 끝날 때까지. 느린 기계에서도 맞도록 시간이 아니라 그린 장면을 센다. */
+const still = async p => { await p.evaluate(() => { window.same = 0; }); await p.waitForFunction(() => { const y = document.querySelector('.view.cur .scroll').scrollTop; window.same = window.lastY === y ? window.same + 1 : 0; window.lastY = y; return window.same > 14; }); };
 /** 화면 맨 위에 걸친 문단 */
 const first = p => p.evaluate(() => { const y = document.querySelector('.view.cur .scroll').getBoundingClientRect().top + 30; return [...document.querySelectorAll('.view.cur .flow .p')].find(e => e.getBoundingClientRect().bottom > y).textContent.slice(0, 40); });
 /** 엔진의 답을 바꿔 넣어 작은 문서를 연다. */
