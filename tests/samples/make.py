@@ -269,4 +269,65 @@ def deck():
     p.part._element.append(parse_xml(f'<p:extLst {NS}><p:ext uri="{{521415D9-36F7-43E2-AB2F-B90AF26B5E84}}"><p14:sectionLst xmlns:p14="http://schemas.microsoft.com/office/powerpoint/2010/main">{sec("도입", ids[:2])}{sec("본론", ids[2:])}</p14:sectionLst></p:ext></p:extLst>'))
     p.save(HERE / "발표연습.pptx")
 
-docx(); xlsx(); pptx(); sheet(); deck()
+def review():
+    """검토.docx: 바뀐 곳, 메모, 각주, 목차, 가로 구역. python-docx가 못 만드는 것이 많아 XML을 직접 적는다."""
+    import zipfile
+    W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml"'
+    kim, lee = 'w:author="김민수" w:date="2026-03-04T15:10:00Z"', 'w:author="이서연" w:date="2026-03-02T09:30:00Z"'
+    ids = iter(range(900, 9999))
+    r = lambda t, pr="", tag="t": f'<w:r>{f"<w:rPr>{pr}</w:rPr>" if pr else ""}<w:{tag} xml:space="preserve">{t}</w:{tag}></w:r>'
+    ins = lambda t, who=kim, tag="ins": f'<w:{tag} w:id="{next(ids)}" {who}>{r(t)}</w:{tag}>'
+    cut = lambda t, who=kim, tag="del": f'<w:{tag} w:id="{next(ids)}" {who}>{r(t, tag="delText")}</w:{tag}>'
+    p = lambda body, style="", pr="", mark="": f'<w:p><w:pPr>{f'<w:pStyle w:val="{style}"/>' if style else ""}{pr}{f"<w:rPr>{mark}</w:rPr>" if mark else ""}</w:pPr>{body}</w:p>'
+    num = '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>'
+    gone = lambda who=lee: f'<w:del w:id="{next(ids)}" {who}/>'
+    open_, shut = lambda i: f'<w:commentRangeStart w:id="{i}"/>', lambda i: f'<w:commentRangeEnd w:id="{i}"/><w:r><w:commentReference w:id="{i}"/></w:r>'
+    fld = lambda instr, body: f'<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> {instr} </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>{body}<w:r><w:fldChar w:fldCharType="end"/></w:r>'
+    mark = lambda n, i: f'<w:bookmarkStart w:id="{i}" w:name="{n}"/><w:bookmarkEnd w:id="{i}"/>'
+    text = "을은 갑이 정한 일정에 맞추어 작업 결과를 제출하고, 갑은 받은 날부터 영업일 닷새 안에 확인한 결과를 알려 준다. 확인이 늦어지면 그만큼 다음 일정도 함께 미룬다. "
+    cell = lambda c, w=2800, fill="": f'<w:tc><w:tcPr><w:tcW w:w="{w}" w:type="dxa"/>{f'<w:shd w:val="clear" w:fill="{fill}"/>' if fill else ""}</w:tcPr>{p(c)}</w:tc>'
+    row = lambda cs, pr="", fill="": f'<w:tr><w:trPr>{pr}</w:trPr>{"".join(cell(c, fill=fill) for c in cs)}</w:tr>'
+    toc = lambda t, n, to: p(f'<w:hyperlink w:anchor="{to}">{r(t)}<w:r><w:tab/></w:r>{fld(f"PAGEREF {to} " + chr(92) + "h", r(str(n)))}</w:hyperlink>', pr='<w:tabs><w:tab w:val="right" w:leader="dot" w:pos="9026"/></w:tabs>')
+    note = lambda kind, i: f'<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:{kind}Reference w:id="{i}"/></w:r>'
+    body = [
+        p(r("용역 계약서"), "Title"),
+        toc("계약의 범위", 1, "_Toc1"), toc("대금과 지급", 2, "_Toc2"), toc("일정표", 4, "_Toc3"),
+        p(mark("_Toc1", 1) + r("계약의 범위"), "H1"),
+        p(r("갑은 을에게 ") + open_(0) + cut("홈페이지") + ins("예약 시스템") + r(" 개발을 맡기고") + shut(0) + r(", 을은 이를 맡는다.") + note("footnote", 1) + r(" 자세한 내용은 ") + fld("HYPERLINK " + chr(92) + 'l "_Toc3"', r("일정표", '<w:color w:val="0563C1"/><w:u w:val="single"/>')) + r("를 따른다.")),
+        p(r("첫째, 화면 설계"), pr=num), p(cut("둘째, 서버 이전", lee), pr=num, mark=gone()), p(r("셋째, 시험 운영"), pr=num),
+        p(r("작업 장소는 따로 정하지 않는다. ") + r("다만 보안이 필요한 자료는 갑의 사무실에서만 본다.", f'<w:b/><w:rPrChange w:id="{next(ids)}" {lee}><w:rPr/></w:rPrChange>')),
+        p(cut("옮긴 문장은 여기에 있었다.", kim, "moveFrom")),
+        p(r("앞 문단의 끝을 지웠다. "), mark=gone()), p(r("그래서 두 문단이 이어진다.")),
+        *(p(r(text * 3), pr='<w:jc w:val="both"/>') for _ in range(7)),
+        p(mark("_Toc2", 2) + r("대금과 지급"), "H1"),
+        open_(1) + p(r("대금은 모두 ") + cut("3,000만 원") + ins("3,400만 원") + r("이며 두 번에 나누어 준다.") + note("endnote", 1) + shut(1)),
+        p(ins("옮긴 문장은 여기에 있었다.", kim, "moveTo")), p(ins("늦게 주면 하루에 1,000분의 1을 더한다.", lee), mark=f'<w:ins w:id="{next(ids)}" {lee}/>'),
+        '<w:tbl><w:tblPr><w:tblW w:w="8400" w:type="dxa"/><w:tblBorders>' + "".join(f'<w:{s} w:val="single" w:sz="4" w:color="808080"/>' for s in ("top", "left", "bottom", "right", "insideH", "insideV")) + '</w:tblBorders></w:tblPr><w:tblGrid><w:gridCol w:w="2800"/><w:gridCol w:w="2800"/><w:gridCol w:w="2800"/></w:tblGrid>'
+        + row([r(x, '<w:color w:val="FFFFFF"/>') for x in ("구분", "날짜", "금액")], fill="1F3864") + row(map(r, ("착수금", "3월", "1,000만 원"))) + row([cut(x, lee) for x in ("중도금", "5월", "1,000만 원")], f'<w:del w:id="{next(ids)}" {lee}/>') + row([ins(x, lee) for x in ("잔금", "7월", "2,400만 원")], f'<w:ins w:id="{next(ids)}" {lee}/>') + '</w:tbl>',
+        p(r("노란 배경", '<w:highlight w:val="yellow"/>') + r(", ") + r("짙은 남색 글자", '<w:color w:val="1F3864"/>') + r(", ") + r("옅은 회색 글자", '<w:color w:val="BFBFBF"/>') + r("와 ") + r("빨간 글자", '<w:color w:val="C00000"/>') + r("를 함께 쓴다.")),
+        *(p(r(text * 3)) for _ in range(6)),
+        p(r("지급이 끝나면 영수증을 준다.") + note("footnote", 2), pr='<w:sectPr><w:headerReference w:type="default" r:id="rId7"/><w:footerReference w:type="default" r:id="rId8"/><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720"/></w:sectPr>'),
+        p(mark("_Toc3", 3) + r("일정표"), "H1"), p(open_(2) + r("이 쪽은 가로 방향이다.") + shut(2)),
+    ]
+    parts = {
+        "document": f'<w:document {W}><w:body>{"".join(body)}<w:sectPr><w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720"/></w:sectPr></w:body></w:document>',
+        "styles": f'<w:styles {W}><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="맑은 고딕" w:eastAsia="맑은 고딕"/><w:sz w:val="21"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="160" w:line="300" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="N"/><w:style w:type="paragraph" w:styleId="Title"><w:pPr><w:jc w:val="center"/></w:pPr><w:rPr><w:b/><w:sz w:val="40"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="H1"><w:pPr><w:keepNext/><w:spacing w:before="360"/><w:outlineLvl w:val="0"/></w:pPr><w:rPr><w:b/><w:color w:val="1F3864"/><w:sz w:val="30"/></w:rPr></w:style></w:styles>',
+        "numbering": f'<w:numbering {W}><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>',
+        "footnotes": f'<w:footnotes {W}><w:footnote w:id="1">{p(r("예약 시스템은 전화 예약을 옮겨 적는 화면까지 포함한다."))}</w:footnote><w:footnote w:id="2">{p(r("영수증은 전자 문서로 줄 수 있다."))}</w:footnote></w:footnotes>',
+        "endnotes": f'<w:endnotes {W}><w:endnote w:id="1">{p(r("부가가치세는 따로 계산한다."))}</w:endnote></w:endnotes>',
+        "comments": f'<w:comments {W}>' + "".join(f'<w:comment w:id="{i}" {who} w:initials="x"><w:p w14:paraId="{k}">{r(t)}</w:p></w:comment>' for i, who, k, t in ((0, lee, "0A", "범위가 넓어졌으니 견적을 다시 받아야 합니다."), (5, kim, "0B", "어제 다시 받아 대금에 반영했습니다."), (1, kim, "0C", "부가세를 포함한 금액인가요?"), (2, lee, "0D", "달력은 다음 회의에서 정합니다."))) + '</w:comments>',
+        "commentsExtended": f'<w15:commentsEx {W}><w15:commentEx w15:paraId="0A" w15:done="0"/><w15:commentEx w15:paraId="0B" w15:paraIdParent="0A" w15:done="0"/><w15:commentEx w15:paraId="0C" w15:done="1"/></w15:commentsEx>',
+        "header1": f'<w:hdr {W}>{p(r("용역 계약서 ") + cut("초안") + ins("검토본"))}</w:hdr>',
+        "footer1": f'<w:ftr {W}>{p(fld("PAGE", r("1")), pr=chr(60) + "w:jc w:val=" + chr(34) + "center" + chr(34) + "/>")}</w:ftr>',
+    }
+    kinds = {n: n.rstrip("1") for n in parts}
+    rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
+    order = ["styles", "numbering", "footnotes", "endnotes", "comments", "commentsExtended", "header1", "footer1"]
+    with zipfile.ZipFile(HERE / "검토.docx", "w", zipfile.ZIP_DEFLATED) as z:
+        def put(name, x): z.writestr(zipfile.ZipInfo(name, (2026, 3, 4, 9, 30, 0)), '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' + x, zipfile.ZIP_DEFLATED)
+        put("[Content_Types].xml", '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' + "".join(f'<Override PartName="/word/{n}.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.{"document.main" if n == "document" else kinds[n]}+xml"/>' for n in parts) + '</Types>')
+        put("_rels/.rels", f'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{rel}officeDocument" Target="word/document.xml"/></Relationships>')
+        put("word/_rels/document.xml.rels", '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + "".join(f'<Relationship Id="rId{i}" Type="{"http://schemas.microsoft.com/office/2011/relationships/" if n == "commentsExtended" else rel}{kinds[n]}" Target="{n}.xml"/>' for i, n in enumerate(order, 1)) + '</Relationships>')
+        for n, x in parts.items(): put(f"word/{n}.xml", x)
+
+docx(); xlsx(); pptx(); sheet(); deck(); review()

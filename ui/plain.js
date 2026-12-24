@@ -60,7 +60,6 @@ export async function imageView(el, v, d) {
   new ResizeObserver(() => {
     root.style.setProperty('--z', view.scale());
     img.classList.toggle('sharp', view.scale() > 4);
-    sc.classList.toggle('grab', wide() || root.parentNode.offsetHeight + 60 > sc.clientHeight);
   }).observe(root.parentNode);
   sc.addEventListener('dblclick', e => swap(e.clientX, e.clientY));
   // 마우스 휠은 확대, 터치패드의 잘게 들어오는 움직임은 이동이다.
@@ -69,14 +68,6 @@ export async function imageView(el, v, d) {
     e.preventDefault();
     view.zoomBy(e.deltaY < 0 ? 1.2 : 1 / 1.2, e.clientX, e.clientY);
   }, { passive: false });
-  sc.addEventListener('pointerdown', e => {
-    if (e.button || e.pointerType === 'touch' || e.offsetX > sc.clientWidth && e.target === sc) return;
-    let [x, y] = [e.clientX, e.clientY];
-    const move = e => { sc.scrollLeft -= e.clientX - x; sc.scrollTop -= e.clientY - y; [x, y] = [e.clientX, e.clientY]; };
-    sc.setPointerCapture(e.pointerId);
-    sc.addEventListener('pointermove', move);
-    sc.addEventListener('lostpointercapture', () => sc.removeEventListener('pointermove', move), { once: true });
-  });
 
   const rotate = by => {
     turn += by;
