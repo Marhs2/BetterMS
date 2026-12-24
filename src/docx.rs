@@ -30,6 +30,8 @@ struct Doc<'a> {
     /// (파트, id, 번호). 각주와 미주는 따로 센다.
     notes: RefCell<Vec<(&'static str, String, String)>>,
     note_fmt: [String; 2],
+    /// 짝수 쪽 머리글을 따로 쓰는가. 꺼도 예전 머리글은 파일에 남아 있다.
+    even: bool,
     heads: Cell<u32>,
     review: RefCell<Review>,
     /// 변경 표시 안에 들어와 있는 깊이
@@ -91,6 +93,7 @@ pub fn open(pkg: &Package) -> Res<Value> {
         ids: Cell::new(0),
         notes: RefCell::default(),
         note_fmt: [("footnotePr", "decimal"), ("endnotePr", "lowerRoman")].map(|(n, d)| settings.val(&format!("{n}/numFmt")).unwrap_or(d).to_string()),
+        even: settings.c("evenAndOddHeaders").is_some_and(El::on),
         heads: Cell::new(0),
         review: RefCell::default(),
         inside: Cell::new(0),
@@ -219,6 +222,9 @@ fn section(doc: &Doc, sect: &El, html: String, rels: &Rels, inherited: &mut Hash
     let html = if cols > 1 { format!("<div class=\"cols\" style=\"columns:{cols};column-gap:{gap:.1}px\">{html}</div>") } else { html };
 
     for r in sect.kids.iter().filter(|k| matches!(k.name.as_str(), "headerReference" | "footerReference")) {
+        if r.a("type") == Some("even") && !doc.even {
+            continue;
+        }
         let Some(rel) = r.a("r:id").and_then(|i| rels.get(i)) else { continue };
         let part_rels = doc.pkg.rels(&rel.target);
         let body = doc.pkg.xml(&rel.target).map(|x| doc.blocks(&x.kids, At { rels: &part_rels, ppr: &[], rpr: &[] })).unwrap_or_default();
@@ -232,13 +238,21 @@ fn section(doc: &Doc, sect: &El, html: String, rels: &Rels, inherited: &mut Hash
         }
     }
     let hf: HashMap<&String, &String> = inherited.iter().collect();
+    let page = sect.c("pgNumType");
     out.push(json!({
         "w": w, "h": h, "mt": mt, "mb": mb, "ml": ml, "mr": mr,
         "hd": side("header", 720.0), "ft": side("footer", 720.0),
         "titlePg": sect.c("titlePg").is_some_and(El::on),
-        "start": sect.c("pgNumType").and_then(|p| p.num("start")),
+        "start": page.and_then(|p| p.num("start")),
+        "nums": page.and_then(|p| p.a("fmt")).filter(|f| *f != "decimal").map(page_numbers),
         "hf": hf, "html": html,
     }));
+}
+
+/// 숫자가 아닌 쪽 번호. 쪽은 화면이 나누므로 차례대로 적어 보낸다.
+fn page_numbers(fmt: &str) -> Vec<String> {
+    // shortcut: 200쪽부터는 숫자로 보인다. 로마 숫자 쪽이 그보다 긴 문서가 나오면 화면에서 만든다.
+    (1..200).map(|n| number(n, fmt)).collect()
 }
 
 fn numbering(x: &El) -> HashMap<String, (String, Vec<Option<El>>)> {
@@ -247,6 +261,8 @@ fn numbering(x: &El) -> HashMap<String, (String, Vec<Option<El>>)> {
     for n in x.cs("num") {
         let (Some(id), Some(aid)) = (n.a("numId"), n.val("abstractNumId")) else { continue };
         let Some(a) = abs.get(aid) else { continue };
+        // 목록 스타일을 쓰는 목록에는 수준이 없고, 수준은 그 스타일을 정한 목록에 적혀 있다.
+        let a = a.val("numStyleLink").and_then(|s| x.cs("abstractNum").find(|b| b.val("styleLink") == Some(s))).unwrap_or(a);
         let mut lv: Vec<Option<El>> = vec![None; 9];
         let mut put = |l: &El| {
             if let Some(i) = l.num("ilvl").filter(|i| (0.0..9.0).contains(i)) {
@@ -395,9 +411,6 @@ impl<'a> Doc<'a> {
             Some("both" | "distribute") => "text-align:justify;",
             _ => "",
         };
-        if on("pageBreakBefore") {
-            css += "break-before:column;";
-        }
         if on("keepNext") {
             css += "break-after:avoid;";
         }
@@ -462,7 +475,7 @@ impl<'a> Doc<'a> {
         }
         // 문단 안에 글상자·표가 올 수 있어 <p>를 쓰면 브라우저가 문단을 끊어 버린다.
         let role = outline.map(|l| format!(" role=\"heading\" aria-level=\"{}\"", l + 1.0)).unwrap_or_default();
-        let _ = write!(o, "<div class=\"p{}\"{head}{role} style=\"{css}\">{body}</div>", if gone { " gone" } else { "" });
+        let _ = write!(o, "<div class=\"p{}{}\"{head}{role} style=\"{css}\">{body}</div>", if gone { " gone" } else { "" }, if on("pageBreakBefore") { " break" } else { "" });
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -471,7 +484,13 @@ impl<'a> Doc<'a> {
         let count = |all: &mut HashMap<String, [i64; 9]>| {
             let c = all.entry(key.into()).or_insert([i64::MIN; 9]);
             c[lvl] = if c[lvl] == i64::MIN { start(lvl) } else { c[lvl].saturating_add(1) };
-            c[lvl + 1..].fill(i64::MIN);
+            for j in lvl + 1..9 {
+                // lvlRestart=n이면 n번째까지의 수준이 나올 때만 다시 센다. 0이면 이어서 센다.
+                let until = levels[j].as_ref().and_then(|l| l.val("lvlRestart")).and_then(num);
+                if until.is_none_or(|n| (lvl as f64) < n) {
+                    c[j] = i64::MIN;
+                }
+            }
             *c
         };
         let mut after = self.after.borrow_mut();
@@ -556,10 +575,8 @@ impl<'a> Doc<'a> {
                     }
                 }
                 "bookmarkStart" | "commentRangeStart" | "commentRangeEnd" => self.spot(k, o),
-                "fldSimple" => match field_kind(k.a("instr").unwrap_or("")) {
-                    Some(c) => {
-                        let _ = write!(o, "<span class=\"{c}\"></span>");
-                    }
+                "fldSimple" => match field_span(k.a("instr").unwrap_or("")) {
+                    Some(c) => *o += &c,
                     None => self.inline(&k.kids, at, base, fld, o),
                 },
                 "sdt" => self.inline(k.c("sdtContent").map_or(&[], |c| &c.kids), at, base, fld, o),
@@ -650,16 +667,12 @@ impl<'a> Doc<'a> {
                     Some("separate") => {
                         if let Some(f) = fld.stack.last_mut() {
                             f.1 = true;
-                            if let Some(c) = field_kind(&f.0) {
-                                let _ = write!(t, "<span class=\"{c}\"></span>");
-                            }
+                            t += &field_span(&f.0).unwrap_or_default();
                         }
                     }
                     Some("end") => {
                         if let Some((instr, false)) = fld.stack.pop() {
-                            if let Some(c) = field_kind(&instr) {
-                                let _ = write!(t, "<span class=\"{c}\"></span>");
-                            }
+                            t += &field_span(&instr).unwrap_or_default();
                         }
                     }
                     _ => {}
@@ -1157,6 +1170,21 @@ fn field_kind(instr: &str) -> Option<&'static str> {
     }
 }
 
+/// 화면이 쪽을 나눈 뒤에 채우는 자리. 필드에 적힌 번호 모양(`\* roman`)은 구역에서 정한 것보다 앞선다.
+fn field_span(instr: &str) -> Option<String> {
+    let kind = field_kind(instr)?;
+    let fmt = instr.split("\\*").skip(1).find_map(|s| match s.split_whitespace().next()? {
+        "roman" => Some("lowerRoman"),
+        "Roman" | "ROMAN" => Some("upperRoman"),
+        "alphabetic" => Some("lowerLetter"),
+        "Alphabetic" | "ALPHABETIC" => Some("upperLetter"),
+        "arabic" | "Arabic" | "ARABIC" => Some("decimal"),
+        _ => None,
+    });
+    let list = fmt.filter(|_| kind == "pn").map(|f| format!(" data-list=\"{}\"", page_numbers(f).join(" "))).unwrap_or_default();
+    Some(format!("<span class=\"{kind}\"{list}></span>"))
+}
+
 /// 내용 컨트롤(sdt)로 감싼 줄·칸까지 모은다.
 fn rows_of(t: &El) -> Vec<&El> {
     unwrap_sdt(t, "tr")
@@ -1237,6 +1265,78 @@ fn math(e: &El) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
+
+    /// 본문과 (관계 종류, 파트 이름, 내용)으로 만든 문서. 관계 id는 파트 이름이다.
+    fn made(body: &str, parts: &[(&str, &str, &str)]) -> Value {
+        let mut z = zip::ZipWriter::new(std::io::Cursor::new(vec![]));
+        let mut put = |n: &str, t: &str| {
+            z.start_file(n, zip::write::SimpleFileOptions::default()).unwrap();
+            z.write_all(t.as_bytes()).unwrap();
+        };
+        let rels: String = parts.iter().map(|(k, n, _)| format!("<Relationship Id=\"{n}\" Type=\"x/{k}\" Target=\"{n}\"/>")).collect();
+        let rels = format!("<Relationships>{rels}</Relationships>");
+        put("_rels/.rels", "<Relationships><Relationship Id=\"a\" Type=\"x/officeDocument\" Target=\"w/doc\"/></Relationships>");
+        put("w/doc", &format!("<document xmlns:r=\"x/officeDocument/relationships\"><body>{body}</body></document>"));
+        put("w/_rels/doc.rels", &rels);
+        for (_, n, t) in parts {
+            put(&format!("w/{n}"), t);
+            put(&format!("w/_rels/{n}.rels"), &rels);
+        }
+        open(&Package::open(1, z.finish().unwrap().into_inner()).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn list_numbers_follow_the_restart_rule_and_the_list_style() {
+        let lvl = |i: u32, text: &str, more: &str| format!("<lvl ilvl='{i}'><start val='1'/><numFmt val='decimal'/>{more}<lvlText val='{text}'/></lvl>");
+        let numbering = format!(
+            "<numbering><abstractNum abstractNumId='0'>{}{}{}{}</abstractNum><abstractNum abstractNumId='1'><numStyleLink val='S'/></abstractNum>
+             <abstractNum abstractNumId='2'><styleLink val='S'/>{}{}</abstractNum>
+             <num numId='1'><abstractNumId val='0'/></num><num numId='2'><abstractNumId val='1'/></num></numbering>",
+            lvl(0, "제%1장", ""), lvl(1, "제%2조", "<lvlRestart val='0'/>"), lvl(2, "%3항", "<lvlRestart val='1'/>"), lvl(3, "%4호", ""), lvl(0, "%1.", ""), lvl(1, "%1.%2", "")
+        );
+        let numbers = |list: &[(u32, u32)]| {
+            let body: String = list.iter().map(|(n, l)| format!("<p><pPr><numPr><ilvl val='{l}'/><numId val='{n}'/></numPr></pPr><r><t>글</t></r></p>")).collect();
+            let v = made(&body, &[("numbering", "n", &numbering)]);
+            let html = v["sections"][0]["html"].as_str().unwrap().to_string();
+            html.split("class=\"bu\"").skip(1).map(|s| s.split(['>', '<']).nth(1).unwrap().trim().to_string()).collect::<Vec<_>>()
+        };
+        // 조는 장이 바뀌어도 이어 센다. 항은 장이 바뀔 때만, 호는 앞 수준이 나올 때마다 다시 센다.
+        assert_eq!(
+            numbers(&[(1, 0), (1, 1), (1, 2), (1, 3), (1, 1), (1, 2), (1, 3), (1, 0), (1, 1), (1, 2), (1, 3)]),
+            ["제1장", "제1조", "1항", "1호", "제2조", "2항", "1호", "제2장", "제3조", "1항", "1호"]
+        );
+        assert_eq!(numbers(&[(2, 0), (2, 1), (2, 1), (2, 0), (2, 1)]), ["1.", "1.1", "1.2", "2.", "2.1"]);
+    }
+
+    #[test]
+    fn headers_and_page_numbers_follow_the_settings() {
+        let refs = "<headerReference type='default' r:id='odd'/><headerReference type='even' r:id='even'/>";
+        let body = format!("<p><pPr><sectPr>{refs}<pgNumType fmt='lowerRoman'/></sectPr></pPr></p><p><r><t>본문</t></r></p><sectPr><pgNumType start='1'/></sectPr>");
+        let head = |s: &str| format!("<hdr><p><fldSimple instr='{s}'/></p></hdr>");
+        let (odd, even) = (head(" PAGE \\* MERGEFORMAT "), head("PAGE \\* ROMAN \\* MERGEFORMAT"));
+        let open = |settings: &str| made(&body, &[("header", "odd", &odd), ("header", "even", &even), ("settings", "s", settings)]);
+        let v = open("<settings><evenAndOddHeaders val='0'/></settings>");
+        assert_eq!(v["sections"][0]["hf"].as_object().unwrap().keys().collect::<Vec<_>>(), ["header-default"]);
+        assert_eq!((&v["sections"][0]["nums"][3], &v["sections"][1]["nums"]), (&json!("iv"), &Value::Null));
+        let v = open("<settings><evenAndOddHeaders/></settings>");
+        let hf = &v["sections"][1]["hf"];
+        assert!(hf["header-default"].as_str().unwrap().contains("<span class=\"pn\"></span>"));
+        assert!(hf["header-even"].as_str().unwrap().contains("<span class=\"pn\" data-list=\"I II III IV "));
+    }
+
+    #[test]
+    fn smart_art_that_points_to_itself_ends() {
+        let art = "<graphic><graphicData><relIds r:dm='data'/></graphicData></graphic>";
+        let data = "<dataModel><ext><dataModelExt relId='art'/></ext></dataModel>";
+        let loops = format!(
+            "<drawing xmlns:r=\"x/officeDocument/relationships\"><spTree><sp><spPr><xfrm><off x='0' y='0'/><ext cx='9525' cy='9525'/></xfrm></spPr></sp>
+             <graphicFrame><xfrm><off x='0' y='0'/><ext cx='9525' cy='9525'/></xfrm>{art}</graphicFrame></spTree></drawing>"
+        );
+        let v = made(&format!("<p><r><drawing><inline><extent cx='95250' cy='95250'/>{art}</inline></drawing></r></p>"), &[("diagramData", "data", data), ("diagramDrawing", "art", &loops)]);
+        // 바깥 틀, 도형, 그리지 않은 안쪽 틀
+        assert_eq!(v["sections"][0]["html"].as_str().unwrap().matches("class=\"sp\"").count(), 3);
+    }
 
     fn sample() -> Value {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/samples/검토.docx");

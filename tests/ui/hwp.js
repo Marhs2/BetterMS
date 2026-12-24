@@ -32,6 +32,26 @@ module.exports = {
     await t.until(p, () => { const v = document.querySelector('.view.cur .scroll').getBoundingClientRect(), r = [...document.querySelectorAll('.view.cur .wt tr')].find(r => r.textContent.includes('39호점')).getBoundingClientRect(); return r.top > v.top && r.bottom < v.bottom; });
   },
 
+  async '모두 골라 복사하면 떠 있는 글상자의 글도 담긴다'(t) {
+    const p = await t.open(t.sample('공문.hwpx'));
+    await p.locator('.scroll').focus();
+    await p.keyboard.press('Control+a');
+    const s = await p.evaluate(() => { const d = new DataTransfer(); document.activeElement.dispatchEvent(new ClipboardEvent('copy', { clipboardData: d, bubbles: true, cancelable: true })); return d.getData('text/plain'); });
+    t.match(s, /담당: 자료운영팀/);
+    t.doesNotMatch(s, /- \d -/, '쪽 번호는 빼고 담는다');
+  },
+
+  async '어두운 종이에서 밑줄과 취소선도 글자만큼 밝아진다'(t) {
+    const p = await t.open(t.sample('공문.hwpx'));
+    const lines = () => p.$$eval('.flow [style*="text-decoration"]', l => l.map(e => { const c = getComputedStyle(e); return [c.textDecorationColor, c.color, e.getAttribute('style')]; })), was = await lines();
+    t.ok(was.length > 1);
+    await p.evaluate(() => { document.documentElement.dataset.tone = 'dark'; });
+    // 이 문서의 줄은 글자와 색이 같다. 어두운 종이에서도 같아야 한다.
+    for (const [line, text] of await lines()) t.equal(line, text);
+    await p.evaluate(() => { document.documentElement.dataset.tone = 'white'; });
+    t.deepEqual(await lines(), was);
+  },
+
   async '열 수 없는 한글 파일은 까닭을 말한다'(t) {
     const p = await t.open(t.file('옛날.hwp', 'HWP Document File V3.00 \x1a\x01\x02\x03\x04\x05'));
     t.match(await p.locator('.view.cur').textContent(), /한글 97 이전 형식/);
