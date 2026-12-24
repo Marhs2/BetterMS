@@ -5,11 +5,12 @@
 //     word                 단어 단위로도 찾을 수 있으면 true
 //     near(list) → 지금 보는 자리에서 가장 가까운 다음 결과의 번호
 //     show(i), clear()
-//     rect(i) → 화면에서의 자리. 있으면 옮겨 간 결과를 잠깐 둘러 보여준다.
+//     rect(i) → 화면에서의 자리. 있으면 옮겨 간 결과를 잠깐 둘러 보여주고, 상자가 그 결과를 가리지 않게 한다.
 //     y(i) → 스크롤 높이에 견준 자리(0~1). 있으면 스크롤 막대 위에 표시한다. 결과 순서대로 커져야 한다.
 //     span() → [처음, 끝)   결과 가운데 지금 스크롤 막대에 해당하는 부분 (여러 시트에서 찾을 때). 없으면 모두.
 //   }
 import { $, esc, icon, calm, clamp, perFrame, sleep, say, load, save } from '/base.js';
+import { cur } from '/app.js';
 
 let doc = null, box = null, list = [], at = -1, last = '', exact = false, word = false, turn = 0;
 /** 앞서 찾은 말 (새것부터), 지금 불러온 번호, 불러오기 전에 적던 말 */
@@ -45,7 +46,7 @@ function build() {
   $('.prev', box).onclick = () => step(doc, -1);
   $('.next', box).onclick = () => step(doc, 1);
   $('.end', box).onclick = close;
-  $('.all', box).onclick = e => { ol.hidden = !ol.hidden; e.currentTarget.ariaPressed = !ol.hidden; drawList(); };
+  $('.all', box).onclick = e => { ol.hidden = !ol.hidden; e.currentTarget.ariaPressed = !ol.hidden; drawList(); if (at >= 0) dodge(); };
   ol.onclick = e => { const b = e.target.closest('button'); if (b) { keep(); go(+b.dataset.i, true); } };
   ol.onscroll = perFrame(() => {
     if (ol.scrollTop + ol.clientHeight > ol.scrollHeight - 200) more(1);
@@ -172,6 +173,17 @@ function ring(d, i) {
   d.el.append(e);
   e.animate([{ outlineOffset: '16px', opacity: 0 }, { opacity: 1, offset: .5 }, { outlineOffset: '2px', opacity: 0 }], { duration: 420, easing: 'cubic-bezier(.2,.8,.2,1)' }).finished.then(() => e.remove(), () => e.remove());
 }
+/** 지금 결과가 상자에 가리면 상자 아래로 스크롤한다. 문서 끝이라 더 내릴 수 없으면 상자가 반대쪽으로 비킨다. */
+function dodge() {
+  const { find, sc } = doc.view;
+  const over = () => { const r = find.rect?.(at), b = box.getBoundingClientRect(); return r && r.right > b.left && r.left < b.right && r.bottom > b.top && r.top < b.bottom && b.bottom + 16 - r.top; };
+  const by = over();
+  if (!by) return;
+  sc.scrollTop -= by;
+  if (!over()) return;
+  box.classList.toggle('left');
+  if (over()) box.classList.toggle('left');
+}
 async function go(i, jump) {
   const d = doc, me = turn;
   at = i;
@@ -179,6 +191,7 @@ async function go(i, jump) {
   mark();
   await d.view.find.show(i);
   if (me !== turn || at !== i) return;
+  dodge();
   ticks(false);
   if (jump) requestAnimationFrame(() => { if (me === turn && at === i) ring(d, i); });
 }
@@ -221,16 +234,18 @@ export function open(d, text) {
   input().select();
   if (input().value && (input().value !== last || !list.length)) run();
 }
-function close() {
+/** back: 초점을 보던 문서로 돌린다. */
+function close(back = true) {
   const d = doc;
   keep();
   d?.view?.find?.clear();
   box?.remove();
+  box?.classList.remove('left');
   doc = null;
   list = [];
   turn++;
   ticks();
-  d?.view?.focus?.();
+  if (back) d?.view?.focus?.();
 }
 /** 다음·이전 결과. 상자가 닫혀 있으면 마지막으로 찾던 말로 연다. */
 export function step(d, by) {
@@ -243,10 +258,11 @@ export function step(d, by) {
   if (note) turned(note);
   say(`${note} ${at + 1} / ${list.length}`);
 }
-/** 다른 탭으로 옮기면 상자를 치운다. 같은 문서를 다시 읽은 것이면 자리를 옮기지 않고 새 내용에서 다시 찾는다. */
-export function moved() {
-  if (!doc) return;
-  if (box.isConnected) return close();
+/** 다른 탭으로 옮기면 상자를 치운다. 같은 문서를 다시 읽은 것이면 자리를 옮기지 않고 새 내용에서 다시 찾는다. d: 다시 그린 문서 */
+export function moved(d) {
+  if (!doc || d && d !== doc) return;
+  // 떠나온 문서로 초점을 돌리면 그 문서가 다시 지금 문서가 된다.
+  if (box.isConnected) return close(doc === cur);
   if (doc.gone || doc.status !== 'ready' || !doc.view?.find) { doc = null; list = []; return; }
   doc.el.append(box);
   run(true);

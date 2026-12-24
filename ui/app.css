@@ -134,7 +134,7 @@ symbol .k { stroke: #fff; stroke-width: 1.6; fill: none; }
 /* ── 무대 ── */
 #stage { grid-area: 2 / 2; position: relative; min-width: 0; min-height: 0; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
 #stage.two { grid-template-columns: minmax(0, var(--cut, 50%)) 5px minmax(0, 1fr); }
-.view { position: relative; min-width: 0; min-height: 0; overflow: hidden; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); background: var(--desk); }
+.view { position: relative; min-width: 0; min-height: 0; overflow: hidden; outline: 0; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); background: var(--desk); }
 /* 숨긴 탭은 배치를 남겨 둔 채 그리지만 않는다. 다시 볼 때 문서 전체를 새로 배치하지 않는다. */
 .view[hidden] { display: grid !important; position: absolute; inset: 0; visibility: hidden; content-visibility: hidden; }
 .view:not([hidden]) > * { animation: view-in .3s var(--out); }
@@ -260,6 +260,10 @@ kbd { font: inherit; font-size: 12px; line-height: 1.5; border: 1px solid var(--
   #again { width: auto; max-width: 280px; }
   #start.first { grid-template-rows: minmax(0, 1fr); align-items: safe center; }
   #intro dl { grid-template-columns: 1fr 1fr; gap: 14px 24px; }
+}
+@media (max-width: 600px) {
+  #start:not(.first) #hero { grid-auto-flow: row; gap: 8px; }
+  #start:not(.first) :is(.fan, .how) { display: none; }
 }
 @media (max-height: 760px) { .first #drop .fan { zoom: .85; } .first #drop { padding: 18px 40px 16px; } .first #drop strong { margin-top: 26px; font-size: 22px; } .first #hero, .first #intro { gap: 18px; } #intro dl { padding-top: 16px; } #recent { padding-top: 24px; } }
 @media (max-height: 560px) { .first #drop .fan { zoom: .5; } #drop .fan { zoom: .7; } .first #drop strong { margin-top: 14px; font-size: 18px; } .first #hero, .first #intro { gap: 10px; } .first #drop { padding: 8px 30px; } #start.first { overflow-y: auto; } #intro ul { gap: 6px 18px; } }
@@ -391,6 +395,7 @@ label[data-tone=white] { --tone: #fff; --tone-ink: #1a1f28; }
 
 /* ── 찾기 ── */
 #find { position: absolute; right: 18px; top: 12px; z-index: 12; width: min(430px, calc(100% - 36px)); background: var(--surface); border-radius: 11px; box-shadow: 0 0 0 1px var(--line), var(--lift); animation: menu-in .2s var(--out) !important; }
+#find.left { right: auto; left: 18px; }
 #find > div { display: flex; align-items: center; gap: 2px; padding: 5px 6px 5px 12px; }
 #find > div > svg { width: 14px; height: 14px; flex: none; color: var(--ink2); }
 #find input { flex: 1; min-width: 60px; height: 30px; border: 0; background: none; outline: 0; padding: 0 8px; }
@@ -413,7 +418,7 @@ mark, ::highlight(find) { background: #ffe07a; color: #1a1400; }
 .wait > i { width: 180px; height: 3px; border-radius: 2px; background: var(--line); overflow: hidden; }
 .wait > i::after { content: ""; display: block; height: 100%; width: 40%; background: var(--accent); animation: slip 1s ease-in-out infinite; }
 @keyframes slip { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
-.fail { padding: 30px; text-align: center; }
+.fail { padding: 30px; text-align: center; place-content: safe center; overflow: auto; }
 .fail h2 { margin: 6px 0 -8px; font-size: 18px; color: var(--ink); overflow-wrap: anywhere; }
 .fail p { margin: 0; max-width: 460px; }
 .fail div { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
@@ -424,7 +429,7 @@ mark, ::highlight(find) { background: #ffe07a; color: #1a1400; }
 .toast { display: flex; align-items: center; gap: 10px; max-width: min(620px, 90vw); padding: 5px 6px 5px 16px; min-height: 42px; border-radius: 10px; background: #23272f; color: #fff; box-shadow: var(--lift); pointer-events: auto; animation: toast-in .4s var(--spring); }
 .dark .toast { background: #eceff4; color: #1a1f28; }
 @keyframes toast-in { from { opacity: 0; transform: translateY(24px); } }
-.toast .act { font-weight: 650; padding: 5px 10px; border-radius: 7px; text-decoration: underline; text-underline-offset: 3px; }
+.toast .act { flex: none; font-weight: 650; padding: 5px 10px; border-radius: 7px; text-decoration: underline; text-underline-offset: 3px; }
 .toast .x { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 7px; opacity: .7; }
 .toast button:hover { background: #8885; opacity: 1; }
 .toast .x svg { width: 11px; height: 11px; }
