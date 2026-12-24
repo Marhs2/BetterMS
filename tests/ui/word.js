@@ -5,6 +5,12 @@ const top = p => p.evaluate(() => document.querySelector('.view.cur .scroll').sc
 const still = async p => { await p.evaluate(() => { window.same = 0; }); await p.waitForFunction(() => { const y = document.querySelector('.view.cur .scroll').scrollTop; window.same = window.lastY === y ? window.same + 1 : 0; window.lastY = y; return window.same > 3; }, null, { polling: 60 }); };
 /** 화면 맨 위에 걸친 문단 */
 const first = p => p.evaluate(() => { const y = document.querySelector('.view.cur .scroll').getBoundingClientRect().top + 30; return [...document.querySelectorAll('.view.cur .flow .p')].find(e => e.getBoundingClientRect().bottom > y).textContent.slice(0, 40); });
+/** 엔진의 답을 바꿔 넣어 작은 문서를 연다. */
+const made = async (t, sections, review) => {
+  const paper = { w: 794, h: 1123, mt: 96, mb: 96, ml: 96, mr: 96, hd: 48, ft: 48, hf: {} };
+  await t.ctx.route('**/api/open', r => r.fulfill({ json: { id: 99, type: 'pages', kind: 'docx', name: 'a.docx', path: 'a.docx', info: [], sections: sections.map(s => ({ ...paper, ...s })), review } }));
+  return t.open('a.docx');
+};
 const tone = (p, x) => p.evaluate(x => { document.documentElement.dataset.tone = x; }, x);
 
 module.exports = {
@@ -172,6 +178,40 @@ module.exports = {
     t.match(s, /착수금\t3월\t1,000만 원/);
     t.match(s, /1\.\t첫째, 화면 설계\n/);
     t.doesNotMatch(s, /검토본|메모 \d/);
+  },
+  async '쪽 번호를 구역이 정한 모양으로 적고 본문과 글상자의 번호도 채운다'(t) {
+    const pn = '<span class="pn"></span>', hf = { 'footer-default': `<div class="p">${pn}</div>` };
+    const box = `<span class="im anc" style="width:90px;height:20px;z-index:1" data-x="300" data-y="0" data-fx="column" data-fy="paragraph" data-ax="" data-ay=""><div class="p">상자 ${pn}</div></span>`;
+    const p = await made(t, [
+      { nums: ['i', 'ii', 'iii'], hf, html: `<div class="p">첫 ${pn}쪽</div><div class="p break">둘 ${pn}쪽, <span class="pn" data-list="I II"></span>, <span class="np"></span>쪽 가운데${box}</div>` },
+      { start: 1, hf, html: `<div class="p">셋 ${pn}쪽</div>` },
+    ]);
+    const all = s => p.$$eval(s, l => l.map(e => e.textContent));
+    t.deepEqual(await all('.ft'), ['i', 'ii', '1']);
+    t.deepEqual(await all('.flow .p'), ['첫 i쪽', '둘 ii쪽, II, 3쪽 가운데', '셋 1쪽']);
+    t.deepEqual(await all('.pg > .anc'), ['상자 ii']);
+  },
+  async '여러 단에서 쪽을 넘기면 다음 쪽의 첫 단에서 이어진다'(t) {
+    const para = (...l) => l.map(s => `<div class="p">${s}</div>`).join(''), cols = s => `<div class="cols" style="columns:2;column-gap:40px">${s}</div>`;
+    const p = await made(t, [{ html: cols(para('가1', '가2', '가3<br class="pb">', '나1', '나2<br class="cb">', '나3') + '<div class="p break">다1</div>' + para('다2<br class="pb">')) + para('라1') }]);
+    const spots = () => p.evaluate(() => { const pg = [...document.querySelectorAll('.pg')].map(e => e.getBoundingClientRect()); return [...document.querySelectorAll('.flow .p')].filter(e => e.textContent).map(e => { const r = e.getBoundingClientRect(), i = pg.findIndex(b => r.top >= b.top && r.top < b.bottom && r.left >= b.left && r.left < b.right); return `${e.textContent} ${i + 1}${r.left - pg[i].left > pg[i].width / 2 ? '오른쪽' : ''}`; }); });
+    const want = ['가1 1', '가2 1', '가3 1', '나1 2', '나2 2', '나3 2오른쪽', '다1 3', '다2 3', '라1 4'];
+    t.deepEqual(await spots(), want);
+    await p.keyboard.press('Alt+2');
+    t.deepEqual(await spots(), want);
+  },
+  async '두 쪽씩 볼 때도 바뀐 곳을 글 순서대로 옮겨 다닌다'(t) {
+    const html = [0, 1, 2, 3].map(i => `<div class="p${i % 2 ? '' : ' break'}" style="margin-top:${i % 2 ? 300 : 0}px"><ins class="rv ins w0 " data-r="${i}">${i + 1}번</ins></div>`).join('');
+    const p = await made(t, [{ html }], { people: ['가'], changes: Array(4).fill(['ins', 0, '']), memos: [] });
+    await p.keyboard.press('Control+Shift+M');
+    await p.keyboard.press('Alt+2');
+    const seen = [];
+    for (let i = 0; i < 4; i++) { await p.keyboard.press('F8'); seen.push(await p.locator('.rv.now').innerText()); }
+    t.deepEqual(seen, ['1번', '2번', '3번', '4번']);
+  },
+  async '짧은 글도 창의 위쪽부터 그린다'(t) {
+    const p = await t.open(t.file('짧은.txt', '한 줄\n두 줄'));
+    t.ok(await p.evaluate(() => { const y = s => document.querySelector(s).getBoundingClientRect(), v = y('.view.cur'), s = y('.view.cur .scroll'); return s.top === v.top && s.bottom === v.bottom; }));
   },
   async '제목이 많으면 거를 수 있고 제목 스타일이 없으면 굵은 줄로 만든다'(t) {
     const p = await open(t);

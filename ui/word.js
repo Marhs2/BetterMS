@@ -1,10 +1,11 @@
 // 쪽이 있는 글 문서(Word, 한글). 종이에 나눠 싣는 일은 브라우저의 다단 배치에 맡긴다.
 //
-// 엔진이 주는 것: { sections: [{ w, h, mt, mb, ml, mr, hd, ft, titlePg, start, hf, html }], review? }
+// 엔진이 주는 것: { sections: [{ w, h, mt, mb, ml, mr, hd, ft, titlePg, start, nums?, hf, html }], review? }
+//   nums      숫자가 아닌 쪽 번호(로마 숫자 등)를 1쪽부터 적은 목록. .pn[data-list]는 그 자리만의 모양이라 이보다 앞선다
 //   html      .p 문단과 .wt 표. 제목은 data-h=수준, 탭은 .ts, 번호는 .bu, 각주는 <a href="#n…">와 끝에 모은 .note
 //   review    바뀐 곳과 메모가 있을 때만: { people: [이름], changes: [[종류, 사람, 때]], memos: [{ who, at, text, done, replies: [{ who, at, text }] }] }
 //             종류: ins del from(옮겨 나감) to(옮겨 옴) fmt(서식만)
-//   html 안   <ins|del|span|tr class="rv 종류 w0~w5" data-r=변경 번호>, 문단 끝을 바꾼 흔적은 .rv.pm, 끝을 지운 문단은 .p.gone,
+//   html 안   <ins|del|span|tr class="rv 종류 w0~w5" data-r=변경 번호>, 문단 끝을 바꾼 흔적은 .rv.pm, 끝을 지운 문단은 .p.gone, 새 쪽에서 시작하는 문단은 .p.break,
 //             지운 문단을 빼면 달라지는 번호는 .bu[data-f], 메모가 붙은 글은 .ca[data-c]부터 .cz[data-c]까지, 메모 자리는 .cr[data-c]
 import { $, esc, icon, calm, clamp, say, toast } from '/base.js';
 import { frame } from '/frame.js';
@@ -77,7 +78,8 @@ export async function pagesView(el, v, d) {
     if (sel.isCollapsed || !root.contains(sel.anchorNode) || !root.contains(sel.focusNode)) return;
     const box = document.createElement('div'), r = sel.getRangeAt(0);
     box.append(r.cloneContents());
-    if (!root.classList.contains('pick-hf')) box.querySelectorAll('.pg').forEach(x => x.remove());
+    // 떠 있는 글상자는 종이 쪽으로 옮겨 두었으므로 남긴다.
+    if (!root.classList.contains('pick-hf')) box.querySelectorAll('.pg').forEach(x => x.replaceWith(...x.querySelectorAll(':scope > .anc')));
     box.querySelectorAll('.pm, .cr').forEach(x => x.remove());
     // 종이 색 때문에 바꾼 글자색은 빼고 문서에 적힌 색을 넘긴다.
     box.querySelectorAll('[data-ink]').forEach(x => { x.setAttribute('style', x.dataset.ink); delete x.dataset.ink; });
@@ -245,7 +247,7 @@ export async function pagesView(el, v, d) {
     if (found?.lay === lay) return found.all;
     const first = new Map();
     for (const e of root.querySelectorAll('.rv')) if (!first.has(e.dataset.r)) first.set(e.dataset.r, e);
-    const all = [...first].map(([r, e]) => ({ r: +r, e, y: at(e) })).sort((a, b) => a.y - b.y);
+    const all = [...first].map(([r, e]) => ({ r: +r, e, y: at(e), n: lay.pageOf(e) })).sort((a, b) => a.n - b.n || a.y - b.y);
     found = { lay, all };
     return all;
   };
@@ -388,6 +390,8 @@ function layoutPages(root, v, { on, two, read, print } = {}) {
     // 배치가 달라져도 같은 문단을 찾을 수 있게 번호를 매긴다.
     for (const p of body.querySelectorAll('.p')) p.k = k++;
     if (edits) settle(body, cut);
+    // 쪽을 나눈 뒤에 채울 번호의 자리를 먼저 잡아 두어야 줄이 바뀌지 않는다.
+    for (const e of body.querySelectorAll('.pn, .np')) e.textContent = '0';
     if (skip) body.insertAdjacentHTML('afterbegin', '<div style="height:0;break-after:column"></div>');
     flow.append(body);
     box.append(flow);
@@ -405,7 +409,7 @@ function layoutPages(root, v, { on, two, read, print } = {}) {
     for (let i = 0; i < count; i++) {
       if (s.start != null && i === 0) no = s.start - 1;
       no++;
-      const at = i + skip, pg = document.createElement('div');
+      const at = i + skip, pg = Object.assign(document.createElement('div'), { no, nums: s.nums });
       pg.className = 'pg';
       pg.style.cssText = `top:${Math.floor(at / per) * step}px;left:${at % per * (W + gap)}px;width:${W}px;height:${H}px`;
       for (const kind of ['header', 'footer']) {
@@ -415,7 +419,7 @@ function layoutPages(root, v, { on, two, read, print } = {}) {
         d.className = kind === 'header' ? 'hd' : 'ft';
         d.style.cssText = `left:${s.ml}px;width:${cw}px;${kind === 'header' ? 'top:' + s.hd : 'bottom:' + s.ft}px`;
         d.innerHTML = html;
-        d.querySelectorAll('.pn').forEach(e => e.textContent = e.dataset.list?.split(' ')[no - 1] ?? no);
+        d.querySelectorAll('.pn').forEach(e => number(e, pg));
         pg.append(d);
       }
       box.append(pg);
@@ -426,7 +430,6 @@ function layoutPages(root, v, { on, two, read, print } = {}) {
     if (!read) floats(box, sheets, body, r => clamp(slot(r), 0, count - 1), top, step, s, mt);
   }
   root.querySelectorAll('.np').forEach(e => e.textContent = pages.length);
-  root.querySelectorAll('.flow .pn').forEach(e => e.textContent = '');
 
   // 화면에서는 틀이 확대해 두었을 수 있어 배율로 나눈다.
   const unit = () => { const r = root.getBoundingClientRect(); return { y: r.top, x: r.left, z: parseFloat(root.style.transform.slice(6)) || 1 }; };
@@ -464,12 +467,16 @@ function layoutPages(root, v, { on, two, read, print } = {}) {
       return Math.max(0, lay.tops.findLastIndex((t, i) => t <= (r.top - y0) / z + 1 && lay.lefts[i] <= (r.left - x0) / z + 1));
     },
   };
+  root.querySelectorAll('.flow .pn, .pg > .anc .pn').forEach(e => number(e, pages[lay.pageOf(e)]));
   lay.side = heads.map(({ e, l }) => {
     const t = e.textContent.replace(/\s+/g, ' ').trim();
     return { cls: 'h', e, title: t, label: `${t}, ${lay.pageOf(e) + 1}쪽`, html: `<span>${esc(t)}</span><small>${lay.pageOf(e) + 1}</small>`, style: `--l:${l}`, y: yOf(e, o) - 20 };
   });
   return lay;
 }
+
+/** 쪽 번호를 그 쪽의 모양으로 적는다. */
+const number = (e, { no, nums }) => { e.textContent = e.dataset.list?.split(' ')[no - 1] ?? nums?.[no - 1] ?? no; };
 
 /** 쪽 상자를 걷어 내고 한 줄기로 흐르게 한다. 쪽 번호는 종이에 놓았을 때의 것을 그대로 쓴다. */
 function reading(root, lay) {
@@ -588,7 +595,7 @@ function printPages(v) {
 }
 
 // ───────── 종이 색 ─────────
-const COLORED = ':is([style*="color:"], [style*="background"], [style*="border"], [data-ink]):not(.im *)';
+const COLORED = ':is([style*="color:"], [style*="background"], [style*="border"], [style*="text-decoration"], [data-ink]):not(.im *)';
 /**
  * 종이 색에 맞춰 문서에 적힌 색을 옮긴다. 원래 스타일은 data-ink에 두었다가 되돌린다. 그림과 차트(.im)는 건드리지 않는다.
  * 색이 적힌 요소만 고치므로 흰 종이로 볼 때는 드는 일이 없다.
@@ -599,8 +606,8 @@ function tint(root, tone, paper) {
     const css = e.dataset.ink ?? e.getAttribute('style');
     if (!map) { if (e.dataset.ink != null) { e.setAttribute('style', css); delete e.dataset.ink; } continue; }
     e.dataset.ink = css;
-    e.setAttribute('style', css.replace(/(^|;)(\s*)(color|background(?:-color)?|border[\w-]*)(\s*:)([^;]*)/g, (all, a, b, p, c, val) => {
-      const role = p === 'color' ? 'text' : p.startsWith('border') ? 'line' : 'fill';
+    e.setAttribute('style', css.replace(/(^|;)(\s*)(color|background(?:-color)?|border[\w-]*|text-decoration(?:-color)?)(\s*:)([^;]*)/g, (all, a, b, p, c, val) => {
+      const role = p === 'color' || p.startsWith('text') ? 'text' : p.startsWith('border') ? 'line' : 'fill';
       return a + b + p + c + val.replace(/#[\da-f]{3,8}\b|rgba?\([^)]*\)|\b[a-z]{3,}\b/gi, w => map(role, w));
     }));
   }
@@ -658,6 +665,7 @@ function tones(tone, paper) {
 
 /** 강제 쪽 나누기 뒤의 내용을 새 단에서 시작하게 한다. */
 function breaks(body) {
+  for (const p of body.querySelectorAll('.cols .p.break')) turn(p);
   for (const br of body.querySelectorAll('br.pb, br.cb')) {
     let block = br.closest('.p');
     if (!block || block.closest('td')) { br.remove(); continue; }
@@ -678,12 +686,28 @@ function breaks(body) {
     } else if (!next) {
       next = document.createElement('div');
       next.className = 'p';
-      body.append(next);
+      block.after(next);
     }
     if (!block.textContent && !block.querySelector('.im,img')) block.style.lineHeight = 0, block.style.margin = 0;
     next.classList.add('break');
     next.style.breakBefore = 'column';
+    if (br.matches('.pb')) turn(next);
   }
+}
+/** 여러 단으로 된 글에서 쪽을 넘긴다. 안에서 단을 나누면 옆 단으로만 가므로 단 묶음을 끊고 새 쪽에서 다시 연다. */
+function turn(p) {
+  const cols = p.closest('td, .im, .cols');
+  if (!cols?.matches('.cols')) return;
+  const r = document.createRange();
+  r.setStartBefore(p);
+  r.setEndAfter(cols);
+  const rest = r.extractContents();
+  p.classList.remove('break');
+  p.style.breakBefore = '';
+  rest.firstChild.classList.add('break');
+  cols.after(rest);
+  // Word는 쪽을 넘기기 전의 단을 고르게 맞추지 않고 왼쪽부터 채운다.
+  if (cols.querySelector('.p')) cols.style.columnFill = 'auto'; else cols.remove();
 }
 
 /** 탭 문자의 폭을 탭 위치에 맞춘다. 같은 순번끼리 한꺼번에 재서 레이아웃 계산을 줄인다. */
