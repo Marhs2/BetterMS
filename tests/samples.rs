@@ -47,6 +47,28 @@ fn excel() {
 }
 
 #[test]
+fn sheet_extras() {
+    let v = open("시트.xlsx");
+    assert_eq!(v["hide"], json!([0, 0, 0, 0, 1, 2]));
+    assert_eq!((&v["tint"][0], &v["tint"][2]), (&json!("#c00000"), &Value::Null));
+    // 답글이 있는 메모는 옛 Excel을 위한 안내 글 대신 대화 그대로 온다.
+    let note = |r, c| v["notes"].as_array().unwrap().iter().find(|n| n[0] == 0 && n[1] == r && n[2] == c).unwrap()[3].clone();
+    assert_eq!(note(3, 1), json!([["박지훈", "", "주소가 바뀌었는지 확인"]]));
+    assert_eq!(note(5, 4), json!([["최유진", "2026-03-02 09:12", "수량이 맞나요?"], ["정민호", "2026-03-02 10:40", "네, 전화로 확인했습니다."]]));
+    let (head, _) = sheet(&v, 0);
+    assert_eq!((head["hidden"].as_array().unwrap().len(), &head["page"]["wide"], &head["page"]["titles"], &head["page"]["area"]), (3, &json!(true), &json!([2, 2]), &json!([[0, 0, 242, 7]])));
+    // 걸러 둔 표는 숨은 행을 원래 높이와 함께 알린다.
+    let (head, _) = sheet(&v, 1);
+    assert_eq!(head["tables"], json!([{ "at": [0, 0, 20, 1], "on": [0] }]));
+    assert_eq!(head["hidden"].as_array().unwrap().len(), 16);
+    assert_eq!(head["links"]["0,3"], "#'주문'!C20");
+    // 통계는 칸과 같은 표시 형식으로 적는다.
+    let (_, rows) = sheet(&v, 0);
+    let style = rows.iter().find(|r| r[0] == 3).unwrap()[1].as_array().unwrap().iter().find(|c| c[0] == 5).unwrap()[1].clone();
+    assert_eq!(call("/api/sheet", json!({ "id": v["id"], "sheet": 0, "style": style, "nums": [1234.5] })), json!(["₩1,235"]));
+}
+
+#[test]
 fn powerpoint() {
     let v = open("발표.pptx");
     assert_eq!(v["slides"].as_array().map(Vec::len), Some(5), "{v}");

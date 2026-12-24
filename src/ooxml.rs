@@ -201,6 +201,14 @@ impl Package {
         Some(out)
     }
 
+    /// 파트의 앞 `n`바이트만 푼다.
+    pub fn head(&self, path: &str, n: u64) -> Option<String> {
+        let mut zip = self.zip.lock().unwrap_or_else(|e| e.into_inner());
+        let mut out = Vec::new();
+        zip.by_name(path).ok()?.take(n).read_to_end(&mut out).ok()?;
+        Some(String::from_utf8_lossy(&out).into_owned())
+    }
+
     pub fn text(&self, path: &str) -> Option<String> {
         let b = self.read(path)?;
         // 올바른 UTF-8이면 복사하지 않는다.
