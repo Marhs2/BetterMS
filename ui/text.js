@@ -1,5 +1,5 @@
 // 텍스트와 코드: 줄 번호, 줄 바꿈, 인코딩, JSON 정리, 뒤에 덧붙는 로그. Markdown은 읽기 모양(md.js)으로도 보여준다.
-import { $, esc, icon, clamp, zoomStop, perFrame, api, menu, link, prefs, setPref, toast } from '/base.js';
+import { $, esc, icon, clamp, zoomStop, perFrame, api, menu, link, prefs, setPref, toast, combo } from '/base.js';
 import { reload, openPath } from '/app.js';
 import { domFind, searcher, around, lower, ticks } from '/find.js';
 import { markdown } from '/md.js';
@@ -284,7 +284,7 @@ function sourceView(el, v, d, md) {
   const every = on => { all = on; getSelection().empty(); tint(); };
   const tint = () => { if (all) CSS.highlights?.set('all', new Highlight(...[...seen].map(p => range(p.at, p.end)))); else CSS.highlights?.delete('all'); };
   sc.addEventListener('keydown', e => {
-    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.code === 'KeyA' && parts.length > 50) { every(true); e.preventDefault(); }
+    if (combo(e) === 'Ctrl+A' && parts.length > 50) { every(true); e.preventDefault(); }
     else if (e.key === 'Escape' && all) every(false);
   });
   sc.addEventListener('pointerdown', e => { if (all && !e.button) every(false); });

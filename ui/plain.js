@@ -1,5 +1,5 @@
 // 이미지와 PDF: 브라우저가 스스로 그리는 파일.
-import { $, esc, api, calm, toast, zoomStop } from '/base.js';
+import { $, esc, api, calm, toast, zoomStop, combo } from '/base.js';
 import { frame } from '/frame.js';
 import { become } from '/app.js';
 import { size } from '/text.js';
@@ -114,7 +114,7 @@ export async function imageView(el, v, d) {
   el.onkeydown = e => {
     const by = { ArrowRight: 1, ArrowLeft: -1 }[e.key], mod = e.ctrlKey || e.metaKey;
     if (by && !mod && !e.altKey && !e.shiftKey && !wide()) flip(by);
-    else if (mod && !e.shiftKey && e.code === 'KeyC' && getSelection().isCollapsed) copy();
+    else if (combo(e) === 'Ctrl+C' && getSelection().isCollapsed) copy();
     else return;
     e.preventDefault();
   };

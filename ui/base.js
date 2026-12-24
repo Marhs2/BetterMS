@@ -158,7 +158,8 @@ export function menu(items, at) {
 const KEYS = { Equal: '=', Minus: '-', Backslash: '\\', Slash: '/', Comma: ',', Period: '.', NumpadAdd: '=', NumpadSubtract: '-', Numpad0: '0' };
 /** 눌린 키를 `Ctrl+Shift+T` 꼴로 적는다. 한글 입력 상태에서도 같도록 자판의 자리를 본다. */
 export function combo(e) {
-  const k = KEYS[e.code] ?? (/^(Key|Digit)/.test(e.code) ? e.code.slice(-1) : e.key);
+  // 화면 자판이나 원격 제어로 누르면 자리가 비어 온다. 그때는 글쇠 번호를 본다.
+  const at = e.code || String.fromCharCode(e.keyCode), k = KEYS[at] ?? (/^((Key|Digit).|[0-9A-Z])$/.test(at) ? at.slice(-1) : e.key);
   return [(e.ctrlKey || e.metaKey) && 'Ctrl', e.altKey && 'Alt', e.shiftKey && 'Shift', k].filter(Boolean).join('+');
 }
 const CAPS = { ArrowLeft: '←', ArrowRight: '→', ArrowUp: '↑', ArrowDown: '↓', 방향키: '↑ ↓ ← →', PageUp: 'PgUp', PageDown: 'PgDn', Escape: 'Esc', '=': '+' };

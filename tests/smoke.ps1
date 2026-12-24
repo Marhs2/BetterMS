@@ -19,11 +19,6 @@ function Shot($name) {
   $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
   [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
   $bmp.Save("$PWD/smoke/$name.png")
-  # 임시: 화면을 로그로 본다.
-  $small = New-Object System.Drawing.Bitmap $bmp, ([int]($b.Width * .8)), ([int]($b.Height * .8))
-  $m = New-Object System.IO.MemoryStream
-  $small.Save($m, [System.Drawing.Imaging.ImageFormat]::Jpeg)
-  Write-Host "SHOT $name $([Convert]::ToBase64String($m.ToArray()))"
 }
 function Fail($why) {
   Shot 'failed'
@@ -31,8 +26,7 @@ function Fail($why) {
   try { $e = $uia::FocusedElement.Current; "초점: '$($e.Name)' $($e.ClassName) $($e.ControlType.ProgrammaticName) pid $($e.ProcessId)" } catch { "초점을 읽지 못함: $_" }
   try { "보이는 것: " + ((All | ForEach-Object { $_.Current.Name } | Where-Object { $_ } | Select-Object -First 60) -join ' | ') } catch { "읽기 실패: $_" }
   Get-Process msedgewebview2 -ErrorAction SilentlyContinue | Measure-Object | ForEach-Object { "WebView2 프로세스: $($_.Count)" }
-  Write-Host "실패: $why"
-  $script:bad = 1
+  throw "실패: $why"
 }
 function Title($want) {
   foreach ($i in 1..300) {
@@ -66,7 +60,7 @@ function Until($why, [scriptblock]$test) {
   }
   Fail $why
 }
-# SendKeys는 맨 앞 창으로 간다. 우리 창이 앞에 온 것을 보고 나서 누른다.
+# SendKeys는 맨 앞 창으로 간다. 우리 창이 앞에 온 것을 보고 나서 누른다. 화면 자판처럼 자판의 자리(code)가 빈 글쇠가 간다.
 function Keys($keys) {
   Until '창이 맨 앞으로 와야 한다' {
     [Win.Api]::SetForegroundWindow($app.MainWindowHandle) | Out-Null
@@ -111,7 +105,6 @@ Title '보고서.docx - BetterMS'
 Set-Clipboard '담당자'
 Keys '^f'
 Until '찾기 상자에 초점이 있어야 한다' { (Focused) -eq '이 문서에서 찾기' }
-if ($bad) { "찾기 상자가 화면에 있나: $([bool](Find '대소문자 구분'))"; Keys '^f'; Start-Sleep 1; "다시 누른 뒤 초점: $(Focused), 상자: $([bool](Find '대소문자 구분'))" }
 Keys '^v'
 Check '붙여넣어 찾기' '/ 40'
 Shot '3-find'
@@ -134,7 +127,7 @@ if ($after -eq $before) { Fail "최대화 (폭 $before 그대로)" }
 "확인: 최대화 (폭 $before -> $after)"
 [Win.Api]::ShowWindow($app.MainWindowHandle, 9) | Out-Null
 Placed '최대화를 풀면 원래 자리'
-$close = All | Where-Object { $_.Current.Name -eq '닫기' } | Select-Object -Last 1
+$close = All | Where-Object { $_.Current.Name -eq '창 닫기' } | Select-Object -Last 1
 $close.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
 if (-not $app.WaitForExit(10000)) { Fail '창이 닫혀야 한다' }
 '확인: 닫기'
@@ -181,4 +174,3 @@ Start-Process "$dir\uninstall.exe" -ArgumentList '/S' -Wait
 foreach ($i in 1..40) { if (-not (Test-Path $installed) -and -not (Test-Path $class) -and -not (Listed)) { break }; Start-Sleep -Milliseconds 500 }
 if ((Test-Path $installed) -or (Test-Path $class) -or (Listed)) { throw '실패: 제거한 뒤에도 파일이나 등록이 남았다' }
 '확인: 제거'
-if ($bad) { throw '실패한 것이 있다' }

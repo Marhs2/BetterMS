@@ -26,6 +26,16 @@ module.exports = {
     t.equal(await p.evaluate(() => document.querySelector('.view.cur .sc').scrollTop), 900);
     t.ok(await p.locator('.view.cur .c').count() > 50);
   },
+  async '화면 자판처럼 자판의 자리가 빈 글쇠도 알아듣는다'(t) {
+    const p = await t.open(t.sample('보고서.docx'));
+    const press = (key, keyCode) => p.evaluate(k => document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { ...k, ctrlKey: true, bubbles: true, cancelable: true })), { key, keyCode });
+    await press('f', 70);
+    t.equal(await p.locator('#find input').count(), 1);
+    await p.keyboard.press('Escape');
+    // 한글 입력 상태
+    await press('ㅏ', 75);
+    await t.until(p, () => document.querySelector('#panel').open);
+  },
   async '닫은 탭을 다시 열면 보던 자리로 간다'(t) {
     const p = await t.open(t.sample('보고서.docx'));
     await p.evaluate(() => { document.querySelector('.scroll').scrollTop = 2000; });
