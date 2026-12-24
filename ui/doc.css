@@ -76,7 +76,7 @@
 .dock .z { min-width: 54px; height: 32px; border-radius: 8px; }
 .dock .z:hover, .dock button.n:hover { background: var(--hover); }
 .dock .n { min-width: 40px; height: 32px; padding: 0 12px; border-radius: 8px; color: var(--ink2); display: inline-grid; place-items: center; }
-.dock .n:empty { display: none; }
+.dock button.n:empty { display: none; }
 .dock input.n { width: 72px; border: 0; background: var(--hover); text-align: center; color: var(--ink); outline: 2px solid var(--mark); outline-offset: -2px; }
 .dock .go { display: flex; align-items: center; gap: 7px; height: 32px; padding: 0 14px 0 11px; margin-left: 4px; border-radius: 8px; background: var(--accent); color: #fff; font-weight: 600; transition: filter .15s; }
 .dock .go:hover { filter: brightness(1.12); }

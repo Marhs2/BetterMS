@@ -6,13 +6,15 @@ mod drawing;
 mod numfmt;
 mod ooxml;
 mod pptx;
+mod text;
 mod xlsx;
 
 use ooxml::{Package, Res};
 use serde_json::{json, Value};
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::path::Path;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::UNIX_EPOCH;
 
@@ -21,8 +23,9 @@ enum Doc {
     Book(Box<xlsx::Book>),
     /// CSV 원본. 화면이 시트를 달라고 할 때 JSON으로 바꾼다.
     Table(Vec<u8>),
-    /// 브라우저가 직접 그리는 파일 (PDF·이미지)
-    Raw(Vec<u8>, &'static str),
+    /// 브라우저가 직접 그리는 파일 (PDF·이미지). 달라고 할 때마다 디스크에서 읽고 메모리에는 남기지 않는다.
+    File(PathBuf, &'static str),
+    Text(text::Text),
 }
 
 #[derive(Default)]
@@ -86,7 +89,7 @@ pub fn handle(path: &str, body: &[u8]) -> Reply {
         "/" => "/index.html",
         p => p,
     };
-    let file = ui!(path; "index.html" "app.css" "doc.css" "book.css" "show.css" "plain.css" "app.js" "base.js" "frame.js" "word.js" "deck.js" "book.js" "plain.js" "find.js" "print.js" "start.js" "panels.js" "match.js" "pretendard.woff2");
+    let file = ui!(path; "index.html" "app.css" "doc.css" "book.css" "show.css" "plain.css" "app.js" "base.js" "frame.js" "word.js" "deck.js" "book.js" "plain.js" "text.js" "md.js" "find.js" "print.js" "start.js" "panels.js" "match.js" "pretendard.woff2");
     if let Some(b) = file {
         let mime = match path.rsplit('.').next() {
             Some("html") => "text/html; charset=utf-8",
@@ -99,6 +102,10 @@ pub fn handle(path: &str, body: &[u8]) -> Reply {
     match path {
         "/api/open" => api(body, |v| open(&v).map(|v| v.to_string())),
         "/api/sheet" => api(body, sheet),
+        "/api/more" => api(body, |v| match store().docs.get(&(v["id"].as_u64().unwrap_or(0) as u32)).cloned().as_deref() {
+            Some(Doc::Text(t)) => t.more().map(|s| json!(s).to_string()),
+            _ => Err("이미 닫힌 문서입니다.".into()),
+        }),
         "/api/close" => api(body, |v| {
             store().docs.remove(&(v["id"].as_u64().unwrap_or(0) as u32));
             Ok("null".into())
@@ -157,10 +164,15 @@ fn media(path: &str) -> Option<Reply> {
     let (id, part) = path.strip_prefix("/m/")?.split_once('/')?;
     let doc = store().docs.get(&id.parse().ok()?)?.clone();
     match &*doc {
-        Doc::Raw(b, mime) => {
+        Doc::File(p, mime) => {
             // PDF 뷰어는 sandbox 안에서 동작하지 않는다. PDF 자체의 스크립트는 뷰어가 격리한다.
             let csp = if *mime == "application/pdf" { "" } else { CSP_MEDIA };
-            Some(Reply { csp, ..reply(mime, b.clone()) })
+            Some(Reply { csp, ..reply(mime, std::fs::read(p).ok()?) })
+        }
+        Doc::Text(t) => {
+            let p = t.beside(&ooxml::url_decode(part))?;
+            let mime = image_mime(&ext_of(&p))?;
+            Some(Reply { csp: CSP_MEDIA, ..reply(mime, std::fs::read(p).ok()?) })
         }
         Doc::Pack(p) => part_of(p, part),
         Doc::Book(b) => part_of(&b.pkg, part),
@@ -201,31 +213,30 @@ fn open(v: &Value) -> Res<Value> {
     let p = Path::new(path);
     let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let ext = ext_of(p);
-    let known = EXTENSIONS.contains(&ext.as_str());
     if matches!(ext.as_str(), "doc" | "xls" | "ppt") {
         return Err(format!("옛 형식(.{ext})은 열 수 없습니다. Office에서 .{ext}x로 다시 저장해 주세요."));
     }
     let seen = stamp(p);
-    // 다 읽고 바로 닫는다. 파일을 잡아 두지 않으므로 다른 프로그램이 계속 저장할 수 있다.
-    let bytes = std::fs::read(p).map_err(|e| match e.kind() {
-        std::io::ErrorKind::NotFound => "파일을 찾을 수 없습니다. 옮기거나 지운 파일일 수 있습니다.".to_string(),
-        std::io::ErrorKind::PermissionDenied => "파일을 읽을 권한이 없습니다.".into(),
-        _ if e.raw_os_error() == Some(32) => "다른 프로그램이 이 파일을 혼자 쓰고 있습니다. 그 프로그램을 닫고 다시 열어 주세요.".into(),
-        _ => format!("파일을 읽지 못했습니다: {e}"),
-    })?;
-    if !known && !looks_like_text(&bytes) {
-        return Err(match ext.as_str() {
-            "hwp" | "hwpx" => "한글 문서는 아직 지원하지 않습니다.".into(),
-            "" => "확장자가 없어 형식을 알 수 없습니다.".into(),
-            _ => format!(".{ext} 파일은 지원하지 않습니다."),
-        });
-    }
     let id = {
         let mut s = store();
         s.next += 1;
         s.next
     };
-    let (doc, mut o) = load(id, bytes, &ext, &name, v)?;
+    let (doc, mut o) = match kind(&ext) {
+        "pdf" | "image" => file(p, &ext)?,
+        "text" => {
+            let (t, o) = text::open(p, EXTENSIONS.contains(&ext.as_str()), v).map_err(|e| match ext.as_str() {
+                _ if e != text::BINARY => e,
+                "hwp" | "hwpx" => "한글 문서는 아직 지원하지 않습니다.".into(),
+                "" => "확장자가 없어 형식을 알 수 없습니다.".into(),
+                e if EXTENSIONS.contains(&e) => text::BINARY.into(),
+                _ => format!(".{ext} 파일은 지원하지 않습니다."),
+            })?;
+            (Doc::Text(t), o)
+        }
+        // 다 읽고 바로 닫는다. 파일을 잡아 두지 않으므로 다른 프로그램이 계속 저장할 수 있다.
+        _ => load(id, std::fs::read(p).map_err(why)?, &ext, &name, v)?,
+    };
     let pkg = match &doc {
         Doc::Pack(p) => Some(p),
         Doc::Book(b) => Some(&b.pkg),
@@ -259,11 +270,35 @@ fn info(p: &Package) -> Vec<(&'static str, String)> {
     list.into_iter().filter_map(|(k, v)| Some((k, v?))).collect()
 }
 
-/// 확장자를 모르는 파일도 글자로만 되어 있으면 텍스트로 보여준다.
-fn looks_like_text(b: &[u8]) -> bool {
-    let head = &b[..b.len().min(8192)];
-    let ctrl = |c: &u8| *c < 32 && !matches!(c, b'\t' | b'\n' | b'\r' | 0x0c | 0x1b);
-    !b.is_empty() && b.len() < 200 << 20 && (encoding_rs::Encoding::for_bom(b).is_some() || !head.iter().any(|c| ctrl(c)))
+/// 파일을 읽지 못한 까닭과 할 일.
+fn why(e: std::io::Error) -> String {
+    match e.kind() {
+        std::io::ErrorKind::NotFound => "파일을 찾을 수 없습니다. 옮기거나 지운 파일일 수 있습니다.".into(),
+        std::io::ErrorKind::PermissionDenied => "파일을 읽을 권한이 없습니다.".into(),
+        _ if e.raw_os_error() == Some(32) => "다른 프로그램이 이 파일을 혼자 쓰고 있습니다. 그 프로그램을 닫고 다시 열어 주세요.".into(),
+        _ => format!("파일을 읽지 못했습니다: {e}"),
+    }
+}
+
+/// 파일의 마지막 64KB 안에 `mark`가 있는가
+fn ends(f: &mut std::fs::File, mark: &[u8]) -> std::io::Result<bool> {
+    let mut tail = Vec::new();
+    f.seek(SeekFrom::Start(f.metadata()?.len().saturating_sub(65536)))?;
+    f.take(65536).read_to_end(&mut tail)?;
+    Ok(tail.windows(mark.len()).any(|w| w == mark))
+}
+
+/// PDF와 이미지는 열 수 있는지만 보고, 내용은 화면이 달라고 할 때 읽는다.
+fn file(p: &Path, ext: &str) -> Res<(Doc, Value)> {
+    let mut head = Vec::new();
+    let mut f = std::fs::File::open(p).map_err(why)?;
+    f.by_ref().take(1024).read_to_end(&mut head).map_err(why)?;
+    match image_mime(ext) {
+        // 받다 만 PNG는 브라우저가 말없이 앞부분만 그리므로 끝을 알리는 표시가 있는지 본다.
+        Some(m) => Ok((Doc::File(p.into(), m), json!({ "type": "image", "torn": ext == "png" && !ends(&mut f, b"IEND").map_err(why)? }))),
+        None if head.windows(5).any(|w| w == b"%PDF-") => Ok((Doc::File(p.into(), "application/pdf"), json!({ "type": "pdf" }))),
+        None => Err("PDF 형식이 아니거나 손상된 파일입니다.".into()),
+    }
 }
 
 fn load(id: u32, bytes: Vec<u8>, ext: &str, name: &str, ask: &Value) -> Res<(Doc, Value)> {
@@ -284,11 +319,7 @@ fn load(id: u32, bytes: Vec<u8>, ext: &str, name: &str, ask: &Value) -> Res<(Doc
             (Doc::Book(Box::new(b)), v)
         }
         "csv" | "tsv" => (Doc::Table(bytes), xlsx::csv_meta(name)),
-        "pdf" => (Doc::Raw(bytes, "application/pdf"), json!({ "type": "pdf" })),
-        e => match image_mime(e) {
-            Some(m) => (Doc::Raw(bytes, m), json!({ "type": "image" })),
-            None => (Doc::Table(vec![]), json!({ "type": "text", "text": decode(&bytes).0 })),
-        },
+        _ => return Err(format!(".{ext} 파일은 지원하지 않습니다.")),
     })
 }
 
@@ -309,13 +340,8 @@ fn unlock(bytes: Vec<u8>, password: Option<&str>) -> Res<Vec<u8>> {
     }
 }
 
-/// BOM → UTF-8 → EUC-KR(CP949) 순으로 시도한다. 한국어 Excel의 CSV는 대개 CP949다.
+/// 한국어 Excel의 CSV는 대개 CP949다.
 fn decode(b: &[u8]) -> (Cow<'_, str>, &'static str) {
-    if let Some((enc, n)) = encoding_rs::Encoding::for_bom(b) {
-        return (enc.decode_without_bom_handling(&b[n..]).0, enc.name());
-    }
-    match std::str::from_utf8(b) {
-        Ok(s) => (s.into(), "UTF-8"),
-        Err(_) => (encoding_rs::EUC_KR.decode(b).0, "EUC-KR"),
-    }
+    let enc = text::detect(b, b);
+    (enc.decode_with_bom_removal(b).0, enc.name())
 }

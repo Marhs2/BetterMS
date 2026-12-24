@@ -120,6 +120,9 @@ function marks() {
 /** 가려진 탭이 있는 쪽 끝을 흐린다. */
 const fade = perFrame(() => { tabs.classList.toggle('l', tabs.scrollLeft > 1); tabs.classList.toggle('r', tabs.scrollLeft + tabs.clientWidth < tabs.scrollWidth - 1); });
 tabs.addEventListener('scroll', fade, { passive: true });
+// 탭이 자라나는 동안이나 글꼴이 오기 전에 잰 폭은 틀리므로 끝나면 다시 잰다.
+tabs.addEventListener('animationend', marks);
+document.fonts.ready.then(marks);
 /** 탭 자리를 바꾸는 일(f)을 하고, 밀려난 탭들을 있던 자리에서 미끄러뜨린다. */
 function flip(f, but) {
   const was = docs.map(d => [d, d.tab.offsetLeft]);
@@ -332,6 +335,8 @@ async function fill(d, { seed, ...more } = {}) {
   if (error) return error.locked ? locked(d, error) : failed(d, error);
   const old = d.kind;
   Object.assign(d, { id: v.id, kind: v.kind, stamp: v.stamp, info: v.info, type: v.type, status: 'ready' });
+  // 암호는 바뀐 파일을 다시 읽을 때 쓰려고 탭이 열려 있는 동안만 둔다.
+  if (more.password) d.more = more;
   if (old !== d.kind) dress(d);
   await draw(d, v, seed);
   void wait;
@@ -437,7 +442,7 @@ export async function reload(d = cur, more) {
     const v = await ask(d, { ...d.more, ...more });
     if (d.gone) return void api('close', { id: v.id }).catch(() => {});
     const old = d.id;
-    d.more = { ...d.more, ...more, password: undefined };
+    d.more = { ...d.more, ...more };
     Object.assign(d, { id: v.id, stamp: v.stamp, info: v.info });
     d.view.destroy?.();
     await draw(d, v);
@@ -447,15 +452,33 @@ export async function reload(d = cur, more) {
     toast(e.locked ? `${d.name}: 암호가 걸린 문서입니다. 탭을 닫고 다시 열어 주세요.` : `${d.name}: ${e.message}`, { key: 'reload' + d.path });
   } finally { d.busy = false; }
 }
+/** 탭은 그대로 두고 문서만 바꾼다 (그림 넘겨 보기). v: 이미 읽어 둔 응답 */
+export async function become(d, v, back) {
+  if (d.busy) return void api('close', { id: v.id }).catch(() => {});
+  d.busy = true;
+  keepPlace(d);
+  const { id, view, path } = d;
+  Object.assign(d, { path: v.path, name: v.name, kind: v.kind, id: v.id, stamp: v.stamp, info: v.info, state: places[v.path]?.s, more: undefined });
+  d.el.classList.toggle('back', back);
+  dress(d);
+  view.destroy?.();
+  await draw(d, v);
+  d.busy = false;
+  // 넘겨 본 그림마다 최근 문서에 쌓지 않고, 지금 그림 하나만 남긴다.
+  save('recent', recent().filter(r => r.path !== path || r.pin));
+  api('close', { id }).catch(() => {});
+}
 /** 다른 프로그램이 저장하면 알아차린다. 저장이 끝나 두 번 연속 같을 때만 움직인다. */
 async function watch() {
   const list = docs.filter(d => d.status === 'ready');
   if (document.hidden || !list.length) return;
   const now = await api('stat', { paths: list.map(d => d.path) }).catch(() => null);
   now?.forEach((s, i) => {
-    const d = list[i], key = String(s);
+    const d = list[i], key = String(s), view = d.view;
     d.tab.classList.toggle('lost', !s);
     if (!s || key === String(d.stamp)) return void (d.next = null);
+    // 로그처럼 뒤에 덧붙기만 한 글은 쓰는 도중이라도 덧붙은 만큼만 읽는다.
+    if (prefs.reload && view?.grow && s[1] > d.stamp[1]) return void view.grow().then(ok => { if (ok) d.stamp = s; else view.grow = null; });
     if (d.next !== key) return void (d.next = key);
     d.stamp = s;
     if (prefs.reload) reload(d).then(ok => ok && toast(`${d.name}: 바뀐 내용을 불러왔습니다`, { key: 'reload' + d.path }));
