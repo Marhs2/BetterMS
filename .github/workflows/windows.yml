@@ -86,4 +86,6 @@ jobs:
           zip=BetterMS_${v}_x64-portable.zip
           test -f "$setup"
           zip -j "$zip" out/target/release/betterms.exe THIRD_PARTY.md assets/PRETENDARD-LICENSE.txt
-          gh release create "$GITHUB_REF_NAME" "$setup" "$zip" --verify-tag --generate-notes --title "BetterMS $v"
+          # 웹에서 릴리즈를 만들며 태그를 붙였으면 이미 있으므로 파일만 올린다.
+          gh release view "$GITHUB_REF_NAME" || gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --title "BetterMS $v"
+          gh release upload "$GITHUB_REF_NAME" "$setup" "$zip" --clobber
