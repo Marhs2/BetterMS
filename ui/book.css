@@ -41,7 +41,8 @@ button.fact:hover, .fact button:hover { background: var(--hover); color: var(--i
 .c.k1 { justify-content: flex-end; text-align: right; font-variant-numeric: tabular-nums; } .c.k2 { justify-content: center; text-align: center; }
 .c > span { min-width: 0; rotate: var(--rot, 0deg); }
 .c.sp1 { overflow: visible; z-index: 1; }
-.c.sp1 > span { flex: none; overflow: hidden; }
+.c.sp1 > span { flex: none; }
+.c.k1 > span { white-space: pre; }
 .c.lk { --fc: #0563c1; text-decoration: underline; cursor: pointer; }
 .c.mm { z-index: 1; } .c.mm:not(.fl) { background: var(--paper); }
 /* 합친 칸은 가린 눈금선을 둘레에만 다시 그린다. 칸의 테두리는 그 위에 온다. */
@@ -149,4 +150,5 @@ button.fact:hover, .fact button:hover { background: var(--hover); color: var(--i
 .prt td { padding: 0; position: relative; vertical-align: bottom; overflow: visible; } .prt tr { break-inside: avoid; }
 .prt .grid td { outline: 1px solid #d5d8dd; outline-offset: -.5px; }
 .prt .c { position: static; width: 100%; border: 0 !important; background: none !important; }
+.prt .c.sp1 { position: relative; }
 .prt p { font: 12px Pretendard, sans-serif; margin: 0 0 8px; }
