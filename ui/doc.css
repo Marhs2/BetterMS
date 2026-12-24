@@ -9,9 +9,10 @@
 .zoomer { margin: 0 auto; position: relative; }
 .scaled { transform-origin: 0 0; position: absolute; inset: 0 auto auto 0; user-select: text; cursor: auto; }
 /* 종이 색. 화면(.view)에만 걸리므로 인쇄는 늘 흰 종이다. 어두운 종이의 글자색은 word.js의 tones가 맞춘다. */
-:root[data-tone=sepia] .view { --paper: #f4ead6; --text: #2a2216; --memo: #ecd48c; --memo-at: #e0ba4c; }
-:root[data-tone=grey] .view { --paper: #dadde1; --text: #14171c; --memo: #ded19a; --memo-at: #d9bb5a; }
-:root[data-tone=dark] .view { --paper: #24262b; --text: #e3e5e9; --edge: #ffffff1c; --memo: #463a14; --memo-at: #584715; }
+.view { --paper: var(--tone); --text: var(--tone-ink); }
+[data-tone=sepia] .view { --memo: #ecd48c; --memo-at: #e0ba4c; }
+[data-tone=grey] .view { --memo: #ded19a; --memo-at: #d9bb5a; }
+[data-tone=dark] .view { --edge: #ffffff1c; --memo: #463a14; --memo-at: #584715; }
 .pages { position: relative; isolation: isolate; margin: 0 auto 24px; color: var(--text, #000); }
 .pg { position: absolute; background: var(--paper, #fff); outline: 1px solid var(--edge, #1a1f2820); border-radius: 1px; }
 /* 본문에서 시작한 선택에는 쪽마다 되풀이되는 머리글이 끼지 않는다. */

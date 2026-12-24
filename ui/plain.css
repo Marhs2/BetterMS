@@ -1,11 +1,11 @@
 /* ── 텍스트 ── */
-.txt { --z: 1; --paper: var(--surface); --text: var(--ink); --dim: var(--ink2); --edge: var(--line); --code: color-mix(in oklab, var(--text) 7%, var(--paper)); --url: #1a56b8;
+.txt { --z: 1; --paper: var(--tone, var(--surface)); --text: var(--tone-ink, var(--ink)); --dim: var(--ink2); --edge: var(--line); --code: color-mix(in oklab, var(--text) 7%, var(--paper)); --url: #1a56b8;
   margin: 0 auto; width: 100%; max-width: calc(860px * max(1, var(--z))); background: var(--paper); color: var(--text); border-radius: 4px; box-shadow: var(--lift); padding: 44px 0; white-space: pre-wrap; overflow-wrap: anywhere; font: calc(14.5px * var(--z))/1.75 Pretendard, "Malgun Gothic", sans-serif; tab-size: 4; user-select: text; }
 .dark .txt { --url: #9cc2ff; }
 /* 종이 색. 흰색을 고르면 텍스트는 화면의 밝기를 따른다 (제 종이 색이 없는 파일이다). */
-[data-tone=sepia] .txt { --paper: #f7eedc; --text: #3a2e1f; --dim: #6b5a43; --edge: #dccfb4; --url: #1b4f9c; }
-[data-tone=grey] .txt { --paper: #dfe1e5; --text: #20242b; --dim: #4c535e; --edge: #c0c4cb; --url: #174a96; }
-[data-tone=dark] .txt { --paper: #24272d; --text: #dde1e8; --dim: #a6aeba; --edge: #3f444e; --url: #9cc2ff; }
+[data-tone=sepia] .txt { --dim: #6b5a43; --edge: #dccfb4; --url: #1b4f9c; }
+[data-tone=grey] .txt { --dim: #4c535e; --edge: #c0c4cb; --url: #174a96; }
+[data-tone=dark] .txt { --dim: #a6aeba; --edge: #3f444e; --url: #9cc2ff; }
 .txt.mono { font: calc(13.5px * var(--z))/1.6 "Cascadia Mono", Consolas, D2Coding, ui-monospace, Menlo, "DejaVu Sans Mono", Pretendard, "Malgun Gothic", monospace; }
 .txt.code { max-width: none; padding: 20px 0; }
 pre.txt > div { content-visibility: auto; contain-intrinsic-size: auto 600px auto calc(var(--r) * 1lh); padding: 0 52px; }

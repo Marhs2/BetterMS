@@ -924,7 +924,8 @@ impl<'a> Doc<'a> {
 
         for (ri, row) in layout.iter().enumerate() {
             if ri == 0 && head_rows > 0 {
-                o.push_str("<thead>");
+                // 나뉘지 않는 제목 줄이라야 브라우저가 쪽마다 되풀이한다.
+                o.push_str("<thead style=\"break-inside:avoid\">");
             }
             let tr = rows[ri];
             let h = tr.c("trPr").and_then(|p| p.c("trHeight")).and_then(|h| h.num("val")).unwrap_or(0.0) * TWIP;

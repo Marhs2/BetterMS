@@ -21,10 +21,10 @@
 button.fact:hover, .fact button:hover { background: var(--hover); color: var(--ink); }
 .fact.cut { color: var(--danger); }
 
-.sc { --paper: #fff; --gl: #e2e4e8; --bl: #000; --cut: #a9b0ba; overflow: auto; outline: 0; background: var(--paper); color: #000; position: relative; animation: none; }
-[data-tone=sepia] .sc { --paper: #f8f1e2; --gl: #e6dcc6; --cut: #b9ab8c; }
-[data-tone=grey] .sc { --paper: #e9ebee; --gl: #d5d8dd; --cut: #9ba2ac; }
-[data-tone=dark] .sc { --paper: #1d2025; --gl: #30343b; --bl: #838b97; --cut: #69717d; }
+.sc { --paper: var(--tone, #fff); --gl: #e2e4e8; --bl: #000; --cut: #a9b0ba; overflow: auto; outline: 0; background: var(--paper); color: #000; position: relative; animation: none; }
+[data-tone=sepia] .sc { --gl: #ddd0b4; --cut: #b9ab8c; }
+[data-tone=grey] .sc { --gl: #c3c8cf; --cut: #9ba2ac; }
+[data-tone=dark] .sc { --gl: #3a3e46; --bl: #838b97; --cut: #69717d; }
 .sc:focus-visible { outline: 0; }
 .cv { display: grid; position: relative; background: var(--paper); }
 .ly { grid-area: 1/1; overflow: hidden; position: relative; }
