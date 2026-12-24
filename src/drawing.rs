@@ -983,7 +983,7 @@ fn table(dc: &Dc, t: &El) -> String {
             add(flag("lastRow") && last_r, "lastRow");
             add(flag("firstCol") && ci == 0, "firstCol");
             add(flag("lastCol") && last_c, "lastCol");
-            let odd = |i: usize, head: &str| (i + flag(head) as usize) % 2 == 0;
+            let odd = |i: usize, head: &str| (i + flag(head) as usize).is_multiple_of(2);
             add(flag("bandRow") && odd(ri, "firstRow"), "band1H");
             add(flag("bandRow") && !odd(ri, "firstRow"), "band2H");
             add(flag("bandCol") && odd(ci, "firstCol"), "band1V");

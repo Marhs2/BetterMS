@@ -503,7 +503,7 @@ impl Book {
                 } else if r + foot > r2 {
                     let _ = write!(css, "font-weight:700;border-top:3px double {};", base.css());
                 } else {
-                    if stripes && (r - r1 - head) % 2 == 0 && !filled {
+                    if stripes && (r - r1 - head).is_multiple_of(2) && !filled {
                         let _ = write!(css, "background:{pale};");
                     }
                     if !light {

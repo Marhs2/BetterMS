@@ -36,11 +36,11 @@
 .tray .ink-c { padding: 0; }
 .tray .ink-c::before { content: ""; width: 18px; height: 18px; border-radius: 50%; background: var(--c); box-shadow: 0 0 0 1px #ffffff80; }
 .tray .ink-c[aria-pressed=true] { background: #ffffff33; box-shadow: inset 0 0 0 2px #e6e9ee; }
-.keys { position: absolute; inset: 0; margin: auto; width: min(460px, 92vw); height: fit-content; max-height: 90vh; overflow: auto; z-index: 4; padding: 20px 24px 22px; border-radius: 14px; background: #1b1e24; box-shadow: 0 0 0 1px #ffffff26, 0 24px 60px -16px #000c; outline: 0; cursor: default; animation: menu-in .2s var(--out); }
-.keys h2 { margin: 0 0 10px; font-size: 16px; }
-.keys dl, .keys dd { margin: 0; }
-.keys dl > div { display: flex; justify-content: space-between; gap: 20px; padding: 4px 0; }
-.keys dt { color: #c0c7d1; }
+#show .keys { position: absolute; inset: 0; margin: auto; width: min(460px, 92vw); height: fit-content; max-height: 90vh; overflow: auto; z-index: 4; padding: 20px 24px 22px; border-radius: 14px; background: #1b1e24; box-shadow: 0 0 0 1px #ffffff26, 0 24px 60px -16px #000c; outline: 0; cursor: default; animation: menu-in .2s var(--out); }
+#show .keys h2 { margin: 0 0 10px; font-size: 16px; }
+#show .keys :is(dl, dd) { margin: 0; }
+#show .keys dl > div { display: flex; justify-content: space-between; gap: 20px; padding: 4px 0; }
+#show .keys dt { color: #c0c7d1; }
 
 /* 모든 슬라이드에서 고르기 */
 .all { position: absolute; inset: 0; z-index: 4; overflow: auto; padding: 32px; background: #14161a; color: #e6e9ee; cursor: default; touch-action: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 22px 18px; align-content: start; animation: fade-in .18s; }
@@ -60,9 +60,9 @@
 .slide a { cursor: pointer; }
 .sp > video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: fill; }
 .sp > video:first-child { background: #1b1e24; }
-.run { position: absolute; inset: 0; width: 100%; cursor: pointer; }
-.run:where(video + *, i)::after { content: ""; position: absolute; left: 50%; top: 50%; width: 76px; height: 76px; translate: -50% -50%; border-radius: 50%; background: #1b1e24e0 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 76 76'%3E%3Cpath d='M30 23l25 15-25 15z' fill='%23fff'/%3E%3C/svg%3E"); transition: scale .2s; }
-.run:hover::after { scale: 1.08; }
+.slide .run { position: absolute; inset: 0; width: 100%; cursor: pointer; }
+.slide .run:where(video + *, i)::after { content: ""; position: absolute; left: 50%; top: 50%; width: 76px; height: 76px; translate: -50% -50%; border-radius: 50%; background: #1b1e24e0 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 76 76'%3E%3Cpath d='M30 23l25 15-25 15z' fill='%23fff'/%3E%3C/svg%3E"); transition: scale .2s; }
+.slide .run:hover::after { scale: 1.08; }
 .sp > audio { position: absolute; width: 300px; height: 44px; z-index: 1; }
 #show audio { opacity: 0; transition: opacity .2s; }
 #show.move audio, #show audio:focus { opacity: 1; }
@@ -79,7 +79,6 @@
 .side .sec:first-of-type { margin-top: 0; }
 .reader:has(> .np) { grid-template-rows: minmax(0, 1fr) var(--np); }
 .reader:has(> .np) .side { grid-row: 1 / 3; }
-.reader:has(> .np) + .dock { bottom: calc(var(--np) + 16px); }
 .np { grid-column: 2; position: relative; display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); background: var(--surface); border-top: 1px solid var(--line); }
 .np .rz { position: absolute; inset: -4px 0 auto; height: 8px; cursor: row-resize; touch-action: none; z-index: 1; }
 .np .rz:hover, .np .rz:focus-visible { background: linear-gradient(var(--mark) 0 0) 0 3px/100% 2px no-repeat; outline: 0; }

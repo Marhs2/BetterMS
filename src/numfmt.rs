@@ -371,7 +371,7 @@ fn round_text(a: f64, decs: usize) -> String {
 
 fn thousands(s: &str) -> String {
     let n = s.len();
-    s.chars().enumerate().flat_map(|(i, c)| [(i > 0 && (n - i) % 3 == 0).then_some(','), Some(c)]).flatten().collect()
+    s.chars().enumerate().flat_map(|(i, c)| [(i > 0 && (n - i).is_multiple_of(3)).then_some(','), Some(c)]).flatten().collect()
 }
 
 fn fraction(v: f64, toks: &[T], slash: usize) -> String {

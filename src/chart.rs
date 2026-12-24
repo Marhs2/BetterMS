@@ -107,7 +107,7 @@ fn draw(x: &El, theme: &Theme, w: f64, h: f64) -> Option<String> {
     let (mut l, mut t, mut r, mut b) = (fs, fs, w - fs, h - fs);
 
     // 제목
-    let title = chart.c("title").map(|t| rich_text(t)).filter(|s| !s.is_empty()).or_else(|| {
+    let title = chart.c("title").map(rich_text).filter(|s| !s.is_empty()).or_else(|| {
         // 제목을 지웠다는 표시가 없으면 Office는 계열 하나짜리 차트에 계열 이름을 붙인다.
         let auto = !chart.c("autoTitleDeleted").map_or(chart.c("title").is_none(), El::on);
         (auto && n == 1).then(|| groups[0].series[0].name.clone())

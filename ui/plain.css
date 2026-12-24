@@ -17,10 +17,10 @@ pre.nums > div { padding-left: calc(var(--g) + 34px); }
 .txt.nums [data-n]::before { content: attr(data-n); position: sticky; left: 0; display: inline-block; box-sizing: border-box; width: calc(var(--g) + 34px); margin-left: calc(-1 * var(--g) - 34px); padding-right: 20px; background: var(--paper); color: var(--dim); text-align: right; font-variant-numeric: tabular-nums; }
 .scroll:has(> .txt.run) { padding-inline: 0; }
 .scroll:has(> .txt.run) .tell { position: sticky; left: 0; }
-.tell { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; max-width: 860px; margin: -8px auto 12px; padding: 0 4px; color: var(--ink2); }
+.scroll > .tell { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; max-width: 860px; margin: -8px auto 12px; padding: 0 4px; color: var(--ink2); }
 .scroll:has(> .txt.code) .tell { max-width: none; }
-.tell button { padding: 4px 8px; border-radius: 7px; color: var(--ink); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
-.tell button:hover { background: var(--hover); }
+.scroll > .tell button { padding: 4px 8px; border-radius: 7px; color: var(--ink); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+.scroll > .tell button:hover { background: var(--hover); }
 ::highlight(all) { background: Highlight; color: HighlightText; }
 ::highlight(line) { background: color-mix(in oklab, #ffcf4a 45%, transparent); }
 
@@ -47,7 +47,6 @@ pre.nums > div { padding-left: calc(var(--g) + 34px); }
 .pic.sharp { image-rendering: pixelated; }
 .view[data-kind=image] .scaled { user-select: none; }
 .view[data-kind=image] .scroll { display: grid; align-content: safe center; padding-bottom: 82px; }
-.view[data-kind=image] .grab { cursor: grab; } .view[data-kind=image] .grab:active { cursor: grabbing; }
 .view iframe { border: 0; width: 100%; height: 100%; }
 
 /* ── 찾기 (상자의 뼈대는 app.css) ── */

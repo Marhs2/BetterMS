@@ -7,7 +7,7 @@ const clip = (p, type) => p.evaluate(async type => { const [i] = await navigator
 const allow = t => t.ctx.grantPermissions(['clipboard-read', 'clipboard-write']);
 /** 화면에 보이는 행 번호들 */
 const rows = p => p.evaluate(() => ['.cor', '.left'].flatMap(l => [...document.querySelectorAll(l + ' .hh')].map(h => +h.textContent).filter(Boolean)));
-const sheetTo = async (p, name) => { const b = p.locator('.sheets').getByText(name, { exact: true }); await b.click(); while (await b.getAttribute('aria-selected') !== 'true') await p.waitForTimeout(20); };
+const sheetTo = async (p, name) => { const b = p.locator('.sheets').getByText(name, { exact: true }); await b.click(); while (await b.getAttribute('aria-selected') !== 'true') await p.waitForTimeout(20); await p.waitForFunction(() => !document.querySelector('.view.cur .cv').getAnimations().length); };
 
 module.exports = {
   async '정렬: 행 번호는 그대로 두고 순서만 바꾼다'(t) {

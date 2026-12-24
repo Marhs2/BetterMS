@@ -958,9 +958,9 @@ impl<'a> Doc<'a> {
                 add(last_col && last_c, "lastCol");
                 let body_r = ri - (first_row && ri > 0) as usize;
                 let body_c = g - (first_col && g > 0) as usize;
-                add(v_band && body_c % 2 == 0, "band1Vert");
+                add(v_band && body_c.is_multiple_of(2), "band1Vert");
                 add(v_band && body_c % 2 == 1, "band2Vert");
-                add(h_band && body_r % 2 == 0, "band1Horz");
+                add(h_band && body_r.is_multiple_of(2), "band1Horz");
                 add(h_band && body_r % 2 == 1, "band2Horz");
                 add(true, "wholeTable");
                 let mut parts: Vec<&El> = vec![];
