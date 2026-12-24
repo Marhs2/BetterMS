@@ -318,6 +318,40 @@ module.exports = {
       await p.close();
     }
   },
+  async '시트에서도 찾은 칸을 결과 목록이 가리지 않는다'(t) {
+    const p = await t.open(t.file('a.csv', Array.from({ length: 400 }, (_, i) => Array.from({ length: 30 }, (_, c) => (i + c) % 9 ? c : '찾을말').join()).join('\n')));
+    await p.keyboard.press('Control+f');
+    await p.keyboard.type('찾을말');
+    await t.until(p, () => /^\d+ \//.test(document.querySelector('#find output').textContent));
+    await p.click('#find .all');
+    for (let i = 0; i < 12; i++) {
+      const n = await p.locator('#find output').innerText();
+      t.equal(await p.evaluate(async () => {
+        for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame);
+        const b = document.querySelector('#find').getBoundingClientRect();
+        return [...document.querySelectorAll('.ly > .sel')].map(e => e.getBoundingClientRect()).some(r => r.width && r.right > b.left && r.left < b.right && r.bottom > b.top && r.top < b.bottom);
+      }), false, n);
+      await p.keyboard.press('F3');
+      await t.until(p, n => document.querySelector('#find output').textContent !== n, n);
+    }
+  },
+  async '창이 초점을 되찾을 때 갈 곳을 잃었으면 찾기 칸이나 문서로 간다'(t) {
+    const p = await t.open(t.file('a.txt', lines(9)), t.sample('보고서.pdf'));
+    // Windows의 PDF 화면은 초점을 뒤늦게 놓으면서 새로 옮긴 초점까지 지운다.
+    const lose = () => p.evaluate(() => { document.activeElement.blur(); const was = document.activeElement.nodeName; dispatchEvent(new Event('focus')); return was; });
+    t.equal(await lose(), 'BODY');
+    await p.waitForTimeout(30);
+    t.equal(await at(p), '문서');
+    await p.keyboard.press('Control+f');
+    t.equal(await lose(), 'BODY');
+    await p.waitForTimeout(30);
+    t.equal(await at(p), '찾기');
+    // 다른 곳에 초점이 있으면 그대로 둔다
+    await p.locator('#search').focus();
+    await p.evaluate(() => { dispatchEvent(new Event('focus')); });
+    await p.waitForTimeout(30);
+    t.equal(await at(p), 'search');
+  },
   async '켜지는 사이에 연 문서를 처음 화면으로 덮지 않는다'(t) {
     let go;
     await t.ctx.route('**/api/win', async r => { if (r.request().postData().includes('hello')) await new Promise(ok => { go = ok; }); await r.continue(); });

@@ -39,7 +39,7 @@ export const api = async (name, body = {}) => {
 };
 /** 창 조작. 브라우저에서 개발할 때는 창이 없으므로 조용히 null. */
 export const win = (op, more) => api('win', { op, ...more }).catch(() => null);
-export const link = url => { if (/^(https?|mailto):/i.test(url)) win('link', { url }); else toast('이 링크는 열 수 없습니다: ' + url); };
+export const link = async url => { if (!/^(https?|mailto):/i.test(url) || (await win('link', { url }))?.ok === false) toast('이 링크는 열 수 없습니다: ' + url); };
 
 const breathe = () => window.scheduler?.yield ? scheduler.yield() : sleep(0);
 /** 시트는 첫 줄이 틀, 나머지 줄이 몇천 행씩의 셀이다. 줄마다 쉬어 가며 읽어 창이 멈추지 않는다. */

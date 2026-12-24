@@ -1131,6 +1131,7 @@ export async function bookView(el, v, d) {
       S.found = true;
       select();
     },
+    rect(i) { const { left, top, right, bottom } = spot(lineOf(hits[i]), hits[i].c); return new DOMRect(left, top, right - left, bottom - top); },
     y: i => (S.ys[lineOf(hits[i])] - S.ys[S.fr]) / (S.ys[S.n] - S.ys[S.fr]),
     span: () => { const a = hits.findIndex(h => h.i === at); return a < 0 ? [0, 0] : [a, hits.findLastIndex(h => h.i === at) + 1]; },
     clear() { if (!marks) return; marks = null; hits = []; S.found = false; repaint(); select(false); },
