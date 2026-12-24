@@ -14,7 +14,7 @@ Word, Excel, PowerPoint, 한글 문서를 한 창에서 탭으로 여는 Windows
 |---|---|---|
 | Word | docx docm dotx | 쪽 나눔, 머리글·바닥글, 목차, 목록, 표, 그림, 도형, 수식, 각주, 바뀐 곳과 메모 |
 | Excel | xlsx xlsm xltx csv tsv | 표시 형식, 조건부 서식, 틀 고정, 병합, 차트, 표 스타일, 메모, 링크 |
-| PowerPoint | pptx pptm ppsx potx | 마스터·레이아웃, 도형 187종, 차트, 표, SmartArt, 노트, 의견, 차례로 나타나는 개체, 영상·소리 |
+| PowerPoint | pptx pptm ppsx potx | 마스터·레이아웃, 도형 187종, 차트, 표, SmartArt, 노트, 메모, 차례로 나타나는 개체, 영상·소리 |
 | 한글 | hwp hwpx | 배포용 문서, 표와 셀 병합, 도형·글상자, 다단, 머리말·꼬리말, 쪽 번호, 수식, 각주·미주 |
 | 그 밖 | pdf png jpg gif webp bmp svg txt log md json xml | |
 
