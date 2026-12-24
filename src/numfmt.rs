@@ -229,7 +229,16 @@ fn tokens(sec: &str) -> Vec<T> {
     let c: Vec<char> = sec.chars().collect();
     let mut o = vec![];
     let mut i = 0;
-    let lower: String = sec.to_lowercase();
+    // 날짜 형식인지는 형식 글자만 보고 정한다. `[Red]`나 `"day"`의 d는 날짜가 아니다.
+    let mut lower = String::new();
+    let mut quoted = false;
+    for part in sec.split_inclusive(['"', '[', ']']) {
+        let was = quoted;
+        quoted = if was { !part.ends_with(['"', ']']) } else { part.ends_with(['"', '[']) };
+        if !was {
+            lower += &part.to_lowercase();
+        }
+    }
     // `[$-409]`처럼 언어를 밝힌 형식: 한국어인가
     let mut ko = None;
     let dateish = !lower.contains(['0', '#', '?']) || lower.contains(['y', 'd', 'h']) || lower.contains("ss");
@@ -605,6 +614,8 @@ mod tests {
             (1.3, "# ?/10", "1 3/10"),
             (0.25, "# ??/100", "25/100"),
             (0.25, "# 0/0", "1/4"),
+            (0.5, "[Red]# ?/?", "1/2"),
+            (2.5, "# ?/? \"day\"", "2 1/2"),
             (1012345678.0, "[<=99999999]####\\-####;\\(0##\\)\\ ####\\-####", "(010) 1234-5678"),
             (212345678.0, "[<=99999999]####\\-####;\\(0##\\)\\ ####\\-####", "(02) 1234-5678"),
             (5.0, "000-####", "000-5"),
