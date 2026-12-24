@@ -106,7 +106,7 @@ function act(root, v, step, wait = 0) {
 // ───────── 슬라이드 고르기 ─────────
 /** 모든 슬라이드를 펼쳐 놓고 고른다. 숨긴 슬라이드도 고를 수 있다. */
 export function overview(v, at, pick, close) {
-  const el = Object.assign(document.createElement('div'), { className: 'all', role: 'dialog', ariaLabel: '슬라이드 고르기' });
+  const el = Object.assign(document.createElement('div'), { className: 'tiles', role: 'dialog', ariaLabel: '슬라이드 고르기' });
   el.innerHTML = v.slides.map((s, i) => `<button${i === at ? ' aria-current="true"' : ''} aria-label="슬라이드 ${i + 1} ${esc(s.title)}${s.hidden ? ' (숨김)' : ''}"><span></span><b>${i + 1}</b> ${s.hidden ? '숨김' : ''}</button>`).join('');
   const all = [...el.children];
   lazy(all.map(b => b.firstChild), v, 'g', el);
@@ -433,7 +433,7 @@ function listen() {
     menu([t('다음', 'PageDown'), t('이전', 'PageUp'), t('슬라이드 고르기', 'G'), null, t('레이저 포인터', 'L', { on: S.tool === 'dot' }), t('펜', 'P', { on: S.tool === 'pen' }), t('검은 화면', 'B', { on: S.veil === 'black' }), null, t('단축키', 'F1'), { name: '발표 끝내기', key: 'Esc', run: end }], e);
   });
   on('wheel', e => {
-    if (e.target.closest('.all')) return;
+    if (e.target.closest('.tiles')) return;
     e.preventDefault();
     e.stopPropagation();
     if (e.ctrlKey) return zoom(S.zoom.k * (Math.abs(e.deltaY) >= 50 ? (e.deltaY < 0 ? 1.2 : 1 / 1.2) : Math.exp(-e.deltaY * .01)), e.clientX, e.clientY);

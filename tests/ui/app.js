@@ -2,6 +2,18 @@ const fs = require('fs');
 const name = p => p.evaluate(() => document.title.replace(' - BetterMS', ''));
 
 module.exports = {
+  // 스타일 파일이 여럿이라 짧은 클래스 이름이 겹치면 엉뚱한 화면에 스타일이 걸린다.
+  async '다른 화면의 스타일이 걸리지 않는다'(t) {
+    for (const [f, ...own] of [['검토.docx', 'doc'], ['보고서.docx', 'doc'], ['공문.hwpx', 'doc'], ['시트.xlsx', 'book'], ['발표연습.pptx', 'doc', 'show']]) {
+      const p = await t.open(t.sample(f));
+      t.deepEqual(await p.evaluate(own => {
+        const out = [], walk = (rs, n) => { for (const r of rs) if (r.selectorText) { if (document.querySelector(`.view :is(${r.selectorText})`)) out.push(`${n} ${r.selectorText}`); } else if (r.cssRules) walk(r.cssRules, n); };
+        for (const s of document.styleSheets) { const n = s.href?.match(/(\w+)\.css/)?.[1]; if (n && n !== 'app' && !own.includes(n)) walk(s.cssRules, n); }
+        return out;
+      }, own), [], f);
+      await p.close();
+    }
+  },
   async '탭을 오가도 스크롤이 그대로다'(t) {
     const p = await t.open(t.sample('보고서.docx'), t.sample('매출.xlsx'));
     await p.evaluate(() => { document.querySelector('.view.cur .scroll').scrollTop = 1500; });

@@ -155,28 +155,28 @@ module.exports = {
     t.match(await p.evaluate(() => document.activeElement.ariaLabel), /^슬라이드 4 예비 자료 \(숨김\)/);
     await press(p, 'Enter');
     t.equal(await at(p), '4 / 6');
-    t.equal(await p.locator('#show .all').count(), 0);
+    t.equal(await p.locator('#show .tiles').count(), 0);
     await p.mouse.move(500, 500); await p.mouse.move(520, 520);
     t.ok(await p.evaluate(() => document.querySelector('#show').classList.contains('move')));
     await t.until(p, () => !document.querySelector('#show').classList.contains('move'));
   },
   async '노트 창: 슬라이드를 따라가고 열림과 크기를 기억한다'(t) {
-    const p = await t.open(t.sample(DECK)), text = () => p.locator('.np .text').innerText();
+    const p = await t.open(t.sample(DECK)), text = () => p.locator('.speak .text').innerText();
     await press(p, 'Control+Shift+n');
     t.match(await text(), /^첫인사를 하고/);
     await press(p, 'PageDown');
     t.match(await text(), /하나씩 눌러 보인다[^]*박서준/);
     await press(p, 'PageDown');
     t.equal(await text(), '이 슬라이드에는 노트가 없습니다');
-    const size = () => p.evaluate(() => parseFloat(getComputedStyle(document.querySelector('.np .text > *')).fontSize));
+    const size = () => p.evaluate(() => parseFloat(getComputedStyle(document.querySelector('.speak .text > *')).fontSize));
     await press(p, 'Home'); const s0 = await size();
-    await p.click('.np .more'); t.ok(await size() > s0);
-    const tall = () => p.evaluate(() => document.querySelector('.np').offsetHeight), h0 = await tall();
-    await p.focus('.np .rz'); await press(p, 'ArrowUp'); t.equal(await tall(), h0 + 20);
+    await p.click('.speak .more'); t.ok(await size() > s0);
+    const tall = () => p.evaluate(() => document.querySelector('.speak').offsetHeight), h0 = await tall();
+    await p.focus('.speak .rz'); await press(p, 'ArrowUp'); t.equal(await tall(), h0 + 20);
     await press(p, 'Control+w', 'Control+Shift+t');
-    await t.until(p, () => document.querySelector('.view.cur .np'));
+    await t.until(p, () => document.querySelector('.view.cur .speak'));
     t.equal(await tall(), h0 + 20);
-    await p.click('.np .end'); t.equal(await p.locator('.np').count(), 0);
+    await p.click('.speak .end'); t.equal(await p.locator('.speak').count(), 0);
   },
   async '발표자 창: 다음 단계와 노트를 보이고 서로를 움직인다'(t) {
     const p = await t.open(t.sample(DECK));
@@ -191,7 +191,7 @@ module.exports = {
     await press(q, 'b');
     await t.until(p, () => document.querySelector('#show .veil').dataset.v === 'black');
     await press(q, 'b', 'g');
-    await q.click('.all button:nth-child(5)');
+    await q.click('.tiles button:nth-child(5)');
     await t.until(p, () => document.querySelector('#show output').textContent === '5 / 6');
     // 발표자 창만 닫아도 발표는 이어지고, 다시 열면 이어받는다.
     const url = q.url();

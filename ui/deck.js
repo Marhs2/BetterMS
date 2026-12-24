@@ -41,7 +41,7 @@ export async function deckView(el, v, d) {
 
   // ───────── 노트 ─────────
   const pane = document.createElement('section');
-  pane.className = 'np';
+  pane.className = 'speak';
   pane.ariaLabel = '슬라이드 노트';
   pane.innerHTML = `<i class="rz" role="separator" aria-orientation="horizontal" aria-label="노트 높이" tabindex="0"></i><header><h2></h2><button class="ib less" title="글자 작게" aria-label="노트 글자 작게">가−</button><button class="ib more" title="글자 크게" aria-label="노트 글자 크게">가+</button><button class="ib end" title="노트 닫기" aria-label="노트 닫기">${icon('x')}</button></header><div class="text" tabindex="0"></div>`;
   const setNotes = on => { if (on) $('.reader', el).append(pane), write(view.page()); else pane.remove(); view.resize(); };
