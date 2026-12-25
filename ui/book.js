@@ -34,7 +34,9 @@ export async function bookView(el, v, d) {
   const get = (c, re, d) => c.match(re)?.[1] ?? d;
   const sizes = v.css.map(c => +get(c, /font-size:([\d.]+)px/, 14.67));
   const fonts = v.css.map((c, i) => `${get(c, /font-weight:(\d+)/, 400)} ${sizes[i]}px ${get(c, /font-family:([^;]+)/, "'Malgun Gothic',Pretendard,sans-serif")}`);
-  const wraps = v.css.map(c => c.includes('--wrap')), aligned = v.css.map(c => c.includes('justify-content:')), filled = v.css.map(c => c.includes('background'));
+  const wraps = v.css.map(c => c.includes('--wrap')), aligned = v.css.map(c => c.includes('--fill') ? 'fill' : c.match(/justify-content:([\w-]+)/)?.[1]), across = v.css.map(c => c.includes('--across')), filled = v.css.map(c => c.includes('background'));
+  // 들여쓴 폭, 글자를 세로로 세운 칸
+  const pads = v.css.map(c => get(c, /padding-\w+:([\d.]+)px/, 3) - 3), upright = v.css.map(c => c.includes('writing-mode'));
   /** 시트별 상태: 데이터, 줄 순서, 선택, 스크롤 위치 */
   let cache = [], S, at = -1, want, z = 1, HH = 24, HW = 40;
   // 파일마다 기억하는 것: 열 너비·틀 고정(mine), CSV를 읽는 방법(read). 정렬과 필터(hold)는 탭을 닫으면 잊는다.
@@ -62,13 +64,15 @@ export async function bookView(el, v, d) {
     // 높이가 적히지 않은 행은 Excel처럼 글자 크기와 줄 수에 맞춘다.
     const tall = sizes.map((x, i) => wraps[i] || x * 1.35 > s.defH + 1);
     if (tall.some(Boolean)) for (const [r, row] of s.rows) if (!fixed[r]) for (const k of row) if (tall[k[1]] && k[2] && !own.has(r * COLS + k[0])) {
-      const line = sizes[k[1]] * 1.3, room = Math.max(8, w[k[0]] - 6);
-      const n = wraps[k[1]] ? k[2].split('\n').reduce((n, t) => n + lines(k[1], t, room), 0) : 1;
+      const line = sizes[k[1]] * 1.3, room = Math.max(8, w[k[0]] - 6 - pads[k[1]]);
+      const n = wraps[k[1]] && (k[3] !== 1 || k[2].includes('\n')) ? k[2].split('\n').reduce((n, t) => n + lines(k[1], t, room), 0) : 1;
       h[r] = Math.min(546, Math.max(h[r], Math.ceil(n * line + 2)));
     }
     if (was) {
       if (was.shown) hidR.clear();
       if (was.bare) { for (const [c, px] of hidC) w[c] = px; hidC.clear(); }
+      for (const c of was.hid ?? []) if (w[c]) { hidC.set(c, w[c]); w[c] = 0; }
+      o.mineC = was.hid;
       for (const t of was.tb) {
         const f = o.tb.find(x => x.at[0] === t.at[0] && x.at[1] === t.at[1]);
         if (!f) o.tb.push({ ...t, at: [t.at[0], t.at[1], Math.max(t.at[0], Math.min(s.maxR, t.full ? s.maxR : t.at[2])), t.at[3]] });
@@ -177,7 +181,9 @@ export async function bookView(el, v, d) {
     const W = sc.clientWidth / z, H = sc.clientHeight / z, { L, h, w, order, defH } = S, had = order ? order.length : L, most = ROWS - L + had;
     let n = had, y = 0, nc = Math.max(S.maxC + 8, 26);
     for (const g of S.drawings) { n = Math.max(n, g.at[0] + Math.ceil(g.h / defH) + 3); nc = Math.max(nc, g.at[2] + Math.ceil(g.w / S.defW) + 2); }
+    for (const k of S.notes.keys()) { const c = k % COLS; n = Math.max(n, I((k - c) / COLS) + 2); nc = Math.max(nc, c + 2); }
     for (let i = 0; i < had; i++) y += h[order ? order[i] : i];
+    S.most = most;
     S.n = Math.min(most, Math.max(n, had + Math.ceil(Math.max(0, H - y) / defH) + (had < n ? 0 : 1)));
     const ys = S.ys = new Float64Array(S.n + 1);
     for (let i = 0; i < S.n; i++) ys[i + 1] = ys[i] + (i < had ? h[order ? order[i] : i] : defH);
@@ -195,9 +201,10 @@ export async function bookView(el, v, d) {
     return true;
   }
   function fits(f, k) {
-    const text = k?.[2] ?? '', n = k?.[4];
+    const text = k?.[2] ?? '';
     if (f.set && f.set.has(text) === f.not) return false;
     if (!f.op) return true;
+    const n = numOf(k);
     // 숫자로 적은 조건은 숫자끼리, 글자로 적은 조건은 글자끼리 견준다.
     const low = text.toLowerCase(), less = a => a.n != null ? n != null && n < a.n : text !== '' && low < a.t, more = a => a.n != null ? n != null && n > a.n : text !== '' && low > a.t;
     if (f.op === 'has') return low.includes(f.a.t);
@@ -207,10 +214,13 @@ export async function bookView(el, v, d) {
   }
   /** 조건에 적은 값: 견줄 글자와 숫자. 날짜 열에서는 날짜도 숫자로 바꾼다. */
   function term(s, date) {
-    const t = s.trim().toLowerCase(), x = t.replace(/[,₩$\s원]/g, ''), day = date && t.match(/^(\d{4})[-./](\d{1,2})[-./](\d{1,2})$/);
-    const n = day ? Date.UTC(day[1], day[2] - 1, day[3]) / 864e5 + 25569 - (v.d1904 ? 1462 : 0) : /^[-+]?[\d.]+%$/.test(x) ? +(parseFloat(x) / 100).toPrecision(12) : x ? +x : NaN;
+    const t = s.trim().toLowerCase(), x = t.replace(/[,₩$\s원]/g, ''), day = date && t.match(/^(\d{4})[-./] ?(0?[1-9]|1[0-2])[-./] ?([0-2]?\d|3[01])\.?(?:\s+(\d{1,2}):(\d\d)(?::(\d\d))?)?$/);
+    const n = day ? Date.UTC(day[1], day[2] - 1, day[3], day[4] ?? 0, day[5] ?? 0, day[6] ?? 0) / 864e5 + 25569 - (v.d1904 ? 1462 : 0) : /^[-+]?[\d.]+%$/.test(x) ? +(parseFloat(x) / 100).toPrecision(12) : x ? +x : NaN;
     return { t, n: Number.isFinite(n) ? n : null };
   }
+
+  /** 견줄 때 쓰는 수. CSV의 날짜와 비율은 글자로 오므로 여기서 읽는다. */
+  const numOf = k => k?.[4] ?? (v.csv && /%$|^\d{4}[-./] ?\d{1,2}[-./]/.test(k?.[2]) ? term(k[2], true).n : null);
 
   const collate = new Intl.Collator('ko').compare;
   const byText = list => list.sort(list.length < 30000 ? collate : undefined);
@@ -220,9 +230,9 @@ export async function bookView(el, v, d) {
     for (let r = t.at[0] + 1; r <= t.at[2]; r++) if (!gone[r]) rows.push(r);
     const kind = new Uint8Array(rows.length), key = new Float64Array(rows.length), words = new Map();
     rows.forEach((r, i) => {
-      const k = val(r, c);
-      kind[i] = !k?.[2] ? 3 : k[4] != null ? 0 : k[3] === 2 ? 2 : 1;
-      if (!kind[i]) key[i] = k[4];
+      const k = val(r, c), n = numOf(k);
+      kind[i] = !k?.[2] ? 3 : n != null ? 0 : k[3] === 2 ? 2 : 1;
+      if (!kind[i]) key[i] = n;
       else if (kind[i] < 3) { let w = words.get(k[2]); if (w == null) words.set(k[2], w = words.size); key[i] = w; }
     });
     const place = new Float64Array(words.size);
@@ -337,9 +347,9 @@ export async function bookView(el, v, d) {
     let date = false, n = 0, word = 0;
     for (let r = t.at[0] + 1; r <= t.at[2]; r++) {
       if (S.hidR.has(r) || !passes(t, r, c)) continue;
-      const k = val(r, c), x = k?.[2] ?? '', had = all.get(x);
-      if (had) had.n++; else all.set(x, { n: 1, v: k?.[4] });
-      if (k?.[4] != null) { n++; date ||= v.fmts?.[k[1]] < 0; } else if (x) word++;
+      const k = val(r, c), x = k?.[2] ?? '', had = all.get(x), num = numOf(k);
+      if (had) had.n++; else all.set(x, { n: 1, v: num });
+      if (num != null) { n++; date ||= v.fmts?.[k[1]] < 0 || k[4] == null && !x.endsWith('%'); } else if (x) word++;
     }
     const nums = [], words = [];
     for (const [x, o] of all) if (x) o.v != null ? nums.push([o.v, x]) : words.push(x);
@@ -452,11 +462,11 @@ export async function bookView(el, v, d) {
     h.title = '눌러서 볼 시트를 고릅니다';
   }
   function showRows() { S.hidR.clear(); S.shown = true; for (const t of S.tb) t.on = []; refresh(); }
-  function showCols() { S.bare = true; for (const [c, w] of S.hidC) S.w[c] = w; S.hidC.clear(); refresh(); }
+  function showCols() { S.bare = true; for (const [c, w] of S.hidC) S.w[c] = w; S.hidC.clear(); S.mineC = null; refresh(); }
   const showAll = () => { for (const t of S.tb) t.f.clear(); showRows(); showCols(); };
   function hideCols() {
     const [, b, , d] = grown();
-    for (let c = b; c <= d; c++) if (S.w[c]) { S.hidC.set(c, S.w[c]); S.w[c] = 0; }
+    for (let c = b; c <= d; c++) if (S.w[c]) { S.hidC.set(c, S.w[c]); S.w[c] = 0; (S.mineC ??= new Set()).add(c); }
     S.sel = [S.sel[0], b, S.sel[0], b];
     S.whole = null;
     refresh();
@@ -479,8 +489,10 @@ export async function bookView(el, v, d) {
     [S.fr, S.fc] = held();
     return u;
   }
+  /** 창을 채우려면 칸이 더 있어야 하는가. 남은 열이 모두 숨어 있으면 더 채울 것이 없다. */
+  const short = () => S.nc < COLS && S.xs[S.nc] < sc.clientWidth / z || S.n < S.most && S.ys[S.n] < sc.clientHeight / z;
   function build() {
-    if (S.xs[S.nc] < sc.clientWidth / z || S.ys[S.n] < sc.clientHeight / z) measure();
+    if (short()) measure();
     const u = pin(), { fr, fc, xs, ys } = S;
     const W = xs[S.nc] + HW, H = ys[S.n] + HH, fw = xs[fc] + HW, fh = ys[fr] + HH;
     sc.innerHTML = `<div class="cv" style="width:${W}px;height:${H}px;zoom:${z};--z:${z};--u:${u}">
@@ -495,7 +507,8 @@ export async function bookView(el, v, d) {
     });
     for (const g of S.drawings) {
       const p = place(g);
-      if (p) layers[(p.i < fr ? 1 : 0) + (p.c < fc ? 2 : 0)].draw.insertAdjacentHTML('beforeend', `<div class="dr" style="left:${p.x + HW}px;top:${p.y + HH}px;width:${g.w}px;height:${g.h}px">${g.html}</div>`);
+      // 틀 고정 선에 걸친 그림은 걸친 쪽마다 넣고, 저마다 제 몫만 보인다.
+      if (p) for (const l of layers) if ((l.top ? p.y < ys[fr] : p.y + Math.max(1, g.h) > ys[fr]) && (l.left ? p.x < xs[fc] : p.x + Math.max(1, g.w) > xs[fc])) l.draw.insertAdjacentHTML('beforeend', `<div class="dr" style="left:${p.x + HW}px;top:${p.y + HH}px;width:${g.w}px;height:${g.h}px">${g.html}</div>`);
     }
     sc.scrollTo(S.left, S.top);
     paint();
@@ -512,7 +525,7 @@ export async function bookView(el, v, d) {
   function paint() {
     if (!S || !layers.length || !sc.clientWidth) return;
     const { fr, fc } = S;
-    if (S.xs[S.nc] < sc.clientWidth / z || S.ys[S.n] < sc.clientHeight / z || String(held()) !== String([fr, fc])) { S.top = sc.scrollTop; S.left = sc.scrollLeft; return build(); }
+    if (short() || String(held()) !== String([fr, fc])) { S.top = sc.scrollTop; S.left = sc.scrollLeft; return build(); }
     const x = sc.scrollLeft / z, y = sc.scrollTop / z, w = sc.clientWidth / z, h = sc.clientHeight / z;
     // 여유분을 두고 그려서 짧은 스크롤에는 다시 그리지 않는다.
     const r0 = Math.max(fr, find(S.ys, y + S.ys[fr])), r1 = find(S.ys, y + h), c0 = Math.max(fc, find(S.xs, x + S.xs[fc])), c1 = find(S.xs, x + w);
@@ -532,7 +545,7 @@ export async function bookView(el, v, d) {
   function cells(r0, r1, c0, c1) {
     if (r1 < r0 || c1 < c0) return '';
     const { xs, ys } = S, o = [], y0 = ys[r0] + HH, y1 = ys[r1 + 1] + HH, x0 = xs[c0] + HW, x1 = xs[c1 + 1] + HW;
-    for (let c = c0; c <= c1; c++) if (S.colS[c]) o.push(`<i class="c s${S.colS[c]}" style="left:${xs[c] + HW}px;top:${y0}px;width:${xs[c + 1] - xs[c]}px;height:${y1 - y0}px"></i>`);
+    for (let c = c0; c <= c1; c++) if (S.colS[c] && xs[c + 1] > xs[c]) o.push(`<i class="c s${S.colS[c]}" style="left:${xs[c] + HW}px;top:${y0}px;width:${xs[c + 1] - xs[c]}px;height:${y1 - y0}px"></i>`);
     if (S.grid) {
       for (let c = c0; c <= c1; c++) if (xs[c + 1] > xs[c]) o.push(`<i class="gl" style="left:${xs[c + 1] + HW - 1}px;top:${y0}px;width:1px;height:${y1 - y0}px"></i>`);
       for (let i = r0; i <= r1; i++) o.push(`<i class="gl" style="top:${ys[i + 1] + HH - 1}px;left:${x0}px;height:1px;width:${x1 - x0}px"></i>`);
@@ -541,10 +554,13 @@ export async function bookView(el, v, d) {
     for (let i = r0; i <= r1; i++) {
       const r = R(i), row = S.rows.get(r);
       if (!row) continue;
-      // 왼쪽 화면 밖에서 넘쳐 들어오는 글자를 위해 조금 앞에서부터 본다.
-      for (let j = from(row, Math.max(0, c0 - 12)), k; (k = row[j]) && k[0] <= c1; j++) if (xs[k[0] + 1] > xs[k[0]]) {
-        const c = k[0];
+      // 화면 밖에서 넘쳐 들어오는 글자를 위해 양옆을 조금 더 본다. "선택 영역의 가운데로"는 글자가 든 첫 칸까지 거슬러 간다.
+      let j = from(row, Math.max(0, c0 - 12)), k;
+      while (j && across[row[j]?.[1]] && !row[j][2]) j--;
+      for (; (k = row[j]) && k[0] <= c1 + 12; j++) if (xs[k[0] + 1] > xs[k[0]]) {
+        const c = k[0], out = c < c0 ? 'r' : c > c1 && 'l';
         const m = S.over.size && S.over.get(i * COLS + c);
+        if (out && (m || !shape(i, r, c, k, xs[c + 1] - xs[c])[out])) continue;
         if (m) { if (i !== m[0] || c !== m[1]) o.push(`<i class="c s${k[1]} ov" style="${box(i, c, i, c)}"></i>`); }
         else o.push(one(i, r, c, k));
       }
@@ -569,29 +585,40 @@ export async function bookView(el, v, d) {
 
   function one(i, r, c, k, m) {
     const [, s, text, kind, , , css, html] = k, w = S.xs[(m ? m[3] : c) + 1] - S.xs[c];
-    const { t, max } = shape(i, r, c, k, w, m), spill = max ? ` style="max-width:${max}px"` : '';
+    const g = shape(i, r, c, k, w, m), t = g.t, spill = spread(g);
     const l = S.links[`${r},${c}`], bar = css?.includes('background-image'), fill = filled[s] || css?.includes('background:');
     let own = css ? tune(css) : '';
     // 데이터 막대는 종이 위에 얹혀 있어 어두운 종이에서는 막대도 어두워야 글자가 읽힌다.
     if (bar && dark()) own = own.replace(/(gradient\()(#\w+)/, '$1color-mix(in oklab, $2 45%, var(--paper))');
-    return `<div class="c s${s} k${kind}${fill ? ' fl' : ''}${spill ? ' sp1' : ''}${m ? S.grid && !bar ? ' mm gr' : ' mm' : ''}${l ? ' lk' : ''}${marks?.has(r * COLS + c) ? ' hit' : ''}" style="${box(i, c, m ? m[2] : i, m ? m[3] : c)};${esc(own)}">${t ? `<span${spill}>${html ? (wraps[s] ? html : html.replace(/\n/g, ' ')).replace(/style="[^"]*"/g, x => x.replace(/(["; ])color:/g, '$1--fc:')) : esc(t)}</span>` : ''}</div>`;
+    return `<div class="c s${s} k${kind}${fill ? ' fl' : ''}${spill ? ' sp1' : ''}${m ? S.grid && !bar ? ' mm gr' : ' mm' : ''}${l ? ' lk' : ''}${marks?.has(r * COLS + c) ? ' hit' : ''}" style="${box(i, c, m ? m[2] : i, m ? m[3] : c)};${esc(own)}${spill}">${t ? `<span${shifted(g)}>${html ? (wraps[s] ? html : html.replace(/\n/g, ' ')).replace(/style="[^"]*"/g, x => x.replace(/(["; ])color:/g, '$1--fc:')) : esc(t)}</span>` : ''}</div>`;
   }
-  /** 칸에 들어갈 글자와, 옆 칸으로 넘쳐 보일 폭 */
+  /** 칸에 들어갈 글자와, 엑셀처럼 빈 옆 칸으로 넘쳐 보일 폭(왼쪽 l, 오른쪽 r). more는 "선택 영역의 가운데로" 맞춘 글자가 더 쓰는 오른쪽 칸들의 폭이다. */
   function shape(i, r, c, k, w, m) {
-    let [, s, text, kind, , , css] = k;
-    if (!text || wraps[s]) return { t: text };
+    const [, s, , kind] = k;
+    let text = k[2];
+    // 숫자는 줄 바꿈을 켜도 나누지 않는다. 나누면 뒤쪽 자리만 보여 다른 수로 읽힌다.
+    if (!text || wraps[s] && (kind !== 1 || text.includes('\n'))) return { t: text };
+    w -= pads[s];
     // 줄 바꿈을 켜지 않은 칸은 엑셀처럼 한 줄로 보인다.
     text = text.replace(/\s*\n\s*/g, ' ');
-    if (kind === 1) return { t: fitNumber(k, w) };
-    if (m || aligned[s]) return { t: text };
-    // 오른쪽 칸이 비어 있으면 엑셀처럼 글자가 넘쳐 보인다.
-    let e = c + 1;
-    const row = S.rows.get(r);
-    while (e < S.nc && e < c + 40 && !pickCell(row, e)?.[2] && !(S.over.size && S.over.get(i * COLS + e))) e++;
-    return { t: text, max: e > c + 1 ? S.xs[e] - S.xs[c] - 4 : 0 };
+    if (m || upright[s]) return { t: kind === 1 && !upright[s] ? fitNumber(k, w) : text };
+    const row = S.rows.get(r), free = e => e >= 0 && e < S.nc && !pickCell(row, e)?.[2] && !(S.over.size && S.over.get(i * COLS + e));
+    let a = c, e = c + 1;
+    if (across[s]) while (across[pickCell(row, e)?.[1]] && free(e)) e++;
+    const more = e > c + 1 ? S.xs[e] - S.xs[c + 1] : 0;
+    if (kind === 1) return { t: fitNumber(k, w + more), r: more, more };
+    // 넉넉히 들어가는 글자는 옆 칸을 살피지 않는다. 채우기 맞춤은 넘치지 않는다.
+    if (aligned[s] === 'fill' || !k[7] && wide(s, text) * 1.2 + 8 < w + more) return { t: text, r: more, more };
+    const to = aligned[s] ?? (kind === 2 ? 'center' : 'flex-start');
+    if (to !== 'flex-end') while (e < c + 40 && free(e)) e++;
+    if (to !== 'flex-start') while (a > c - 40 && free(a - 1)) a--;
+    return { t: text, l: S.xs[c] - S.xs[a], r: S.xs[e] - S.xs[c + 1], more };
   }
+  // 글자는 제자리에 두고 보이는 테두리만 넓힌다. 글자가 있는 옆 칸에는 닿지 않게 2px을 남긴다.
+  const spread = ({ l = 0, r = 0 }) => l > 2 || r > 2 ? `;clip-path:inset(0 ${Math.min(0, 2 - r)}px 0 ${Math.min(0, 2 - l)}px)` : '';
+  const shifted = ({ more }) => more ? ` style="margin-left:${more}px"` : '';
 
-  /** 칸보다 긴 숫자: 일반 형식은 소수를 줄이고, 그래도 넘치면 ###. */
+  /** 칸보다 긴 숫자: 일반 형식은 소수를 줄이고 지수로 적어 보고, 그래도 넘치면 ###. */
   const widths = new Map();
   let last;
   function fitNumber([, s, text, , n], w) {
@@ -599,9 +626,16 @@ export async function bookView(el, v, d) {
     const fits = t => { const k = s + t.replace(/\d/g, '0'); let x = widths.get(k); if (x == null) widths.set(k, x = ctx.measureText(t).width); return x <= w - 4; };
     if (fits(text)) return text;
     // 소수는 일반 형식만 줄인다. CSV는 형식이 없어 파일에 적힌 그대로 둔다.
-    if (general(s)) for (let p = Math.min(9, text.split('.')[1]?.length ?? 0) - 1; p >= 0; p--) {
-      const t = String(+n.toFixed(p));
-      if (/^-?[\d.]+$/.test(text) && fits(t)) return t;
+    if (general(s)) {
+      for (let p = Math.min(9, text.split('.')[1]?.length ?? 0) - 1; p >= 0; p--) {
+        const t = String(+n.toFixed(p));
+        if (/^-?[\d.]+$/.test(text) && +t && fits(t)) return t;
+      }
+      for (let p = 5; p >= 0; p--) {
+        const t = n.toExponential(p).replace(/\.?0*e(.)(\d+)/, (_, a, b) => 'E' + a + b.padStart(2, '0'));
+        if (fits(t)) return t;
+      }
+      if (Math.abs(n) < .5 && fits('0')) return '0';
     }
     return '#'.repeat(Math.max(1, Math.floor((w - 4) / ctx.measureText('#').width)));
   }
@@ -706,6 +740,8 @@ export async function bookView(el, v, d) {
     if (c >= fc && S.whole !== 'row') x = middle && (x > x0 || x < x1) ? (x0 + x1) / 2 : Math.min(x0, Math.max(x, x1));
     if (x !== sc.scrollLeft || y !== sc.scrollTop) sc.scrollTo({ left: x, top: y });
   }
+  /** 열이 모두 숨어 보이지 않는 칸인가 */
+  const thin = (i, c, m = S.over.get(i * COLS + c)) => S.xs[(m ? m[3] : c) + 1] === S.xs[m ? m[1] : c];
   /** 칸이 창에서 차지하는 자리 */
   function spot(i, c, m = S.over.get(i * COLS + c)) {
     const r = sc.getBoundingClientRect(), { xs, ys } = S, dx = c < S.fc ? 0 : sc.scrollLeft, dy = i < S.fr ? 0 : sc.scrollTop;
@@ -796,8 +832,10 @@ export async function bookView(el, v, d) {
     const i = name ? v.sheets.findIndex(s => s.toLowerCase() === name) : at, c = m ? colNo(m[3]) : 0, r = m ? m[4] - 1 : 0;
     if (!m || i < 0 || c >= COLS || r < 0 || r >= ROWS) return toast(`'${text}' 자리를 찾지 못했습니다`, { key: 'jump' });
     if (i !== at) await open(i);
-    if (I(r) < 0) return toast(`${r + 1}행은 지금 숨어 있습니다`, { key: 'jump', act: ['모두 보이기', () => { showAll(); jump(ref(r, c)); }] });
-    S.sel = [I(r), c, I(r), c].map((k, j) => clamp(k, 0, (j % 2 ? S.nc : S.n) - 1));
+    if (c >= S.nc || I(r) >= S.n) return toast(`'${text}' 자리를 찾지 못했습니다`, { key: 'jump' });
+    const lost = I(r) < 0 ? `${r + 1}행` : thin(I(r), c) && `${colName(c)}열`;
+    if (lost) return toast(`${lost}은 지금 숨어 있습니다`, { key: 'jump', act: ['모두 보이기', () => { showAll(); jump(ref(r, c)); }] });
+    S.sel = [I(r), c, I(r), c];
     S.whole = null;
     select(true, true);
   }
@@ -835,7 +873,7 @@ export async function bookView(el, v, d) {
     let [r, cc] = grow ? [S.sel[2], S.sel[3]] : [S.sel[0], S.sel[1]];
     if (k === 'Home') { [r, cc] = grow ? [c ? 0 : r, 0] : [c ? S.fr : r, c ? S.fc : 0]; if (c) sc.scrollTo(0, 0); }
     else if (k === 'End') [r, cc] = [c ? maxR : r, S.maxC];
-    else if (!mv || k === 'Tab' && (e.shiftKey ? cc <= 0 : cc >= S.nc - 1)) return;
+    else if (!mv || k === 'Tab' && (e.shiftKey ? !S.xs[cc] : S.xs[(S.over.get(r * COLS + cc)?.[3] ?? cc) + 1] === S.xs[S.nc])) return;
     else {
       const m = !grow && S.over.get(r * COLS + cc);
       if (m) { if (mv[0] > 0) r = m[2]; if (mv[1] > 0) cc = m[3]; }
@@ -853,9 +891,12 @@ export async function bookView(el, v, d) {
       } else do go(); while (ok() && (S.xs[cc + 1] === S.xs[cc] || S.over.size && stuck()));
       r = clamp(r, 0, S.n - 1);
       cc = clamp(cc, 0, S.nc - 1);
-      const m2 = S.over.get(r * COLS + cc);
-      if (m2 && !grow) [r, cc] = m2;
     }
+    // 숨은 열에 서면 고른 칸이 보이지 않으므로 가까운 보이는 열로 옮긴다.
+    while (cc > 0 && thin(r, cc)) cc--;
+    while (cc < S.nc - 1 && thin(r, cc)) cc++;
+    const m2 = S.over.get(r * COLS + cc);
+    if (m2 && !grow) [r, cc] = m2;
     if (!grow) S.whole = null;
     S.found = false;
     S.sel = grow ? [S.sel[0], S.sel[1], r, cc] : [r, cc, r, cc];
@@ -889,9 +930,9 @@ export async function bookView(el, v, d) {
       for (let j = from(row, b), k; (k = row[j]) && k[0] <= d; j++) {
         const [c, s, text] = k, was = most.get(c);
         // 가장 넓은 글자로만 채워도 지금 너비를 넘지 못하는 칸은 재지 않는다.
-        if (was == null || !text || (text.length * (sizes[s] ?? 15) * 1.1 + 20) <= was || S.own.size && S.own.has(r * COLS + c)) continue;
-        let w = Math.max(...(wraps[s] && text.includes('\n') ? text.split('\n') : [text]).map(t => wide(s, t))) + (heads.has(r) ? 18 : 0);
-        if (wraps[s]) w = Math.min(w, S.w[c] - 9);
+        if (was == null || !text || (text.length * (sizes[s] ?? 15) * 1.1 + 20 + pads[s]) <= was || S.own.size && S.own.has(r * COLS + c)) continue;
+        let w = Math.max(...(wraps[s] && text.includes('\n') ? text.split('\n') : [text]).map(t => wide(s, t))) + pads[s] + (heads.has(r) ? 18 : 0);
+        if (wraps[s] && k[3] !== 1) w = Math.min(w, S.w[c] - 9);
         if (w > was) most.set(c, w);
       }
     });
@@ -1013,10 +1054,8 @@ export async function bookView(el, v, d) {
     const k = e.target.closest?.('.c');
     if (k && k.title === '' && !k.dataset.seen) {
       k.dataset.seen = 1;
-      // 옆 칸으로 넘쳐 나온 글자 위라면 그 글자의 칸을 찾아간다.
-      const t = k.firstElementChild, r = over && R(over[0]);
-      let c = over?.[1], full;
-      while (c >= 0 && !(full = val(r, c)?.[2])) c--;
+      // 옆 칸으로 넘쳐 나온 글자 위일 수 있어 가리킨 자리가 아니라 그려진 자리에서 칸을 찾는다.
+      const t = k.firstElementChild, full = over && val(R(over[0]), find(S.xs, parseFloat(k.style.left) - HW + 1.5))?.[2];
       if (t && full && (t.scrollWidth > k.clientWidth - 2 || t.offsetHeight > k.clientHeight + 4 || t.scrollWidth > t.clientWidth + 1 || /^#+$/.test(t.textContent))) k.title = full.slice(0, 1500);
     }
   };
@@ -1252,10 +1291,10 @@ export async function bookView(el, v, d) {
             if (m && done.has(m)) return '';
             if (m) done.add(m);
             const r0 = m ? m[4] ?? m[0] : r, k = cell(r0, m ? m[1] : c) ?? [c, S.colS[c] ?? 0, '', 0], w = m ? cols.filter(x => x >= c && x <= m[3]) : [c], hgt = S.ys[(m ? Math.min(m[2], lastI) : i) + 1] - S.ys[i];
-            const { t, max } = shape(i, r, c, k, w.reduce((n, c) => n + S.w[c], 0), m), css = k[6] ? esc(k[6]) : '';
+            const g = shape(i, r, c, k, w.reduce((n, c) => n + S.w[c], 0), m), { t } = g, spill = spread(g), css = k[6] ? esc(k[6]) : '';
             const hung = own.map(x => `<div class="dr" style="left:${x.p.x - S.xs[c]}px;top:${x.p.y - S.ys[i]}px;width:${x.g.w}px;height:${x.g.h}px">${x.g.html}</div>`).join('');
             own = [];
-            return `<td class="s${k[1]}" style="${css}"${m ? ` colspan="${w.length}" rowspan="${Math.min(m[2], lastI) - i + 1}"` : ''}><div class="c s${k[1]} k${k[3]}${max ? ' sp1' : ''}" style="${css}height:${hgt}px">${t ? `<span${max ? ` style="max-width:${max}px"` : ''}>${k[7] ?? esc(t)}</span>` : ''}</div>${hung}</td>`;
+            return `<td class="s${k[1]}" style="${css}"${m ? ` colspan="${w.length}" rowspan="${Math.min(m[2], lastI) - i + 1}"` : ''}><div class="c s${k[1]} k${k[3]}${spill ? ' sp1' : ''}" style="${css}height:${hgt}px${spill}">${t ? `<span${shifted(g)}>${k[7] ?? esc(t)}</span>` : ''}</div>${hung}</td>`;
           }).join('')}</tr>`;
         };
       };
@@ -1297,7 +1336,7 @@ export async function bookView(el, v, d) {
     zoomBy: (k, x, y) => { const r = sc.getBoundingClientRect(); wheel.k *= k; wheel.x = x - r.left; wheel.y = y - r.top; turn(); },
     resize: paint, shown: paint,
     focus: () => sc.focus({ preventScroll: true }),
-    destroy: () => { removeEventListener('prefs', tone); d.hold = { ...hold }; cache.forEach((s, i) => { d.hold[i] = { tb: s.tb, shown: s.shown, bare: s.bare }; }); },
+    destroy: () => { removeEventListener('prefs', tone); d.hold = { ...hold }; cache.forEach((s, i) => { d.hold[i] = { tb: s.tb, shown: s.shown, bare: s.bare, hid: s.mineC }; }); },
     find: finder, print, goto: goTo,
     state: () => { const i = find(S.ys, sc.scrollTop / z + S.ys[S.fr]); return { at, z, sel: S.sel.map((k, j) => j % 2 ? k : R(k)), whole: S.whole, y: [R(i), sc.scrollTop / z + S.ys[S.fr] - S.ys[i]], x: sc.scrollLeft / z, sheets: mine, read }; },
     restore: s => {

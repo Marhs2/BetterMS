@@ -68,6 +68,9 @@ struct Cell {
     css: String,
 }
 
+/// 차트가 가리키는 시트의 값: 시트 번호 → (행, 열) → (값, 스타일)
+type Values = HashMap<usize, HashMap<(u32, u32), (String, usize)>>;
+
 /// `<sheetData>`에서 읽은 것
 #[derive(Default)]
 struct Part {
@@ -242,7 +245,7 @@ impl Book {
         let digit = self.styles.digit;
         let px = |w: f64| (w * digit + 0.5).floor();
         let def_w = fmt.and_then(|f| f.num("defaultColWidth")).map_or(px(8.43) + 5.0, px);
-        let def_h = fmt.and_then(|f| f.num("defaultRowHeight")).map_or(20.0, |h| (h * 4.0 / 3.0).round());
+        let def_h = fmt.and_then(|f| f.num("defaultRowHeight")).filter(|h| *h > 0.0).map_or(20.0, |h| (h * 4.0 / 3.0).round());
         // [처음, 끝, 폭, 스타일, 숨었다면 원래 폭]
         let cols: Vec<(u32, u32, f64, usize, Option<f64>)> = x
             .c("cols")
@@ -275,6 +278,9 @@ impl Book {
                 tables.extend(tb.c("autoFilter").and_then(filter));
             }
         }
+        if !cells.is_sorted_by_key(|c| (c.r, c.c)) {
+            cells.sort_by_key(|c| (c.r, c.c));
+        }
         self.conditionals(&x, &mut cells);
         let mut links: HashMap<String, String> = HashMap::new();
         // 넓은 범위에 건 링크는 이만큼(바이트)까지만 칸마다 옮겨 적는다.
@@ -306,9 +312,6 @@ impl Book {
             .map(|r| self.drawings(&r.target, &col_x, &row_y))
             .unwrap_or_default();
 
-        if !cells.is_sorted_by_key(|c| (c.r, c.c)) {
-            cells.sort_by_key(|c| (c.r, c.c));
-        }
         let (max_r, max_c) = cells.iter().fold((0, 0), |m, c| (m.0.max(c.r), m.1.max(c.c)));
         let rows = lines(&cells);
         let setup = x.c("pageSetup");
@@ -346,7 +349,11 @@ impl Book {
     /// 숫자들을 어떤 셀의 표시 형식으로 적는다. 화면 아래의 합계와 평균이 쓴다.
     pub fn format(&self, style: usize, nums: &[f64]) -> Vec<String> {
         let code = self.styles.codes.get(style).unwrap_or(&self.styles.codes[0]);
-        nums.iter().map(|n| code.format(*n, self.date1904).0.trim().to_string()).collect()
+        // 9:30 스무 개의 합계는 22:00이 아니라 190:00이다. 모두 한 바퀴를 넘으면 시각만 보이는 날짜이므로 형식대로 둔다.
+        let over = |n: f64, lap: f64| (n * 86_400.0).round() >= lap;
+        let long = code.turn.filter(|t| nums.iter().any(|n| !over(*n, t.0))).map(|t| (t.0, numfmt::Code::new(t.1)));
+        let pick = |n: f64| long.as_ref().filter(|l| over(n, l.0)).map_or(code, |l| &l.1);
+        nums.iter().map(|n| pick(*n).format(*n, self.date1904).0.trim().to_string()).collect()
     }
 
     fn cell(&self, c: &El, r: u32, col: u32) -> Option<Cell> {
@@ -618,9 +625,21 @@ impl Book {
         }
     }
 
-    /// 조건부 서식 중 수식 계산이 필요 없는 규칙. 맞는 셀마다 (자리, 셀, 입힐 모양)을 넘긴다.
+    /// 조건부 서식 중 수식 계산이 필요 없는 규칙. 맞는 셀마다 (자리, 셀, 입힐 모양)을 넘긴다. 셀은 행 차례로 놓여 있어야 한다.
     fn conditional(&self, rule: &El, ranges: &[[u32; 4]], cells: &mut [Cell], mut paint: impl FnMut(usize, &mut Cell, &str)) {
-        let hit = |c: &Cell| ranges.iter().any(|g| (g[0]..=g[2]).contains(&c.r) && (g[1]..=g[3]).contains(&c.c));
+        // 규칙이 잘게 나뉜 파일이 많아 덮는 행만 본다.
+        let mut at: Vec<usize> = vec![];
+        for g in ranges {
+            let rows = cells.partition_point(|c| c.r < g[0])..cells.partition_point(|c| c.r <= g[2]);
+            at.extend(rows.filter(|i| (g[1]..=g[3]).contains(&cells[*i].c)));
+            // 같은 범위를 수천 번 적은 파일이 메모리를 다 쓰지 못하게 한다.
+            if at.len() > 2 * cells.len() {
+                at.sort_unstable();
+                at.dedup();
+            }
+        }
+        at.sort_unstable();
+        at.dedup();
         let dxf = rule.num("dxfId").and_then(|i| self.styles.dxfs.get(i as usize)).map_or("", String::as_str);
         let args: Vec<&str> = rule.cs("formula").map(|f| f.text.trim()).collect();
         match rule.a("type").unwrap_or("") {
@@ -628,7 +647,8 @@ impl Book {
                 let arg = |i: usize| args.get(i).and_then(|s| num(s));
                 let op = rule.a("operator").unwrap_or("equal");
                 let word = args.first().and_then(|s| s.strip_prefix('"')?.strip_suffix('"'));
-                for (i, c) in cells.iter_mut().enumerate().filter(|(_, c)| hit(c)) {
+                for i in at {
+                    let c = &mut cells[i];
                     let ok = match (c.num, arg(0), word) {
                         (Some(v), Some(a), _) => match op {
                             "greaterThan" => v > a,
@@ -651,7 +671,8 @@ impl Book {
             }
             k @ ("containsText" | "notContainsText" | "beginsWith" | "endsWith") => {
                 let want = rule.a("text").unwrap_or("").to_lowercase();
-                for (i, c) in cells.iter_mut().enumerate().filter(|(_, c)| hit(c)) {
+                for i in at {
+                    let c = &mut cells[i];
                     let t = c.text.to_lowercase();
                     let ok = match k {
                         "containsText" => t.contains(&want),
@@ -666,7 +687,7 @@ impl Book {
             }
             k @ ("colorScale" | "dataBar") => {
                 let Some(def) = rule.c(k) else { return };
-                let mut v: Vec<f64> = cells.iter().filter(|c| hit(c)).filter_map(|c| c.num).collect();
+                let mut v: Vec<f64> = at.iter().filter_map(|i| cells[*i].num).collect();
                 v.sort_by(f64::total_cmp);
                 let (Some(&lo), Some(&hi)) = (v.first(), v.last()) else { return };
                 let stop = |o: &El| {
@@ -684,7 +705,8 @@ impl Book {
                 if stops.len() < 2 || colors.is_empty() || (k == "colorScale" && colors.len() != stops.len()) {
                     return;
                 }
-                for (i, c) in cells.iter_mut().enumerate().filter(|(_, c)| hit(c)) {
+                for i in at {
+                    let c = &mut cells[i];
                     let Some(n) = c.num else { continue };
                     if k == "dataBar" {
                         let (a, b) = (stops[0].min(0.0f64.min(lo)), stops[1]);
@@ -698,12 +720,51 @@ impl Book {
                     }
                 }
             }
+            k @ ("top10" | "aboveAverage") => {
+                let mut v: Vec<f64> = at.iter().filter_map(|i| cells[*i].num).collect();
+                if v.is_empty() {
+                    return;
+                }
+                let len = v.len() as f64;
+                let (edge, low, same) = if k == "top10" {
+                    v.sort_by(f64::total_cmp);
+                    let (rank, low) = (rule.num("rank").unwrap_or(10.0), is_true(rule.a("bottom")));
+                    let n = if is_true(rule.a("percent")) { len * rank / 100.0 } else { rank }.clamp(1.0, len) as usize;
+                    (v[if low { n - 1 } else { v.len() - n }], low, true)
+                } else {
+                    let (mean, low) = (v.iter().sum::<f64>() / len, matches!(rule.a("aboveAverage"), Some("0" | "false")));
+                    let far = (v.iter().map(|n| (n - mean).powi(2)).sum::<f64>() / len).sqrt() * rule.num("stdDev").unwrap_or(0.0);
+                    (if low { mean - far } else { mean + far }, low, is_true(rule.a("equalAverage")))
+                };
+                // 평균을 내며 생긴 끝자리 오차는 같은 값으로 본다.
+                let hit = |n: f64| if (n - edge).abs() <= edge.abs() * 1e-14 { same } else { (n < edge) == low };
+                for i in at {
+                    let c = &mut cells[i];
+                    if c.num.is_some_and(hit) {
+                        paint(i, c, dxf);
+                    }
+                }
+            }
+            k @ ("duplicateValues" | "uniqueValues") => {
+                let key = |c: &Cell| c.num.map_or_else(|| c.text.to_lowercase(), |n| n.to_string());
+                let mut seen: HashMap<String, u32> = HashMap::new();
+                at.retain(|i| !cells[*i].text.is_empty());
+                for i in &at {
+                    *seen.entry(key(&cells[*i])).or_default() += 1;
+                }
+                for i in at {
+                    let c = &mut cells[i];
+                    if (seen[&key(c)] > 1) == (k == "duplicateValues") {
+                        paint(i, c, dxf);
+                    }
+                }
+            }
             _ => {}
         }
     }
 
     /// 캐시가 없는 차트 참조(`numRef`·`strRef`)에 시트의 현재 값을 넣는다.
-    fn fill_refs(&self, x: &mut El, sheets: &mut HashMap<usize, HashMap<(u32, u32), String>>) {
+    fn fill_refs(&self, x: &mut El, sheets: &mut Values) {
         if !matches!(x.name.as_str(), "numRef" | "strRef") {
             return x.kids.iter_mut().for_each(|k| self.fill_refs(k, sheets));
         }
@@ -719,7 +780,9 @@ impl Book {
             let _ = parse_each(&text, "c", |c| {
                 if let Some((r, col)) = c.a("r").and_then(parse_ref) {
                     if let Some(v) = self.cell(&c, r - 1, col) {
-                        m.insert((v.r, v.c), v.num.map_or(v.text, |n| n.to_string()));
+                        // 차트는 날짜를 1900년부터 센다.
+                        let days = if self.date1904 && self.styles.codes[v.s].day { 1462.0 } else { 0.0 };
+                        m.insert((v.r, v.c), (v.num.map_or(v.text, |n| (n + days).to_string()), v.s));
                     }
                 }
             });
@@ -727,12 +790,14 @@ impl Book {
         });
         let n = ((r2 - r1 + 1) as usize * (c2 - c1 + 1) as usize).min(MAX_ROW as usize);
         let at = |i: usize| (r1 + i as u32 / (c2 - c1 + 1), c1 + i as u32 % (c2 - c1 + 1));
+        let word = |name: &str, text: &str| El { name: name.into(), text: text.into(), ..El::default() };
         let mut kids = vec![El::new("ptCount", &[("val", &n.to_string())], vec![])];
-        kids.extend((0..n).filter_map(|i| {
-            let v = El { name: "v".into(), text: cells.get(&at(i))?.clone(), ..El::default() };
-            Some(El::new("pt", &[("idx", &i.to_string())], vec![v]))
-        }));
+        kids.extend((0..n).filter_map(|i| Some(El::new("pt", &[("idx", &i.to_string())], vec![word("v", &cells.get(&at(i))?.0)]))));
         let kind = if x.name == "numRef" { "numCache" } else { "strCache" };
+        // 날짜 축이 46023처럼 보이지 않게 첫 값의 표시 형식도 넣는다.
+        if let Some(c) = (0..n).find_map(|i| cells.get(&at(i)).filter(|c| num(&c.0).is_some())).filter(|_| kind == "numCache") {
+            kids.push(word("formatCode", &self.styles.codes[c.1].src));
+        }
         x.kids.push(El::new(kind, &[], kids));
     }
 
@@ -1004,9 +1069,12 @@ impl Styles {
             css += &border(&get(&borders, "borderId"), theme);
             if let Some(a) = xf.c("alignment") {
                 css += match a.a("horizontal") {
-                    Some("center" | "centerContinuous") => "justify-content:center;text-align:center;",
+                    Some("center") => "justify-content:center;text-align:center;",
+                    // 화면은 오른쪽의 빈 칸까지 합친 것처럼 가운데에 놓는다.
+                    Some("centerContinuous") => "justify-content:center;text-align:center;--across:1;",
                     Some("right") => "justify-content:flex-end;text-align:right;",
-                    Some("left" | "fill") => "justify-content:flex-start;text-align:left;",
+                    Some("left") => "justify-content:flex-start;text-align:left;",
+                    Some("fill") => "justify-content:flex-start;text-align:left;--fill:1;",
                     Some("justify" | "distributed") => "justify-content:flex-start;text-align:justify;",
                     _ => "",
                 };
@@ -1015,7 +1083,8 @@ impl Styles {
                     Some("center" | "justify" | "distributed") => "align-items:center;",
                     _ => "",
                 };
-                if is_true(a.a("wrapText")) {
+                // 양쪽 맞춤은 줄 바꿈을 켜지 않아도 줄을 바꾼다.
+                if is_true(a.a("wrapText")) || matches!(a.a("horizontal"), Some("justify" | "distributed")) {
                     css += "white-space:pre-wrap;overflow-wrap:anywhere;--wrap:1;";
                 }
                 if let Some(i) = a.num("indent").filter(|i| *i > 0.0) {
@@ -1028,7 +1097,14 @@ impl Styles {
                     Some(180.0) => css += "writing-mode:sideways-rl;",
                     // shortcut: 비스듬한 글자는 상자 안에서 돌린다. 테두리까지 기울이려면 SVG가 필요하다.
                     Some(r) if r > 0.0 => {
-                        let _ = write!(css, "--rot:{}deg;", if r > 90.0 { r - 90.0 } else { -r });
+                        // 칸의 안쪽 모서리를 축으로 돌려야 글자의 처음이나 끝이 칸 밖으로 나가 잘리지 않는다.
+                        let y = match a.a("vertical") {
+                            Some("top") => 100,
+                            Some("center" | "justify" | "distributed") => 50,
+                            _ => 0,
+                        };
+                        let (turn, x) = if r > 90.0 { (r - 90.0, 100 - y) } else { (-r, y) };
+                        let _ = write!(css, "--rot:{turn}deg;--pin:{x}% {y}%;");
                     }
                     _ => {}
                 }
@@ -1567,6 +1643,66 @@ b</t></is></c><c r="H1" t="str"><f>"_x0041_"</f><v>_x0041__xD83D__xDE00_ _x00g1_
         assert!(a.starts_with("background:#ffff00;background:#00ff00;background-image:"), "{a}");
         assert!(b.starts_with("background-image:"), "{b}");
         assert_eq!(css(r#" stopIfTrue="1""#)[0], "background:#00ff00;");
+    }
+
+    #[test]
+    fn conditional_formats_over_the_range() {
+        // 두 조각으로 나뉘고 겹치는 범위도 값은 한 번씩만 센다. B열은 규칙 밖이다.
+        let data: String = [1, 2, 3, 4, 5, 5].iter().enumerate().map(|(i, n)| format!(r#"<row r="{0}"><c r="A{0}"><v>{n}</v></c><c r="B{0}"><v>99</v></c><c r="C{0}" t="str"><v>{1}</v></c></row>"#, i + 1, ["가", "a", "A", "나", "다", ""][i])).collect();
+        let hit = |rule: &str| {
+            let sheet = format!(r#"<sheetData>{data}</sheetData><conditionalFormatting sqref="A5:A6 A1:A4 A2:A3"><cfRule priority="1" dxfId="0" {rule}/></conditionalFormatting><conditionalFormatting sqref="C1:C6"><cfRule priority="2" dxfId="0" {rule}/></conditionalFormatting>"#);
+            let c = read(&book(&sheet, &[("st.xml", r#"<s><dxfs><dxf><font><b/></font></dxf></dxfs></s>"#)])).1;
+            let mut l: Vec<String> = c.into_iter().filter(|c| c.1[6] == "font-weight:700;").map(|c| c.0).collect();
+            l.sort();
+            l.join(" ")
+        };
+        for (rule, want) in [
+            (r#"type="top10" rank="1""#, "A5 A6"),
+            (r#"type="top10" rank="40" percent="1" bottom="1""#, "A1 A2"),
+            (r#"type="top10" rank="0""#, "A5 A6"),
+            (r#"type="aboveAverage""#, "A4 A5 A6"),
+            (r#"type="aboveAverage" aboveAverage="0""#, "A1 A2 A3"),
+            (r#"type="aboveAverage" aboveAverage="0" stdDev="1""#, "A1"),
+            (r#"type="duplicateValues""#, "A5 A6 C2 C3"),
+            (r#"type="uniqueValues""#, "A1 A2 A3 A4 C1 C4 C5"),
+        ] {
+            assert_eq!(hit(rule), want, "{rule}");
+        }
+    }
+
+    #[test]
+    fn times_add_up_past_a_day() {
+        let styles = r#"<s><numFmts><numFmt numFmtId="170" formatCode="[h]:mm"/></numFmts><cellXfs><xf numFmtId="20"/><xf numFmtId="21"/><xf numFmtId="45"/><xf numFmtId="170"/><xf numFmtId="14"/></cellXfs></s>"#;
+        let b = book("<sheetData/>", &[("st.xml", styles)]);
+        let (half, day) = (9.5 / 24.0, 46023.375);
+        assert_eq!(b.format(0, &[half, half * 20.0]), ["9:30", "190:00"]);
+        assert_eq!(b.format(1, &[half, half * 20.0]), ["9:30:00", "190:00:00"]);
+        assert_eq!(b.format(2, &[0.5 / 24.0, 1.5 / 24.0]), ["30:00", "1:30:00"]);
+        assert_eq!(b.format(3, &[half, half * 20.0]), ["9:30", "190:00"]);
+        // 날짜와 시각이 함께 든 값은 시각만 보이는 형식 그대로 둔다.
+        assert_eq!(b.format(0, &[day, day]), ["9:00", "9:00"]);
+    }
+
+    #[test]
+    fn slanted_text_turns_on_the_inner_corner() {
+        let styles = r#"<s><cellXfs><xf><alignment textRotation="45"/></xf><xf><alignment textRotation="135" vertical="top"/></xf><xf><alignment textRotation="30" vertical="center"/></xf></cellXfs></s>"#;
+        let css = book("<sheetData/>", &[("st.xml", styles)]).styles.css;
+        for (css, want) in css.iter().zip(["--rot:-45deg;--pin:0% 0%;", "--rot:45deg;--pin:0% 100%;", "--rot:-30deg;--pin:50% 50%;"]) {
+            assert!(css.ends_with(want), "{css}");
+        }
+    }
+
+    #[test]
+    fn chart_values_bring_their_format() {
+        let sheet = r#"<sheetData><row r="1"><c r="A1" t="str"><v>달</v></c></row><row r="2"><c r="A2" s="1"><v>46023</v></c></row></sheetData>"#;
+        let mut b = book(sheet, &[("st.xml", r#"<s><numFmts><numFmt numFmtId="170" formatCode="yyyy-mm"/></numFmts><cellXfs><xf/><xf numFmtId="170"/></cellXfs></s>"#)]);
+        for (old, want) in [(false, "46023"), (true, "47485")] {
+            b.date1904 = old;
+            let mut x = parse_xml("<cat><numRef><f>'가'!$A$1:$A$2</f></numRef></cat>").unwrap();
+            b.fill_refs(&mut x, &mut Values::new());
+            let c = x.at("numRef/numCache").unwrap();
+            assert_eq!((c.c("formatCode").unwrap().text.as_str(), c.cs("pt").last().unwrap().c("v").unwrap().text.as_str()), ("yyyy-mm", want));
+        }
     }
 
     #[test]

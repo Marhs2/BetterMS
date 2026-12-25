@@ -11,6 +11,10 @@ pub struct Code {
     pub day: bool,
     /// 하루를 넘는 시간을 이어 세는 형식 (`[h]`)
     span: bool,
+    /// 시각만 적어 값이 커지면 0으로 돌아가는 형식: (한 바퀴의 초, 이어 셀 때의 형식)
+    pub turn: Option<(f64, &'static str)>,
+    /// 파일에 적힌 형식 그대로
+    pub src: String,
     conds: Vec<Option<(String, f64)>>,
     parts: Vec<(Vec<T>, Option<&'static str>)>,
     /// 문자열에 적용할 `@` 구역
@@ -23,11 +27,16 @@ impl Code {
         let first = tokens(&parts[0]);
         let has = |f: fn(&str) -> bool| first.iter().any(|t| matches!(t, T::Date(k) if f(k)));
         let at = if parts.len() > 3 { Some(&parts[3]) } else { parts.iter().find(|p| p.contains('@')) };
+        let (date, span) = (has(|_| true), has(|k| k.starts_with('[')));
+        let day = has(|k| k.starts_with(['y', 'd', 'e']) || k.starts_with("mmm") || k.starts_with("aaa"));
+        let lap = if has(|k| k.starts_with('h')) { 86_400.0 } else { 3_600.0 };
         Code {
             general: code.is_empty() || code.eq_ignore_ascii_case("general"),
-            date: has(|_| true),
-            day: has(|k| k.starts_with(['y', 'd', 'e']) || k.starts_with("mmm") || k.starts_with("aaa")),
-            span: has(|k| k.starts_with('[')),
+            date,
+            day,
+            span,
+            turn: (date && !day && !span).then_some((lap, if has(|k| k.starts_with('s')) { "[h]:mm:ss" } else { "[h]:mm" })),
+            src: code.into(),
             conds: parts.iter().map(|p| condition(p)).collect(),
             text: at.map(|p| tokens(p)),
             parts: parts.iter().map(|p| (tokens(p), color_of(p))).collect(),

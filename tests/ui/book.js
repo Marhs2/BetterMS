@@ -9,9 +9,9 @@ const allow = t => t.ctx.grantPermissions(['clipboard-read', 'clipboard-write'])
 const rows = p => p.evaluate(() => ['.cor', '.left'].flatMap(l => [...document.querySelectorAll(l + ' .hh')].map(h => +h.textContent).filter(Boolean)));
 const sheetTo = async (p, name) => { const b = p.locator('.sheets').getByText(name, { exact: true }); await b.click(); while (await b.getAttribute('aria-selected') !== 'true') await p.waitForTimeout(20); await p.waitForFunction(() => !document.querySelector('.view.cur .cv').getAnimations().length); };
 /** 엔진이 보내는 모양으로 지어낸 시트 하나를 연다. rows: 행마다 [[열, 스타일, 보이는 글자, 종류, 수, 원래 값]…] */
-async function made(t, rows, { css = [''], fmts = css.map(() => 0), ...more } = {}) {
+async function made(t, rows, { css = [''], fmts = css.map(() => 0), notes = [], ...more } = {}) {
   const head = { cols: [], heights: [], defW: 72, defH: 20, merges: [], freeze: [0, 0], links: {}, drawings: [], grid: true, maxR: rows.length - 1, maxC: Math.max(...rows.flat().map(k => k[0])), hidden: [], tables: [], page: {}, ...more };
-  await t.ctx.route('**/api/open', async r => r.fulfill({ json: { ...await (await r.fetch()).json(), css, fmts, sheets: ['표'], hide: [0], tint: [null], active: 0, notes: [] } }));
+  await t.ctx.route('**/api/open', async r => r.fulfill({ json: { ...await (await r.fetch()).json(), css, fmts, sheets: ['표'], hide: [0], tint: [null], active: 0, notes } }));
   await t.ctx.route('**/api/sheet', r => r.request().postDataJSON().nums ? r.continue() : r.fulfill({ body: JSON.stringify(head) + '\n' + JSON.stringify(rows.map((k, i) => [i, k])) }));
   return t.open(t.sample('매출.xlsx'));
 }
@@ -216,6 +216,15 @@ module.exports = {
     const pdf = (await p.pdf({ preferCSSPageSize: true })).toString('latin1');
     t.equal((pdf.match(/\/Type \/Page\b/g) ?? []).length, 2);
   },
+  async '인쇄: 길게 넘치는 글자가 쪽 전체를 줄이지 않고, 들여쓰기는 한 번만 한다'(t) {
+    const p = await made(t, [[[0, 1, '길게 넘치는 글자 '.repeat(40), 0]]], { css: ['', 'justify-content:flex-start;padding-left:21px;'] });
+    await p.emulateMedia({ media: 'print' });
+    t.deepEqual(await p.evaluate(async () => {
+      const job = await (await import('/app.js')).cur.view.print(), box = document.querySelector('#print');
+      box.innerHTML = `<style>${job.css}</style>${job.html}`;
+      return [box.scrollWidth - box.clientWidth, getComputedStyle(box.querySelector('td')).paddingLeft, getComputedStyle(box.querySelector('.c')).paddingLeft];
+    }), [0, '0px', '21px']);
+  },
   async '아주 작게 보면 셀 대신 그림으로 훑는다'(t) {
     const p = await t.open(t.sample('매출.xlsx'));
     await p.locator('.foot .z').click();
@@ -311,6 +320,105 @@ module.exports = {
     await p.keyboard.press('Control+c');
     await t.until(p, () => /복사했습니다/.test(document.querySelector('#toasts').textContent));
     t.equal(await clip(p, 'text/plain'), '분류\t품목\t수량\n채소\t품목6\t6\n\t품목7\t5\n육류\t품목8\t4\n\t품목9\t3\n\t품목10\t2\n\t품목11\t1');
+  },
+  async '맞춘 글자: 빈 옆 칸으로 넘치고, 화면 밖 칸의 글자도 들어온다'(t) {
+    const center = 'justify-content:center;text-align:center;', right = 'justify-content:flex-end;text-align:right;', long = '옆 칸까지 넘칠 만큼 긴 제목입니다';
+    const p = await made(t, [[[3, 1, long, 0]], [[4, 2, long, 0]], [[1, 3, long, 0], [2, 3, '', 0], [3, 3, '', 0], [4, 3, '', 0]], [[2, 0, '막음', 0], [3, 1, long, 0]], [[25, 2, long.repeat(3), 0]], [[0, 4, long, 0]]],
+      { css: ['', center, right, center + '--across:1;', 'justify-content:flex-start;--fill:1;'] });
+    // 칸마다 [열, 글자의 왼쪽과 오른쪽, 보이는 곳의 왼쪽과 오른쪽] (첫 열에서 잰 px)
+    const seen = await p.evaluate(() => {
+      const from = document.querySelector('.ly .cells').getBoundingClientRect().left + document.querySelector('.cor .hh.all').offsetWidth;
+      return [...document.querySelectorAll('.ly:first-child .c')].filter(c => c.textContent.length > 9).map(c => {
+        const [, r = 0, , l = 0] = getComputedStyle(c).clipPath.match(/-?[\d.]+px|0/g)?.map(parseFloat) ?? [], a = c.getBoundingClientRect(), b = c.firstElementChild.getBoundingClientRect();
+        return [b.left, b.right, a.left + l, a.right - r].map(x => Math.round(x - from));
+      });
+    });
+    t.equal(seen.length, 6);
+    const [mid, end, run, cut, far, fill] = seen;
+    for (const [a, b, l, r] of [mid, end, run, far]) t.ok(b - a > 150 && a >= l && b <= r, seen.join(' / '));
+    t.ok(Math.abs((mid[0] + mid[1]) / 2 - 3.5 * 72) < 2 && Math.abs(end[1] - 5 * 72) < 5 && Math.abs((run[0] + run[1]) / 2 - 3 * 72) < 2, seen.join(' / '));
+    // 글자가 있는 왼쪽 칸은 덮지 않고, 채우기 맞춤은 제 칸에 머문다.
+    t.ok(cut[2] >= 3 * 72 - 2 && cut[3] >= cut[1] && fill[3] <= 72, seen.join(' / '));
+  },
+  async '숫자: 줄 바꿈을 켠 칸에서도 나뉘지 않고, 일반 형식은 지수로 줄인다'(t) {
+    const wrap = 'white-space:pre-wrap;overflow-wrap:anywhere;--wrap:1;';
+    const p = await made(t, [[[0, 0, '12,345,678', 1, 12345678], [1, 1, '0.333333333', 1, 1 / 3]], [[1, 2, '8.80123E+12', 1, 8801234567890], [2, 2, '0.0000001', 1, 1e-7], [3, 2, '0.3', 1, .3]]],
+      { css: [wrap, wrap, ''], fmts: [1, 0, 0], cols: [[0, 0, 56, 0, null], [1, 2, 66, 0, null], [3, 3, 16, 0, null]] });
+    const shown = () => p.evaluate(() => [...document.querySelectorAll('.c.k1')].map(c => c.textContent));
+    const [a, b, c, d, e] = await shown();
+    t.match(a, /^#+$/); t.match(b, /^0\.33+$/); t.match(c, /^8\.8\d*E\+12$/); t.match(d, /^1E-07$|^0\.0000001$/); t.equal(e, '0');
+    t.ok(await p.evaluate(() => document.querySelector('.ly.left .hh').offsetHeight) < 30);
+    await run(p, '모든 열 너비 맞춤');
+    t.equal((await shown())[0], '12,345,678');
+  },
+  async '들여쓰거나 세우거나 기울인 칸: 숫자의 뒤쪽 자리나 글자의 처음이 말없이 잘리지 않는다'(t) {
+    const left = 'justify-content:flex-start;text-align:left;', deep = left + 'padding-left:39px;';
+    const p = await made(t, [[[0, 1, '1,234,567', 1, 1234567], [2, 1, '들여쓴', 0]], [[1, 2, '2026', 1, 2026], [2, 3, '기울인 머리글', 0]]], { css: ['', deep, 'writing-mode:sideways-lr;', '--rot:-45deg;--pin:0% 0%;'], fmts: [0, 1, 0, 0], cols: [[1, 1, 20, 0, null]], heights: [[1, 100]] });
+    const text = n => p.evaluate(n => document.querySelectorAll('.c')[n].textContent, n);
+    t.match(await text(0), /^#+$/);
+    t.equal(await text(2), '2026');
+    // 들여쓴 글자는 옆 칸까지, 기울인 글자는 행 안에서 모두 보인다.
+    t.ok(await p.evaluate(() => { const c = document.querySelectorAll('.c')[1]; return c.classList.contains('sp1') && c.firstElementChild.offsetWidth >= c.firstElementChild.scrollWidth; }));
+    const [out, box] = await p.evaluate(() => { const c = document.querySelectorAll('.c')[3]; return [c.firstElementChild, c].map(e => { const r = e.getBoundingClientRect(); return [r.left, r.top, r.bottom]; }); });
+    t.ok(out[0] >= box[0] && out[1] >= box[1] && out[2] <= box[2], [out, box].join(' / '));
+    await run(p, '모든 열 너비 맞춤');
+    t.equal(await text(0), '1,234,567');
+  },
+  async '그림: 틀 고정 선에 걸쳐도 양쪽에 모두 보인다'(t) {
+    const p = await made(t, Array.from({ length: 60 }, (_, i) => [[0, 0, `${i}`, 0]]), { freeze: [2, 1], drawings: [{ at: [1, 0, 3, 0], w: 200, h: 200, html: '<b>그림</b>' }, { at: [20, 0, 3, 0], w: 50, h: 50, html: '<b>아래</b>' }, { at: [2, 0, 3, 0], w: 90, h: 0, html: '<b>선</b>' }] });
+    t.deepEqual(await p.evaluate(() => [...document.querySelectorAll('.ly')].map(l => l.querySelector('.draw').textContent)), ['그림아래선', '그림', '', '']);
+  },
+  async '숨은 열: 나머지 열을 모두 숨긴 시트도 열리고, 고른 칸은 보이는 열에 선다'(t) {
+    const p = await made(t, [[[0, 0, '가', 0], [1, 0, '나', 0], [2, 0, '다', 0], [3, 0, '숨은 값', 0]], [[3, 0, '', 0]]], { cols: [[0, 0, 0, 0, 72], [3, 16383, 0, 0, 72]], merges: [[0, 3, 1, 3]] });
+    await p.setViewportSize({ width: 1700, height: 820 });
+    await t.until(p, () => document.querySelector('.sc').clientWidth > 1500 && document.querySelectorAll('.c').length >= 2);
+    for (const [key, want] of [['End', 'C1'], ['Home', 'B1'], ['ArrowLeft', 'B1'], ['Control+ArrowRight', 'C1'], ['Control+End', 'C2'], ['ArrowUp', 'C1']]) {
+      await p.keyboard.press(key);
+      t.equal(await at(p), want, key);
+    }
+    await go(p, 'D1');
+    await t.until(p, () => document.querySelector('.toast')?.textContent.includes('D열은 지금 숨어 있습니다'));
+    t.equal(await at(p), 'C1');
+    // 마지막으로 보이는 열에서 Tab은 표를 떠난다.
+    await p.keyboard.press('Tab');
+    t.notEqual(await p.evaluate(() => document.activeElement.className), 'sc');
+  },
+  async '열 숨기기는 파일을 다시 읽어도 남는다'(t) {
+    const p = await t.open(t.sample('시트.xlsx'));
+    await p.locator('.sc').click({ button: 'right', position: { x: 260, y: 104 } });
+    await p.locator('#menu').getByText('열 숨기기').click();
+    t.equal(await facts(p), '숨은 행 3개 / 숨은 열 2개');
+    await p.evaluate(() => { document.querySelector('.book').dataset.old = 1; });
+    await p.keyboard.press('Control+r');
+    await t.until(p, () => document.querySelector('.book:not([data-old]) .facts')?.textContent);
+    t.equal(await facts(p), '숨은 행 3개 / 숨은 열 2개');
+    await run(p, '숨은 열 모두 보이기');
+    t.equal(await facts(p), '숨은 행 3개');
+  },
+  async '칸으로 이동: 표 밖이면 다른 칸으로 가지 않고 알린다'(t) {
+    const p = await made(t, [[[0, 0, '가', 0]]], { notes: [[0, 299, 40, [['', '', '멀리 있는 메모']]]] });
+    await go(p, 'B2');
+    await go(p, 'ZZ5');
+    await t.until(p, () => document.querySelector('.toast')?.textContent.includes("'ZZ5' 자리를 찾지 못했습니다"));
+    t.equal(await at(p), 'B2');
+    // 자료 밖에 붙은 메모에는 갈 수 있다.
+    await go(p, 'AO300');
+    t.equal(await at(p), 'AO300');
+  },
+  async 'CSV: 날짜와 비율은 값의 차례로 정렬하고 거른다'(t) {
+    const p = await t.open(t.file('비율.csv', '날짜,비율,번호\n2026-1-12,30%,1234-57-01\n2026-1-3 10:00,5%,0009.5\n2026. 10. 2,2.25%,1234-56-78\n2026-1-3 9:30,-10%,0001.5\n'));
+    const col = c => p.evaluate(c => { const x = [...document.querySelectorAll('.ly.top .hh')].find(h => h.textContent === c).style.left; return [...document.querySelectorAll('.ly:first-child .c')].filter(e => Math.abs(parseFloat(e.style.left) + 1 - parseFloat(x)) < 1).map(e => e.textContent); }, c);
+    for (const [cell, c, want] of [['A2', 'A', ['2026-1-3 9:30', '2026-1-3 10:00', '2026-1-12', '2026. 10. 2']], ['B2', 'B', ['-10%', '2.25%', '5%', '30%']], ['C2', 'C', ['0001.5', '0009.5', '1234-56-78', '1234-57-01']]]) {
+      await go(p, cell);
+      await run(p, '오름차순 정렬');
+      t.deepEqual(await col(c), want);
+    }
+    await go(p, 'B2');
+    await run(p, '이 열 정렬과 필터');
+    t.equal(await p.locator('.bpop .two button').first().innerText(), '작은 순');
+    await p.selectOption('.bpop select', 'gt');
+    await p.fill('.bpop .a', '4%');
+    await t.until(p, () => /중 2개/.test(document.querySelector('.facts').innerText));
   },
   async '열 통계는 Esc로 닫히고 초점은 표에 남는다'(t) {
     const p = await t.open(t.sample('매출.xlsx'));
