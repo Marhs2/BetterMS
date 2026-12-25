@@ -27,6 +27,28 @@ const seen = p => p.evaluate(() => {
 });
 
 module.exports = {
+  async '창을 줄였다 키우고 나란히 보기를 켰다 꺼도 보던 슬라이드가 그대로다'(t) {
+    const p = await t.open(t.sample(DECK));
+    await p.emulateMedia({ reducedMotion: 'reduce' });
+    // 배율이 바뀌면 새 크기에 맞춘 것이다
+    const z = await p.locator('.dock .z').innerText(), other = () => t.until(p, z => document.querySelector('.view.cur .dock .z').textContent !== z, z);
+    for (const n of ['3', '6']) {
+      await press(p, 'Control+g', n, 'Enter');
+      await t.until(p, n => document.querySelector('.dock .n').textContent.startsWith(n), n);
+      const y = await p.evaluate(() => document.querySelector('.view.cur .scroll').scrollTop);
+      const same = () => t.until(p, ([z, y, n]) => { const v = document.querySelector('.view.cur'); return v.querySelector('.dock .z').textContent === z && v.querySelector('.dock .n').textContent.startsWith(n) && Math.abs(v.querySelector('.scroll').scrollTop - y) < 2; }, [z, y, n]);
+      for (const [width, height] of [[1000, 640], [1900, 1000]]) {
+        await p.setViewportSize({ width, height });
+        await other();
+        await p.setViewportSize({ width: 1280, height: 820 });
+        await same();
+      }
+      await press(p, 'Control+\\');
+      await other();
+      await press(p, 'Control+\\');
+      await same();
+    }
+  },
   async '마지막에서 눌러도 발표가 드러나지 않고, 한 번 더 눌러야 끝난다'(t) {
     const p = await t.open(t.sample(DECK));
     await p.evaluate(() => { navigator.wakeLock.request = async () => { window.awake = true; return { release() { window.awake = false; } }; }; });
@@ -47,6 +69,7 @@ module.exports = {
     const p = await t.open(t.sample(DECK));
     await press(p, 'PageDown', 'PageDown');
     t.equal(await page(p), '3 / 6');
+    // 아직 옮겨 가는 중이어도 가려던 슬라이드부터다. Shift를 먼저 누르는 것은 다른 곳으로 가는 일이 아니다.
     await start(t, p, 'Shift+F5');
     t.equal(await at(p), '3 / 6');
     // 숨긴 4번은 건너뛰고, 번호로는 갈 수 있다.

@@ -93,6 +93,7 @@ module.exports = {
     await still(p);
     t.ok(await near('계약의 범위'));
     t.equal(await p.locator('.side [aria-current] span').innerText(), '계약의 범위');
+    t.equal(await p.evaluate(() => document.activeElement.className), 'scroll', '누른 다음 바로 자판으로 읽는다');
     // 이어서 옮긴 것은 처음 떠난 자리 하나로 센다.
     await p.keyboard.press('Alt+ArrowLeft');
     await still(p);
@@ -178,6 +179,23 @@ module.exports = {
     t.match(s, /착수금\t3월\t1,000만 원/);
     t.match(s, /1\.\t첫째, 화면 설계\n/);
     t.doesNotMatch(s, /검토본|메모 \d/);
+    t.doesNotMatch(html, /<ins|<del/, '표시를 끈 채 복사하면 밑줄이 따라가지 않는다');
+  },
+  async '여백까지 끌어도 그 줄까지만 고르고, 머리글에서 끌면 머리글만 고른다'(t) {
+    const text = '가나다라마바사 '.repeat(40), p = await made(t, [{ hf: { 'header-default': '<div class="p">머리글 글자</div>' }, html: `<div class="p">${text}</div>` + '<div class="p">다음 문단</div>'.repeat(9) }]);
+    const box = s => p.evaluate(s => { const r = document.createRange(); r.selectNodeContents(document.querySelector(s)); const b = r.getBoundingClientRect(), g = document.querySelector('.pg').getBoundingClientRect(); return { x: b.left, y: b.top, r: b.right, b: b.bottom, end: g.right }; }, s);
+    const drag = async (x, y, x2, y2) => { await p.mouse.move(x, y); await p.mouse.down(); await p.mouse.move(x2, y2, { steps: 4 }); await p.mouse.up(); return p.evaluate(() => getSelection().toString().trim()); };
+    const a = await box('.flow .p'), h = await box('.hd .p');
+    for (const x of [a.r - 5, a.end - 20, a.end + 20]) t.equal(await drag(a.x + 1, a.y + 5, x, a.b - 5), text.trim());
+    t.equal(await drag(h.x + 1, h.y + 5, h.r + 5, h.y + 6), '머리글 글자');
+    t.equal(await drag(h.x + 1, h.y + 5, a.x + 200, a.b - 5), '머리글 글자');
+  },
+  async '읽기 화면에서도 글상자 안의 줄 간격은 그대로다'(t) {
+    const box = '<span class="im" style="width:200px;height:60px"><div class="p" style="line-height:1.2">상자</div></span>';
+    const p = await made(t, [{ html: `<div class="p" style="line-height:1.2">본문${box}</div>` }]);
+    await p.keyboard.press('F9');
+    await t.until(p, () => document.querySelector('.scaled.read, .read .flow'));
+    t.deepEqual(await p.$$eval('.flow .p', l => l.map(e => parseFloat(getComputedStyle(e).lineHeight) / parseFloat(getComputedStyle(e).fontSize)).map(v => +v.toFixed(1))), [1.8, 1.2]);
   },
   async '쪽 번호를 구역이 정한 모양으로 적고 본문과 글상자의 번호도 채운다'(t) {
     const pn = '<span class="pn"></span>', hf = { 'footer-default': `<div class="p">${pn}</div>` };
@@ -190,6 +208,11 @@ module.exports = {
     t.deepEqual(await all('.ft'), ['i', 'ii', '1']);
     t.deepEqual(await all('.flow .p'), ['첫 i쪽', '둘 ii쪽, II, 3쪽 가운데', '셋 1쪽']);
     t.deepEqual(await all('.pg > .anc'), ['상자 ii']);
+  },
+  async '구역의 쪽 수와, 더하고 뺀 쪽 수를 채운다'(t) {
+    const hf = { 'footer-default': '<div class="p"><span class="pn" data-add="-1"></span> / <span class="np" data-add="-1"></span>, 구역 <span class="sn"></span></div>' };
+    const p = await made(t, [{ hf, html: '<div class="p">표지</div>' }, { hf, html: '<div class="p">본문</div><div class="p break">둘째 쪽</div>' }]);
+    t.deepEqual(await p.$$eval('.ft', l => l.map(e => e.textContent)), ['0 / 2, 구역 1', '1 / 2, 구역 2', '2 / 2, 구역 2']);
   },
   async '여러 단에서 쪽을 넘기면 다음 쪽의 첫 단에서 이어진다'(t) {
     const para = (...l) => l.map(s => `<div class="p">${s}</div>`).join(''), cols = s => `<div class="cols" style="columns:2;column-gap:40px">${s}</div>`;

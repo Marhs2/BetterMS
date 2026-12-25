@@ -3,7 +3,7 @@
 //! 길이는 HWPUNIT(1/7200인치)이고 화면의 1px은 75다. 번호로 된 종류 값은 HWP 5.0의 번호를 따른다.
 
 use crate::hwpdraw::{self, Fill, Shape};
-use crate::ooxml::{esc, number, Res};
+use crate::ooxml::{esc, font_name, number, Res, Size};
 use serde_json::{json, Map, Value};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -421,18 +421,20 @@ pub struct Render<'a> {
     notes: RefCell<Vec<(u8, String)>>,
     heads: Cell<u32>,
     plain: (Char, ParaPr),
+    size: Size,
 }
 
 /// 문서 → `{type:"pages", sections}`.
 pub fn view(doc: &Doc) -> Res<Value> {
     let r = Render {
         doc, css: RefCell::default(), geo: Cell::default(), tab: Cell::new(0.0), outline: Cell::new(0), counts: RefCell::default(),
-        notes: RefCell::default(), heads: Cell::new(0), plain: Default::default(),
+        notes: RefCell::default(), heads: Cell::new(0), plain: Default::default(), size: Size::default(),
     };
     let mut out: Vec<Value> = vec![];
     let mut hold = Hold::default();
     for s in &doc.sections {
         r.section(s, &mut hold, &mut out);
+        r.size.check()?;
     }
     let Some(last) = out.last_mut() else { return Err("문서에 표시할 내용이 없습니다.".into()) };
     // shortcut: 각주는 쪽 아래가 아니라 문서 끝에 모은다. 쪽 아래에 두려면 쪽 나누기를 직접 계산해야 한다.
@@ -571,6 +573,7 @@ impl<'a> Render<'a> {
             for foot in [false, true] {
                 let name = |k: &str| format!("{}-{k}", if foot { "footer" } else { "header" });
                 let (odd, even) = (self.band(s, hold, foot, false, s.rest), self.band(s, hold, foot, true, s.rest));
+                self.size.add(odd.len() + even.len());
                 if hide != s.rest {
                     hf.insert(name("first"), json!(self.band(s, hold, foot, start.is_some_and(|n| n % 2 == 0), hide)));
                 }
@@ -751,6 +754,9 @@ impl<'a> Render<'a> {
 
     /// `ends`: 상자 안의 첫 문단, 마지막 문단인지.
     fn para(&self, p: &Para, cx: Cx, ends: (bool, bool), o: &mut String) {
+        if self.size.full(0) {
+            return;
+        }
         let pr = self.para_pr(p);
         let fresh = ends.0 && !cx.boxed && cx.deep == 0;
         let ends = (ends.0 && cx.boxed, ends.1 && cx.boxed);
@@ -899,6 +905,7 @@ impl<'a> Render<'a> {
             // 문단 끝 표시의 크기도 마지막 줄의 높이에 든다.
             let _ = write!(body, "<i style=\"font-size:{:.2}px\"></i>", px(self.chr(p.end).size));
         }
+        self.size.add(css.len() + body.len());
         let _ = write!(o, "<div class=\"p\"{} style=\"{css}\">{body}</div>", head.unwrap_or_default());
     }
 
@@ -1618,12 +1625,11 @@ pub fn glyphs(s: &str) -> std::borrow::Cow<'_, str> {
 /// 문서의 글꼴을 먼저 쓰고, 없으면 같은 갈래(바탕·돋움)의 글꼴로 잇는다.
 /// `hwp`는 한글의 빈칸 폭과 밑선 자리를 담은 글꼴(`assets/hwp-space.py`).
 fn font_css(space: bool, latin: Option<&str>, name: &str) -> String {
-    let safe = |n: &str| n.chars().filter(|c| c.is_alphanumeric() || " -_.".contains(*c)).collect::<String>();
-    let f = safe(name);
+    let f = font_name(name);
     let low = f.to_lowercase();
     let has = |list: &[&str]| list.iter().any(|w| low.contains(w));
     let serif = !has(&["sans", "고딕", "gothic"]) && has(&["명조", "바탕", "batang", "궁서", "serif", "times", "roman", "georgia", "cambria", "옛체", "궁체", "song", "ming", "mincho", "해서"]);
-    let own: String = latin.map(safe).into_iter().chain([f]).filter(|f| !f.trim().is_empty()).map(|f| format!("'{f}',")).collect();
+    let own: String = latin.map(font_name).into_iter().chain([f]).filter(|f| !f.trim().is_empty()).map(|f| format!("'{f}',")).collect();
     let rest = if serif { "'함초롬바탕','HCR Batang','바탕',Batang,serif" } else { "'함초롬돋움','HCR Dotum','맑은 고딕','Malgun Gothic',Pretendard,sans-serif" };
     format!("font-family:{}{own}{rest};", if space { "hwp," } else { "" })
 }
@@ -1666,6 +1672,20 @@ mod tests {
         assert_eq!((s.len(), &s[0]["titlePg"], &s[1]["titlePg"], &s[1]["start"]), (2, &json!(true), &json!(false), &json!(1)));
         assert!(!s[0]["hf"]["footer-first"].as_str().unwrap().contains("pn"));
         assert!(s[1]["hf"]["footer-default"].as_str().unwrap().contains("- <span class=\"pn\"></span> -"));
+    }
+
+    #[test]
+    fn a_small_file_that_repeats_a_long_number_ends_with_an_error() {
+        let list = vec![Level { text: "가".repeat(40_000), ..Level::default() }];
+        let shape = ParaPr { head: 2, num: 1, ..ParaPr::default() };
+        let doc = |n: usize| Doc {
+            nums: [(1, list.clone())].into(),
+            paras: [(1, shape.clone())].into(),
+            sections: vec![Section { paras: (0..n).map(|_| Para { shape: 1, ..text("글") }).collect(), ..Section::default() }],
+            ..Doc::default()
+        };
+        assert!(view(&doc(3)).is_ok());
+        assert!(view(&doc(100)).unwrap_err().contains("너무 커서"));
     }
 
     #[test]

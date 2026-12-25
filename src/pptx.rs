@@ -72,6 +72,7 @@ pub fn open(pkg: &Package) -> Res<Value> {
         let talk = comments(pkg, &srels, &who);
         put("comments", json!(talk), !talk.is_empty());
         slides.push(o);
+        pkg.size.check()?;
     }
     if slides.is_empty() {
         return Err("슬라이드가 없는 프레젠테이션입니다.".into());
@@ -120,7 +121,10 @@ fn comments(pkg: &Package, rels: &Rels, who: &HashMap<String, String>) -> Vec<Va
             let when = c.a("dt").or(c.a("created")).unwrap_or("");
             let who = c.a("authorId").and_then(|a| who.get(a)).map_or("이름 없음", String::as_str);
             let re = re || c.find("parentCm").is_some();
-            out.push(json!({ "who": who, "when": when, "text": text.trim(), "re": re }));
+            pkg.size.add(who.len() + 200);
+            if !pkg.size.full(0) {
+                out.push(json!({ "who": who, "when": when, "text": text.trim(), "re": re }));
+            }
         };
         for c in x.cs("cm") {
             add(c, false);
@@ -394,6 +398,26 @@ mod tests {
             sp(2), sp(3)
         ))
         .unwrap()
+    }
+
+    #[test]
+    fn a_slide_listed_too_often_ends_with_an_error() {
+        let made = |n: usize| {
+            let text = "가".repeat(40_000);
+            let mut z = zip::ZipWriter::new(std::io::Cursor::new(vec![]));
+            for (path, xml) in [
+                ("_rels/.rels", "<R><Relationship Id='a' Type='x/officeDocument' Target='p.xml'/></R>".into()),
+                ("_rels/p.xml.rels", "<R><Relationship Id='s' Type='x/slide' Target='s.xml'/></R>".into()),
+                ("p.xml", format!("<presentation xmlns:r='x/officeDocument/relationships'><sldIdLst>{}</sldIdLst></presentation>", "<sldId r:id='s'/>".repeat(n))),
+                ("s.xml", format!("<sld><cSld><spTree><sp><spPr><xfrm><off x='0' y='0'/><ext cx='9' cy='9'/></xfrm></spPr><txBody><p><r><t>{text}</t></r></p></txBody></sp></spTree></cSld></sld>")),
+            ] {
+                z.start_file(path, zip::write::SimpleFileOptions::default()).unwrap();
+                std::io::Write::write_all(&mut z, xml.as_bytes()).unwrap();
+            }
+            open(&Package::open(1, z.finish().unwrap().into_inner()).unwrap())
+        };
+        assert_eq!(made(3).unwrap()["slides"].as_array().unwrap().len(), 3);
+        assert!(made(100).unwrap_err().contains("너무 커서"));
     }
 
     #[test]

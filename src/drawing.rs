@@ -88,7 +88,13 @@ pub fn tree(dc: &Dc, t: &El) -> String {
 }
 
 fn tree_in(dc: &Dc, t: &El, tf: Tf, grp: Option<&El>) -> String {
-    t.kids.iter().map(|k| node(dc, k, tf, grp, None)).collect()
+    let mut o = String::new();
+    for k in t.kids.iter().take_while(|_| !dc.pkg.size.full(0)) {
+        let s = node(dc, k, tf, grp, None);
+        dc.pkg.size.add(s.len());
+        o += &s;
+    }
+    o
 }
 
 /// 단독 도형 하나를 (0,0)에 지정한 크기로 그린다 (Word·Excel용).
@@ -774,14 +780,16 @@ fn paragraphs(dc: &Dc, tx: &El, lst: &[&El], bp: &[&El]) -> String {
     let tight = fit.and_then(|f| f.num("lnSpcReduction")).unwrap_or(0.0) / 100_000.0;
     let mut counters = [0i64; 9];
     let mut out = String::new();
-    for p in tx.cs("p") {
+    for p in tx.cs("p").take_while(|_| !dc.pkg.size.full(0)) {
         let ppr = p.c("pPr");
+        let from = out.len();
         let lvl = (ppr.and_then(|e| e.num("lvl")).unwrap_or(0.0) as usize).min(8);
         let key = format!("lvl{}pPr", lvl + 1);
         let mut pp: Vec<&El> = ppr.into_iter().collect();
         pp.extend(lst.iter().filter_map(|l| l.c(&key)));
         let base: Vec<&El> = lst.iter().filter_map(|l| l.c(&key)?.c("defRPr")).collect();
         paragraph(dc, p, &pp, &base, scale, tight, lvl, &mut counters, &mut out);
+        dc.pkg.size.add(out.len() - from);
     }
     out
 }

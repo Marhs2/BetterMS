@@ -80,6 +80,8 @@ struct Part {
     masters: HashMap<u32, (u32, u32, String)>,
     /// 묶음 번호만 적힌 칸: (`cells`에서의 자리, 묶음 번호)
     shared: Vec<(usize, u32)>,
+    /// 아직 `Size`에 더하지 않은 글의 크기
+    grown: usize,
 }
 
 /// 묶음의 수식을 아직 모르는 칸의 수식 자리. 끝내 찾지 못하면 수식이 있다는 것만 보인다.
@@ -98,6 +100,18 @@ impl Part {
         } else if let Some(h) = h {
             self.heights.push((row - 1, h));
         }
+    }
+
+    /// 칸을 넣는다. 글이 너무 커지면 거짓. 여러 스레드가 함께 세므로 모아서 더한다.
+    fn push(&mut self, c: Option<Cell>, size: &Size) -> bool {
+        let Some(c) = c else { return true };
+        self.grown += c.text.len() + c.css.len() + [&c.raw, &c.html].into_iter().flatten().map(String::len).sum::<usize>();
+        self.cells.push(c);
+        if self.grown < 1 << 20 {
+            return true;
+        }
+        size.add(std::mem::take(&mut self.grown));
+        !size.full(0)
     }
 
     /// 방금 넣은 셀이 묶음 `si`의 수식을 쓴다.
@@ -193,6 +207,7 @@ impl Book {
         });
         let date1904 = wb.c("workbookPr").is_some_and(|p| is_true(p.a("date1904")));
         let names = wb.c("definedNames").into_iter().flat_map(|n| n.cs("definedName"));
+        pkg.size.check()?;
         let names = names.filter_map(|d| Some(((d.num("localSheetId").map(|i| i as usize), d.a("name")?.to_lowercase()), d.text.trim().into()))).collect();
         Ok((Book { pkg, theme, sheets, strings, styles, date1904, names, ids: Mutex::new(0) }, meta))
     }
@@ -203,7 +218,7 @@ impl Book {
         let mut row = 0;
         let x = parse_each(text, "row", |r| {
             row = r.num("r").map_or(row + 1, |n| n as u32);
-            if row == 0 || row > MAX_ROW {
+            if row == 0 || row > MAX_ROW || self.pkg.size.full(0) {
                 return;
             }
             p.row(row, r.num("ht"), is_true(r.a("hidden")));
@@ -211,7 +226,9 @@ impl Book {
             for c in r.cs("c") {
                 col = c.a("r").and_then(parse_ref).map_or(col + 1, |p| p.1 + 1);
                 if col <= MAX_COL {
-                    p.cells.extend(self.cell(c, row - 1, col - 1));
+                    if !p.push(self.cell(c, row - 1, col - 1), &self.pkg.size) {
+                        return;
+                    }
                     if let Some((f, si)) = c.c("f").and_then(|f| Some((f, f.num("si")?))) {
                         p.share(si as u32, formula(f));
                     }
@@ -225,6 +242,7 @@ impl Book {
     pub fn sheet(&self, i: usize) -> Res<String> {
         let tab = self.sheets.get(i).ok_or("없는 시트입니다.")?;
         let path = &tab.path;
+        self.pkg.size.reset();
         let text = self.pkg.text(path).ok_or("시트를 읽을 수 없습니다.")?;
         // 서식만 있는 빈 칸을 수천만 개 적은 파일이 메모리를 다 쓰지 못하게 한다. 이보다 작은 파트에는 그만큼 들어가지 않는다.
         if text.len() > 256 << 20 && text.matches("<c").count() > 1 << 25 {
@@ -232,9 +250,13 @@ impl Book {
         }
         let (x, mut part) = match self.fast(&text) {
             Some(r) => r,
-            None => self.slow(&text)?,
+            None => {
+                self.pkg.size.reset();
+                self.slow(&text)?
+            }
         };
         drop(text);
+        self.pkg.size.check()?;
         part.unshare();
         let Part { mut cells, heights, hidden, .. } = part;
 
@@ -289,6 +311,8 @@ impl Book {
                 (None, Some(part)) => format!("#{}", self.named(i, part)),
                 _ => continue,
             };
+            self.pkg.size.add(to.len());
+            self.pkg.size.check()?;
             let w = g[3] - g[1] + 1;
             let n = ((g[2] - g[0] + 1) as usize * w as usize).min(1 + room / (to.len() + 32)) as u32;
             room -= (n - 1) as usize * (to.len() + 32);
@@ -305,6 +329,7 @@ impl Book {
             .and_then(|d| rels.get(d.a("r:id")?))
             .map(|r| self.drawings(&r.target, &col_x, &row_y))
             .unwrap_or_default();
+        self.pkg.size.check()?;
 
         if !cells.is_sorted_by_key(|c| (c.r, c.c)) {
             cells.sort_by_key(|c| (c.r, c.c));
@@ -361,7 +386,8 @@ impl Book {
         let code = &self.styles.codes[s];
         let mut o = Cell { r, c: col, s, text: String::new(), kind: 0, num: None, raw: None, html: None, css: String::new() };
         let text = |o: &mut Cell, t: &str| {
-            o.text = code.text(t);
+            // 칸에는 32,767자까지만 들어간다. 그보다 긴 글을 되풀이하는 형식(`@@@…`)은 꾸민 파일이다.
+            o.text = if t.len() > 1 << 17 { t.into() } else { code.text(t) };
             if o.text != t {
                 o.raw = Some(t.into());
             }
@@ -462,7 +488,7 @@ impl Book {
                         }
                         col = at.map_or(col + 1, |p| p.1 + 1);
                         if empty && row > 0 && row <= MAX_ROW && col <= MAX_COL {
-                            p.cells.extend(self.make(row - 1, col - 1, s, if t.is_empty() { "n" } else { &t }, None, "", None));
+                            p.push(self.make(row - 1, col - 1, s, if t.is_empty() { "n" } else { &t }, None, "", None), &self.pkg.size);
                         }
                     }
                     "v" if !empty => clean(&rd.read_text(e.name()).ok()?, &mut v),
@@ -492,7 +518,9 @@ impl Book {
                 },
                 Event::End(e) if e.name().as_ref() == "c" && row > 0 && row <= MAX_ROW && col <= MAX_COL => {
                     let v = Some(v.as_str()).filter(|v| !v.is_empty());
-                    p.cells.extend(self.make(row - 1, col - 1, s, if t.is_empty() { "n" } else { &t }, v, &f, is.take()));
+                    if !p.push(self.make(row - 1, col - 1, s, if t.is_empty() { "n" } else { &t }, v, &f, is.take()), &self.pkg.size) {
+                        return Some(p);
+                    }
                     if let Some(si) = si {
                         p.share(si, &f);
                     }
@@ -539,7 +567,7 @@ impl Book {
         let Some([r1, c1, r2, c2]) = t.a("ref").and_then(parse_range) else { return };
         let info = t.c("tableStyleInfo");
         let Some(name) = info.and_then(|i| i.a("name")).and_then(|n| n.strip_prefix("TableStyle")) else { return };
-        if (r2 - r1) as u64 * (c2 - c1 + 1) as u64 > 500_000 {
+        if (r2 - r1) as u64 * (c2 - c1 + 1) as u64 > 500_000 || self.pkg.size.full(0) {
             return;
         }
         let n: usize = name.trim_start_matches(|c: char| !c.is_ascii_digit()).parse().unwrap_or(2);
@@ -588,6 +616,7 @@ impl Book {
                         let _ = write!(css, "border-bottom:1px solid {};", base.css());
                     }
                 }
+                self.pkg.size.add(css.len());
                 cell.css.insert_str(0, &css);
             }
         }
@@ -609,9 +638,10 @@ impl Book {
         }
         // CSS는 뒤에 적은 것이 이기므로 낮은 순위부터 적는다. 채우기가 막대를 지우지 않도록 막대는 맨 뒤에 적는다.
         let (bars, rest): (Vec<_>, Vec<_>) = rules.iter().rev().partition(|r| r.1.a("type") == Some("dataBar"));
-        for (p, rule, ranges) in rest.into_iter().chain(bars) {
+        for (p, rule, ranges) in rest.into_iter().chain(bars).take_while(|_| !self.pkg.size.full(0)) {
             self.conditional(rule, ranges, cells, |i, c, css| {
-                if stops.get(i).is_none_or(|s| p <= s) {
+                if stops.get(i).is_none_or(|s| p <= s) && !self.pkg.size.full(0) {
+                    self.pkg.size.add(css.len());
                     c.css += css;
                 }
             });
@@ -707,7 +737,7 @@ impl Book {
         if !matches!(x.name.as_str(), "numRef" | "strRef") {
             return x.kids.iter_mut().for_each(|k| self.fill_refs(k, sheets));
         }
-        if x.kids.iter().any(|k| k.name.ends_with("Cache")) {
+        if x.kids.iter().any(|k| k.name.ends_with("Cache")) || self.pkg.size.full(0) {
             return;
         }
         let Some((name, range)) = x.c("f").and_then(|f| f.text.rsplit_once('!')) else { return };
@@ -732,6 +762,7 @@ impl Book {
             let v = El { name: "v".into(), text: cells.get(&at(i))?.clone(), ..El::default() };
             Some(El::new("pt", &[("idx", &i.to_string())], vec![v]))
         }));
+        self.pkg.size.add(kids.len() * 128);
         let kind = if x.name == "numRef" { "numCache" } else { "strCache" };
         x.kids.push(El::new(kind, &[], kids));
     }
@@ -985,7 +1016,7 @@ fn border(b: &El, theme: &Theme) -> String {
 impl Styles {
     fn load(x: El, theme: &Theme) -> Styles {
         let list = |n: &str| x.c(n).map(|l| l.kids.iter().collect::<Vec<_>>()).unwrap_or_default();
-        let custom: HashMap<&str, &str> = list("numFmts").iter().filter_map(|n| Some((n.a("numFmtId")?, n.a("formatCode")?))).collect();
+        let custom: HashMap<&str, &str> = list("numFmts").iter().filter_map(|n| Some((n.a("numFmtId")?, n.a("formatCode").filter(|c| c.len() < 1 << 10)?))).collect();
         let (fonts, fills, borders) = (list("fonts"), list("fills"), list("borders"));
         let base = fonts.first().and_then(|f| f.val("name")).unwrap_or("Calibri");
         let malgun = base.contains("맑은") || base.to_lowercase().contains("malgun");
@@ -1496,6 +1527,27 @@ mod tests {
         let rows: Vec<Value> = lines.flat_map(|l| l.as_array().unwrap().clone()).collect();
         let name = |r: &Value, c: &Value| format!("{}{}", col_name(c[0].as_u64().unwrap() as u32), r[0].as_u64().unwrap() + 1);
         (head, rows.iter().flat_map(|r| r[1].as_array().unwrap().iter().map(move |c| (name(r, c), c.clone()))).collect())
+    }
+
+    #[test]
+    fn small_files_that_repeat_a_long_text_end_with_an_error() {
+        let strings = format!("<sst><si><t>{}</t></si></sst>", "가".repeat(400_000));
+        let font = "<styleSheet><dxfs><dxf><font><color rgb='FFFF0000'/></font></dxf></dxfs></styleSheet>";
+        let rows = |n: usize, c: &str| format!("<sheetData>{}</sheetData>", (1..=n).map(|r| format!("<row r='{r}'><c r='A{r}'{c}</row>").replace('\'', "\"")).collect::<String>());
+        let rule = "<conditionalFormatting sqref='A1:A2000'><cfRule type='cellIs' operator='greaterThan' dxfId='0'><formula>0</formula></cfRule></conditionalFormatting>";
+        // 한 글을 여러 칸이 쓰거나, 여러 규칙이 같은 칸들에 모양을 겹쳐 입힌다.
+        for (few, many) in [
+            (rows(2, " t='s'><v>0</v></c>"), rows(20, " t='s'><v>0</v></c>")),
+            (rows(2000, "><v>1</v></c>") + rule, rows(2000, "><v>1</v></c>") + &rule.repeat(200)),
+        ] {
+            let more = [("t.xml", strings.as_str()), ("st.xml", font)];
+            assert!(book(&few, &more).sheet(0).is_ok());
+            let b = book(&many, &more);
+            // 다시 눌러도 앞에서 센 것이 남아 있지 않다.
+            for _ in 0..2 {
+                assert!(b.sheet(0).unwrap_err().contains("너무 커서"));
+            }
+        }
     }
 
     #[test]

@@ -197,7 +197,7 @@ async function go(i, jump) {
 }
 /** still: 보던 자리를 옮기지 않고 결과만 다시 센다. */
 async function run(still) {
-  const me = ++turn, f = doc?.view?.find;
+  const me = ++turn, f = doc?.view?.find, was = at, n = list.length;
   if (!f) return;
   last = input().value;
   f.clear();
@@ -213,7 +213,14 @@ async function run(still) {
     if (!list.length) say(`'${last}' 결과가 없습니다`);
   }
   if (!list.length) count();
-  else if (still === true) { at = Math.max(0, f.near(list)); count(); }
+  else if (still === true) {
+    // 결과의 수가 그대로면 보던 결과를 이어 간다. 시트(span)는 고른 칸이 곧 보던 결과라 거기서 찾는다.
+    at = !f.span && list.length === n && was >= 0 ? was : Math.max(0, f.near(list));
+    // 화면에 있을 때만 다시 칠한다. 다른 곳을 읽고 있으면 자리를 옮기지 않는다.
+    const r = !f.span && f.rect?.(at), s = r && doc.view.sc.getBoundingClientRect();
+    if (r && r.width && r.top >= s.top + 70 && r.bottom <= s.bottom - 90) f.show(at);
+    count();
+  }
   else go(f.near(list));
   drawList();
   // 표시는 결과가 화면에 나온 다음에 그린다.
@@ -253,10 +260,18 @@ export function step(d, by) {
   if (input().value !== last || !last) return run();
   if (!list.length) return;
   keep();
-  const to = at + by, note = to >= 0 && to < list.length ? '' : by > 0 ? '처음부터 다시' : '끝에서부터 다시';
+  const to = at < 0 && by < 0 ? -1 : at + by, note = to >= 0 && to < list.length ? '' : by > 0 ? '처음부터 다시' : '끝에서부터 다시';
   go((to + list.length) % list.length, true);
   if (note) turned(note);
   say(`${note} ${at + 1} / ${list.length}`);
+}
+/** 찾는 동안 글이 뒤로 늘었다. 결과의 수만 바꾸고 보던 결과와 자리는 그대로 둔다. */
+export function grown(d) {
+  if (d !== doc || !box.isConnected) return;
+  at = Math.min(at, list.length - 1);
+  count();
+  ticks();
+  if (!$('ol', box).hidden) more(1);
 }
 /** 다른 탭으로 옮기면 상자를 치운다. 같은 문서를 다시 읽은 것이면 자리를 옮기지 않고 새 내용에서 다시 찾는다. d: 다시 그린 문서 */
 export function moved(d) {
