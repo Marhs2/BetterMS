@@ -160,7 +160,7 @@ impl Book {
         let wb = pkg.xml(&main).ok_or("통합 문서 본문을 읽을 수 없습니다. 이진 형식(.xlsb)은 지원하지 않습니다.")?;
         let rels = pkg.rels(&main);
         let theme = Theme::load(&pkg, rel_of(&rels, "theme"));
-        let styles = Styles::load(rel_of(&rels, "styles").and_then(|p| pkg.xml(p)).unwrap_or_default(), &theme);
+        let styles = Styles::load(rel_of(&rels, "styles").and_then(|p| pkg.xml(p)).unwrap_or_default(), &theme, &pkg.size);
         let mut strings = vec![];
         if let Some(t) = rel_of(&rels, "sharedStrings").and_then(|p| pkg.text(p)) {
             // 문자열이 하나도 없는 파일은 빈 루트만 있어 오류가 아니다.
@@ -185,6 +185,8 @@ impl Book {
             if hidden == 0 && (active.is_none() || i <= front) {
                 active = Some(sheets.len());
             }
+            pkg.size.add(rel.target.len());
+            pkg.size.check()?;
             hide.push(hidden);
             tint.push(tab_color(&pkg, &rel.target, &theme));
             sheets.push(Tab {
@@ -631,14 +633,15 @@ impl Book {
 
     /// 조건부 서식. 순위는 시트 전체에서 하나로 이어지며 1이 가장 높다.
     fn conditionals(&self, x: &El, cells: &mut [Cell]) {
-        let mut rules: Vec<(f64, &El, Vec<[u32; 4]>)> = vec![];
-        for cf in x.cs("conditionalFormatting") {
-            let ranges: Vec<[u32; 4]> = cf.a("sqref").unwrap_or("").split(' ').filter_map(parse_range).collect();
+        let lists: Vec<(&El, Vec<[u32; 4]>)> = x.cs("conditionalFormatting").map(|cf| (cf, cf.a("sqref").unwrap_or("").split(' ').filter_map(parse_range).collect())).collect();
+        let mut rules: Vec<(f64, &El, &[[u32; 4]])> = vec![];
+        for (cf, ranges) in &lists {
+            // 규칙마다 범위를 모두 훑으므로 그 수도 한도에 넣는다.
             let fits = |_: &&El| {
                 self.pkg.size.add(ranges.len() * 16);
                 !self.pkg.size.full(0)
             };
-            rules.extend(cf.cs("cfRule").take_while(fits).map(|r| (r.num("priority").unwrap_or(f64::MAX), r, ranges.clone())));
+            rules.extend(cf.cs("cfRule").take_while(fits).map(|r| (r.num("priority").unwrap_or(f64::MAX), r, &ranges[..])));
         }
         rules.sort_by(|a, b| a.0.total_cmp(&b.0));
         // 셀마다 "맞으면 멈춤" 규칙이 처음 맞은 순위. 그보다 낮은 규칙은 건너뛴다.
@@ -648,7 +651,7 @@ impl Book {
             self.conditional(rule, ranges, cells, |i, _, _| stops[i] = stops[i].min(*p));
         }
         // CSS는 뒤에 적은 것이 이기므로 낮은 순위부터 적는다. 채우기가 막대를 지우지 않도록 막대는 맨 뒤에 적는다.
-        let (bars, rest): (Vec<_>, Vec<_>) = rules.iter().rev().partition(|r| r.1.a("type") == Some("dataBar"));
+        let (bars, rest): (Vec<&_>, Vec<&_>) = rules.iter().rev().partition(|r| r.1.a("type") == Some("dataBar"));
         for (p, rule, ranges) in rest.into_iter().chain(bars).take_while(|_| !self.pkg.size.full(0)) {
             self.conditional(rule, ranges, cells, |i, c, css| {
                 if stops.get(i).is_none_or(|s| p <= s) && !self.pkg.size.full(0) {
@@ -1088,7 +1091,7 @@ fn border(b: &El, theme: &Theme) -> String {
 }
 
 impl Styles {
-    fn load(x: El, theme: &Theme) -> Styles {
+    fn load(x: El, theme: &Theme, out: &Size) -> Styles {
         let list = |n: &str| x.c(n).map(|l| l.kids.iter().collect::<Vec<_>>()).unwrap_or_default();
         let custom: HashMap<&str, &str> = list("numFmts").iter().filter_map(|n| Some((n.a("numFmtId")?, n.a("formatCode").filter(|c| c.len() < 1 << 10)?))).collect();
         let (fonts, fills, borders) = (list("fonts"), list("fills"), list("borders"));
@@ -1097,7 +1100,7 @@ impl Styles {
         let size = fonts.first().and_then(|f| f.val("sz")).and_then(num).unwrap_or(11.0);
         let mut s = Styles { digit: ((if malgun { 0.55 } else { 0.507 }) * size * 4.0 / 3.0).round().max(5.0), ..Styles::default() };
         let mut seen: HashMap<String, i32> = HashMap::from([("General".into(), 0)]);
-        for xf in list("cellXfs") {
+        for xf in list("cellXfs").into_iter().take_while(|_| !out.full(0)) {
             let get = |l: &[&El], n: &str| xf.num(n).and_then(|i| l.get(i as usize).copied()).cloned().unwrap_or_default();
             let f = get(&fonts, "fontId");
             let mut css = font(&f, theme);
@@ -1149,6 +1152,7 @@ impl Styles {
                     _ => {}
                 }
             }
+            out.add(css.len());
             s.css.push(css);
             let id = xf.a("numFmtId").unwrap_or("0");
             let code = custom.get(id).copied().unwrap_or(builtin_code(id));
@@ -1337,32 +1341,26 @@ fn notes(pkg: &Package, wb: &Rels, sheets: &[Tab]) -> Vec<Value> {
         let mut at: std::collections::BTreeMap<(u32, u32), Vec<Value>> = Default::default();
         for r in rels.values().filter(|r| r.kind == "threadedComment") {
             let x = pkg.xml(&r.target).unwrap_or_default();
-            for c in x.cs("threadedComment") {
+            for c in x.cs("threadedComment").take_while(|_| !pkg.size.full(0)) {
                 let Some((row, col)) = c.a("ref").and_then(parse_ref) else { continue };
                 let who = c.a("personId").and_then(|p| names.get(p)).copied().unwrap_or("");
-                let when = c.a("dT").unwrap_or("").get(..16).unwrap_or("").replace('T', " ");
                 pkg.size.add(who.len());
-                if pkg.size.full(0) {
-                    break;
-                }
+                let when = c.a("dT").unwrap_or("").get(..16).unwrap_or("").replace('T', " ");
                 at.entry((row - 1, col)).or_default().push(json!([who, when, unescape(c.c("text").map_or("", |t| &t.text))]));
             }
         }
         if let Some(x) = rel_of(&rels, "comments").and_then(|p| pkg.xml(p)) {
             let authors: Vec<&str> = x.c("authors").iter().flat_map(|a| a.cs("author")).map(|a| a.text.trim()).collect();
-            for c in x.c("commentList").iter().flat_map(|l| l.cs("comment")) {
+            for c in x.c("commentList").iter().flat_map(|l| l.cs("comment")).take_while(|_| !pkg.size.full(0)) {
                 let Some((row, col)) = c.a("ref").and_then(parse_ref) else { continue };
                 if at.contains_key(&(row - 1, col)) {
                     continue;
                 }
                 let who = c.num("authorId").and_then(|i| authors.get(i as usize)).copied().unwrap_or("");
+                pkg.size.add(who.len());
                 let text: String = c.c("text").map(|t| t.c("t").into_iter().chain(t.cs("r").filter_map(|r| r.c("t"))).map(|t| unescape(&t.text)).collect()).unwrap_or_default();
                 // Excel은 글 첫 줄에 쓴 사람을 한 번 더 적는다.
                 let body = text.trim().strip_prefix(who).and_then(|t| t.strip_prefix(':')).filter(|_| !who.is_empty()).unwrap_or(&text).trim();
-                pkg.size.add(who.len() + body.len());
-                if pkg.size.full(0) {
-                    break;
-                }
                 at.insert((row - 1, col), vec![json!([who, "", body])]);
             }
         }
@@ -1596,6 +1594,10 @@ mod tests {
 
     /// 시트 하나짜리 통합 문서. `more`는 [경로, 내용]이다.
     fn book(sheet: &str, more: &[(&str, &str)]) -> Book {
+        load(sheet, more).unwrap()
+    }
+
+    fn load(sheet: &str, more: &[(&str, &str)]) -> Res<Book> {
         let rel = |list: &[(&str, &str)]| list.iter().map(|(id, to)| format!(r#"<Relationship Id="{id}" Type="x/{id}" Target="{to}"/>"#)).collect::<String>();
         let mut files = vec![
             ("_rels/.rels", format!("<R>{}</R>", rel(&[("officeDocument", "b.xml")]))),
@@ -1609,7 +1611,7 @@ mod tests {
             z.start_file(path, zip::write::SimpleFileOptions::default()).unwrap();
             std::io::Write::write_all(&mut z, text.as_bytes()).unwrap();
         }
-        Book::open(Package::open(1, z.finish().unwrap().into_inner()).unwrap()).unwrap().0
+        Ok(Book::open(Package::open(1, z.finish().unwrap().into_inner())?)?.0)
     }
 
     /// (틀, 셀 이름 → 셀)
@@ -1640,6 +1642,14 @@ mod tests {
             for _ in 0..2 {
                 assert!(b.sheet(0).unwrap_err().contains("너무 커서"));
             }
+        }
+        // 한 이름을 여러 메모가, 한 무늬를 여러 서식이 쓴다.
+        let notes = |n: usize| ("c.xml", format!("<comments><authors><author>{}</author></authors><commentList>{}</commentList></comments>", "가".repeat(40_000), (1..=n).map(|r| format!("<comment ref='A{r}' authorId='0'/>")).collect::<String>()));
+        let styles = |n: usize| ("st.xml", format!("<styleSheet><fills><fill><gradientFill>{}</gradientFill></fill></fills><cellXfs>{}</cellXfs></styleSheet>", "<stop position='0'><color rgb='FFFF0000'/></stop>".repeat(4000), "<xf fillId='0'/>".repeat(n)));
+        for (few, many) in [(notes(3), notes(100)), (styles(3), styles(100))] {
+            let open = |(path, text): &(&'static str, String)| load("", &[("_rels/s.xml.rels", "<R><Relationship Id='c' Type='x/comments' Target='c.xml'/></R>"), (*path, text.as_str())]).map(|_| ());
+            assert_eq!(open(&few), Ok(()));
+            assert!(open(&many).unwrap_err().contains("너무 커서"));
         }
     }
 

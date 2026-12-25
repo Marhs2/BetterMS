@@ -229,26 +229,23 @@ function sourceView(el, v, d, md) {
     if (await reload(d, { pretty: !d.more?.pretty })) d.view.top();
   };
 
-  const tell = ([say, name, run]) => {
-    const t = document.createElement('div');
-    t.className = 'tell';
-    t.innerHTML = `<span>${esc(say)}</span>${name ? `<button>${esc(name)}</button>` : ''}`;
-    if (run) $('button', t).onclick = run;
-    sc.prepend(t);
-  };
-  const broken = ['읽을 수 없는 글자가 있습니다. 글자가 깨져 보이면 인코딩을 바꿔 보세요.', '인코딩 바꾸기', encodings];
-
   dress();
   lay();
   const json = /^\s*[[{]/.test(text) && /[\]}]\s*$/.test(text.slice(-99)) && (/\.json$/i.test(d.name) || starts.length < 4);
   const tells = [
     !text && ['빈 파일입니다.'],
     v.cut && [d.more?.pretty ? `정리한 글이 길어 ${tail ? '끝' : '앞'}부분만 보입니다.` : `파일이 커서 ${tail ? '끝' : '앞'}부분만 보입니다 (전체 ${size(v.size)} 가운데 ${size(v.cut[1] - v.cut[0])}).`, tail ? '앞부분 보기' : '끝부분 보기', async () => { if (await reload(d, { part: tail ? null : 'tail' })) tail ? d.view.top() : d.view.end(); }],
-    v.bad && broken,
+    v.bad && ['읽을 수 없는 글자가 있습니다. 글자가 깨져 보이면 인코딩을 바꿔 보세요.', '인코딩 바꾸기', encodings],
     json && !d.more?.pretty && starts.length < 4 && text.length > 400 && ['한 줄로 이어 쓴 JSON입니다.', '정리해서 보기', tidy],
     d.more?.pretty && ['읽기 좋게 줄을 나눈 모습입니다. 파일은 그대로입니다.', '원래 모양으로', tidy],
   ].filter(Boolean);
-  tells.reverse().forEach(tell);
+  for (const [say, name, run] of tells.reverse()) {
+    const t = document.createElement('div');
+    t.className = 'tell';
+    t.innerHTML = `<span>${esc(say)}</span>${name ? `<button>${esc(name)}</button>` : ''}`;
+    if (run) $('button', t).onclick = run;
+    sc.prepend(t);
+  }
 
   // ───────── 줄로 이동 ─────────
   const n = Object.assign(document.createElement('button'), { className: 'n', title: '줄로 이동 (Ctrl+G)' });
@@ -342,16 +339,16 @@ function sourceView(el, v, d, md) {
   return Object.assign(view, {
     /** 뒤에 덧붙은 글만 더 읽어 싣는다. 이어지지 않으면 false: 처음부터 다시 읽어야 한다. */
     grow: d.more?.pretty || v.cut && !tail ? null : async () => {
-      // 빈 파일에 첫 줄이 생기면 안내와 줄 번호부터 달라진다.
-      if (!parts.length) return false;
+      // 빈 파일에 첫 글이 생기면 안내와 줄 번호가, 못 읽는 글자가 붙으면 인코딩이 달라진다. 쉬지 않고 쓰이는 기록일 수 있어 여기서 바로 다시 읽는다.
+      if (!parts.length) return reload(d);
       const add = await api('more', { id: v.id }).catch(() => null);
       if (add == null || pre.offsetHeight > 3e7) return false;
+      if (add.includes('\ufffd') && !text.includes('\ufffd')) return reload(d);
       const end = ended();
       text += add;
       find = null;
       lay();
       if (hits) { hits = (find = searcher(text))(...asked); paint(); grown(d); }
-      if (!v.bad && add.includes('\ufffd')) { v.bad = true; tell(broken); }
       if (end) bottom();
       track();
       return true;
@@ -409,9 +406,10 @@ function readView(el, v, d) {
     if (s.isCollapsed) return;
     const r = s.getRangeAt(0), n = r.commonAncestorContainer, box = document.createElement('div');
     box.append(r.cloneContents());
-    // 코드 안이나 표의 몇 줄만 골랐으면 껍데기를 다시 씌워야 줄과 칸이 남는다.
-    const wrap = (n.closest ? n : n.parentElement).closest('pre') ? 'pre' : /^T(R|D|H|HEAD|BODY)$/.test(box.firstElementChild?.nodeName) ? 'table' : 'div';
-    e.clipboardData.setData('text/html', `<${wrap}>${box.innerHTML}</${wrap}>`);
+    // 코드, 표, 목록의 일부만 골랐으면 껍데기를 다시 씌워야 줄과 칸과 번호가 남는다.
+    const wrap = (n.closest ? n : n.parentElement).closest('pre, table, ol, ul')?.cloneNode(), part = wrap?.nodeName === 'PRE' || /^(T(R|D|H|HEAD|BODY)|LI)$/.test(box.firstElementChild?.nodeName);
+    if (part) wrap.append(...box.childNodes);
+    e.clipboardData.setData('text/html', part ? wrap.outerHTML : box.innerHTML);
     e.clipboardData.setData('text/plain', String(s));
     e.preventDefault();
   });

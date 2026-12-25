@@ -1006,7 +1006,7 @@ fn table(dc: &Dc, t: &El) -> String {
     for (ri, tr) in rows.iter().enumerate() {
         let _ = write!(o, "<tr style=\"height:{:.2}px\">", tr.num("h").unwrap_or(0.0) / EMU);
         for (ci, tc) in tr.cs("tc").enumerate() {
-            if is_true(tc.a("hMerge")) || is_true(tc.a("vMerge")) {
+            if is_true(tc.a("hMerge")) || is_true(tc.a("vMerge")) || dc.pkg.size.full(o.len()) {
                 continue;
             }
             let span = |n: &str| tc.num(n).unwrap_or(1.0).max(1.0) as usize;

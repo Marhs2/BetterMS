@@ -100,10 +100,13 @@ module.exports = {
   async '로그: 빈 파일에 첫 글이 생기거나 깨진 글자가 붙으면 안내도 달라진다'(t) {
     const f = t.file('빈.log', ''), p = await t.open(f);
     t.match(await p.locator('.tell').innerText(), /빈 파일/);
-    fs.appendFileSync(f, '첫 기록\n');
-    await t.until(p, () => document.querySelector('.view.cur .txt')?.textContent === '첫 기록\n' && !document.querySelector('.view.cur .tell'));
-    fs.appendFileSync(f, Buffer.from([0x61, 0xff, 0x0a]));
-    await t.until(p, () => /읽을 수 없는 글자/.test(document.querySelector('.view.cur .tell')?.textContent));
+    // 쉬지 않고 쓰이는 파일에서도 그렇다.
+    const pen = setInterval(() => fs.appendFileSync(f, 'log\n'), 100);
+    try {
+      await t.until(p, () => document.querySelector('.view.cur .txt')?.textContent.includes('log') && !document.querySelector('.view.cur .tell'));
+      fs.appendFileSync(f, Buffer.from([0x61, 0xff, 0x0a]));
+      await t.until(p, () => /읽을 수 없는 글자/.test(document.querySelector('.view.cur .tell')?.textContent));
+    } finally { clearInterval(pen); }
   },
   async '찾던 파일이 다시 읽혀도 보던 결과가 그대로다'(t) {
     const f = t.file('글.txt', lines(300, i => `${i} 매출`)), p = await t.open(f), says = s => t.until(p, s => document.querySelector('#find output').textContent === s, s);
@@ -116,14 +119,15 @@ module.exports = {
     await says('5 / 300');
   },
   async 'Markdown: 복사한 글에 종이의 글자색이 따라가지 않는다'(t) {
-    const p = await t.open(t.file('a.md', '# 제목\n\n| 이름 | 값 |\n|---|---|\n| 가 | 1 |\n\n```\n줄1\n줄2\n```\n'));
+    const p = await t.open(t.file('a.md', '# 제목\n\n| 이름 | 값 |\n|---|---|\n| 가 | 1 |\n\n```\n줄1\n줄2\n```\n\n3. 셋\n4. 넷\n5. 다섯\n'));
     await p.evaluate(() => { document.documentElement.dataset.tone = 'dark'; });
-    const copy = s => p.evaluate(s => { const d = new DataTransfer(), e = document.querySelector('.md ' + s); getSelection().selectAllChildren(e); e.dispatchEvent(new ClipboardEvent('copy', { clipboardData: d, bubbles: true, cancelable: true })); return [d.getData('text/plain'), d.getData('text/html')]; }, s);
+    const copy = s => p.evaluate(s => { const d = new DataTransfer(), l = document.querySelectorAll('.md ' + s), e = l[0], r = document.createRange(); r.setStart(e, 0); r.setEnd(l[1] ?? e, (l[1] ?? e).childNodes.length); getSelection().removeAllRanges(); getSelection().addRange(r); e.dispatchEvent(new ClipboardEvent('copy', { clipboardData: d, bubbles: true, cancelable: true })); return [d.getData('text/plain'), d.getData('text/html')]; }, s);
     const [text, html] = await copy('table');
     t.match(text, /이름\t값\n가\t1/);
     t.match(html, /<table>.*<td>가/s);
     t.doesNotMatch(html, /color/);
     t.match((await copy('pre code'))[1], /^<pre>줄1\n줄2/);
+    t.match((await copy('li:not(:last-child)'))[1], /^<ol start="3"><li>셋<\/li>\s*<li>넷<\/li><\/ol>$/);
   },
   async '로그: 덧붙은 만큼만 읽고, 끝을 보고 있었으면 끝에 머문다'(t) {
     const f = t.file('서버.log', lines(1000) + '\n'), p = await t.open(f), opened = [];

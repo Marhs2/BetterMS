@@ -189,6 +189,8 @@ module.exports = {
     for (const x of [a.r - 5, a.end - 20, a.end + 20]) t.equal(await drag(a.x + 1, a.y + 5, x, a.b - 5), text.trim());
     t.equal(await drag(h.x + 1, h.y + 5, h.r + 5, h.y + 6), '머리글 글자');
     t.equal(await drag(h.x + 1, h.y + 5, a.x + 200, a.b - 5), '머리글 글자');
+    await p.keyboard.press('Control+a');
+    t.doesNotMatch(await p.evaluate(() => getSelection().toString()), /머리글/, '머리글을 고른 뒤에도 모두 고르기는 본문이다');
   },
   async '읽기 화면에서도 글상자 안의 줄 간격은 그대로다'(t) {
     const box = '<span class="im" style="width:200px;height:60px"><div class="p" style="line-height:1.2">상자</div></span>';
