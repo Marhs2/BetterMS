@@ -28,8 +28,8 @@ function Fail($why) {
   Get-Process msedgewebview2 -ErrorAction SilentlyContinue | Measure-Object | ForEach-Object { "WebView2 프로세스: $($_.Count)" }
   throw "실패: $why"
 }
-function Title($want) {
-  foreach ($i in 1..300) {
+function Title($want, $tries = 300) {
+  foreach ($i in 1..$tries) {
     $app.Refresh()
     if ($app.MainWindowTitle -eq $want) { return }
     Start-Sleep -Milliseconds 50
@@ -76,7 +76,8 @@ function Placed($name) {
 }
 
 $app = Start-Process $exe -PassThru
-Title 'BetterMS'
+# 첫 실행은 WebView2가 프로필을 새로 만들어, 느린 기계에서는 15초를 넘긴다. 걸린 시간은 아래에 남는다.
+Title 'BetterMS' 1800
 "측정: 실행부터 창이 보일 때까지 $([math]::Round(((Get-Date) - $app.StartTime).TotalMilliseconds))ms"
 Check '시작 화면' '파일을 여기에 놓으세요'
 Shot '1-home'
