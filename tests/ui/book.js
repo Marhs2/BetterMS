@@ -122,8 +122,17 @@ module.exports = {
     await go(p, 'C6');
     await run(p, '여기서 틀 고정');
     await p.evaluate(() => { document.querySelector('.sc').scrollTop = 900; });
-    await p.waitForTimeout(80);
+    await t.until(p, () => [...document.querySelectorAll('.ly.left .hh')].some(h => +h.textContent > 60));
     t.deepEqual((await rows(p)).filter(n => n < 7).sort(), [1, 2, 3, 4, 5]);
+  },
+  async '글꼴이 늦게 와도 그 글꼴로 글자 폭을 잰다'(t) {
+    await t.ctx.route('**/pretendard.woff2', async r => { await new Promise(r => setTimeout(r, 900)); await r.continue(); });
+    const p = await t.open(t.sample('시트.xlsx'));
+    await p.locator('.c span', { hasText: '배송 전에' }).first().waitFor();
+    const h = await p.locator('.hh', { hasText: /^H$/ }).last().boundingBox();
+    await p.mouse.dblclick(h.x + h.width - 1, h.y + 10);
+    const spare = await p.evaluate(() => { const s = [...document.querySelectorAll('.c span')].find(s => s.textContent.startsWith('배송 전에')); return s.parentNode.clientWidth - s.scrollWidth; });
+    t.ok(spare >= 0 && spare < 16, `남는 폭 ${spare}`);
   },
   async '고르기: 머리글 끌기, 병합, 통계 형식, 자판으로 나가기'(t) {
     const p = await t.open(t.sample('매출.xlsx'));

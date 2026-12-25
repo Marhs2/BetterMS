@@ -42,6 +42,8 @@ export async function bookView(el, v, d) {
   // 파일마다 기억하는 것: 열 너비·틀 고정(mine), CSV를 읽는 방법(read). 정렬과 필터(hold)는 탭을 닫으면 잊는다.
   const mine = structuredClone(d.state?.sheets ?? {}), hold = d.hold ?? {}, opened = new Set();
   let read = v.csv ? d.state?.read : null, cross = prefs.cross, marks = null;
+  // 글꼴이 오기 전에 글자 폭을 재면 다른 글꼴의 폭이 남아 열 너비와 행 높이가 어긋난다.
+  await document.fonts.load('1em Pretendard');
   if (read) v.first = await sheet(v.id, 0, read);
 
   const load = async i => cache[i] ??= prepare(i === v.active && v.first || await sheet(v.id, i, read ?? {}), i);
