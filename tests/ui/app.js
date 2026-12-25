@@ -456,6 +456,8 @@ module.exports = {
       const n = await p.locator('#find output').innerText();
       t.equal(await p.evaluate(async () => {
         for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame);
+        // 고른 칸의 테두리는 미끄러져 옮겨 간다. 다 옮겨 간 자리를 본다.
+        await Promise.allSettled([...document.querySelectorAll('.ly > .sel')].flatMap(e => e.getAnimations()).map(a => a.finished));
         const b = document.querySelector('#find').getBoundingClientRect();
         return [...document.querySelectorAll('.ly > .sel')].map(e => e.getBoundingClientRect()).some(r => r.width && r.right > b.left && r.left < b.right && r.bottom > b.top && r.top < b.bottom);
       }), false, n);
