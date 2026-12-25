@@ -312,6 +312,21 @@ module.exports = {
     await t.until(p, () => document.querySelector('#find') && CSS.highlights.get('find')?.size);
     t.equal((await p.locator('#find output').innerText()).split('/')[1], was.split('/')[1]);
   },
+  async '찾기: 다시 읽어도 보던 슬라이드가 움직이지 않는다'(t) {
+    const p = await t.open(t.sample('발표연습.pptx'));
+    await p.keyboard.press('Control+f');
+    await p.keyboard.type('이');
+    await t.until(p, () => /^1 /.test(document.querySelector('#find output').textContent));
+    await p.waitForTimeout(500);
+    const top = () => p.evaluate(() => Math.round(document.querySelector('.view.cur .scroll').scrollTop));
+    await p.evaluate(() => { document.querySelector('.view.cur .scroll').scrollTop -= 250; });
+    await p.waitForTimeout(300);
+    const was = await top();
+    await p.evaluate(() => { window.old = document.querySelector('.view.cur .scroll'); });
+    await p.keyboard.press('Control+r');
+    await t.until(p, () => document.querySelector('.view.cur .scroll') !== old && CSS.highlights.get('find-at')?.size);
+    t.equal(await top(), was);
+  },
   async '인쇄: 크기가 적히지 않은 SVG도 화면에서 본 크기로 나온다'(t) {
     const p = await t.open(t.file('a.svg', '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100"><rect width="200" height="100"/></svg>'));
     await p.evaluate(() => { window.print = () => { window.asked = true; }; });

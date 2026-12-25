@@ -218,7 +218,12 @@ async function run(still) {
     at = !f.span && list.length === n && was >= 0 ? was : Math.max(0, f.near(list));
     // 화면에 있을 때만 다시 칠한다. 다른 곳을 읽고 있으면 자리를 옮기지 않는다.
     const r = !f.span && f.rect?.(at), s = r && doc.view.sc.getBoundingClientRect();
-    if (r && r.width && r.top >= s.top + 70 && r.bottom <= s.bottom - 90) f.show(at);
+    if (r && r.width && r.top >= s.top + 70 && r.bottom <= s.bottom - 90) {
+      // 막 그린 슬라이드는 아직 배치되지 않아 show가 가운데로 옮겨 놓는다.
+      const { sc } = doc.view, y = sc.scrollTop;
+      f.show(at);
+      sc.scrollTop = y;
+    }
     count();
   }
   else go(f.near(list));
