@@ -254,10 +254,9 @@ module.exports = {
     const p = await t.open(t.file('a.txt', '글'), t.sample('보고서.pdf'));
     t.equal(asked.length, 0);
     await tab(p, 1);
-    // 브라우저의 PDF 뷰어는 처음 열 때 두 번 읽기도 한다.
-    await p.waitForTimeout(1500);
-    const once = asked.length;
-    t.ok(once > 0);
+    // 브라우저의 PDF 뷰어는 처음 열 때 두 번 읽기도 한다. 더 읽지 않을 때까지 기다린다.
+    let once = -1;
+    while (asked.length !== once || !once) { once = asked.length; await p.waitForTimeout(1500); }
     for (const n of [0, 1, 0, 1]) await tab(p, n);
     t.equal(asked.length, once);
   },
