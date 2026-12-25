@@ -1,7 +1,7 @@
 // 텍스트와 코드: 줄 번호, 줄 바꿈, 인코딩, JSON 정리, 뒤에 덧붙는 로그. Markdown은 읽기 모양(md.js)으로도 보여준다.
 import { $, esc, icon, clamp, zoomStop, perFrame, api, menu, link, prefs, setPref, toast, combo } from '/base.js';
 import { reload, openPath } from '/app.js';
-import { domFind, searcher, around, lower, ticks } from '/find.js';
+import { domFind, searcher, around, lower, ticks, grown } from '/find.js';
 import { markdown } from '/md.js';
 import { print } from '/print.js';
 
@@ -229,23 +229,26 @@ function sourceView(el, v, d, md) {
     if (await reload(d, { pretty: !d.more?.pretty })) d.view.top();
   };
 
+  const tell = ([say, name, run]) => {
+    const t = document.createElement('div');
+    t.className = 'tell';
+    t.innerHTML = `<span>${esc(say)}</span>${name ? `<button>${esc(name)}</button>` : ''}`;
+    if (run) $('button', t).onclick = run;
+    sc.prepend(t);
+  };
+  const broken = ['읽을 수 없는 글자가 있습니다. 글자가 깨져 보이면 인코딩을 바꿔 보세요.', '인코딩 바꾸기', encodings];
+
   dress();
   lay();
   const json = /^\s*[[{]/.test(text) && /[\]}]\s*$/.test(text.slice(-99)) && (/\.json$/i.test(d.name) || starts.length < 4);
   const tells = [
     !text && ['빈 파일입니다.'],
     v.cut && [d.more?.pretty ? `정리한 글이 길어 ${tail ? '끝' : '앞'}부분만 보입니다.` : `파일이 커서 ${tail ? '끝' : '앞'}부분만 보입니다 (전체 ${size(v.size)} 가운데 ${size(v.cut[1] - v.cut[0])}).`, tail ? '앞부분 보기' : '끝부분 보기', async () => { if (await reload(d, { part: tail ? null : 'tail' })) tail ? d.view.top() : d.view.end(); }],
-    v.bad && ['읽을 수 없는 글자가 있습니다. 글자가 깨져 보이면 인코딩을 바꿔 보세요.', '인코딩 바꾸기', encodings],
+    v.bad && broken,
     json && !d.more?.pretty && starts.length < 4 && text.length > 400 && ['한 줄로 이어 쓴 JSON입니다.', '정리해서 보기', tidy],
     d.more?.pretty && ['읽기 좋게 줄을 나눈 모습입니다. 파일은 그대로입니다.', '원래 모양으로', tidy],
   ].filter(Boolean);
-  for (const [say, name, run] of tells.reverse()) {
-    const t = document.createElement('div');
-    t.className = 'tell';
-    t.innerHTML = `<span>${esc(say)}</span>${name ? `<button>${esc(name)}</button>` : ''}`;
-    if (run) $('button', t).onclick = run;
-    sc.prepend(t);
-  }
+  tells.reverse().forEach(tell);
 
   // ───────── 줄로 이동 ─────────
   const n = Object.assign(document.createElement('button'), { className: 'n', title: '줄로 이동 (Ctrl+G)' });
@@ -301,7 +304,7 @@ function sourceView(el, v, d, md) {
 
   // ───────── 찾기 ─────────
   // 26MB 로그도 화면에 실은 글자를 훑지 않고 글에서 바로 찾고, 보이는 덩어리만 칠한다.
-  let hits = null, find = null;
+  let hits = null, find = null, asked;
   const paint = () => {
     const h = new Highlight();
     for (const p of seen) for (let i = lower(hits.length, i => hits.at(i)[1] > p.at); i < hits.length && hits.at(i)[0] < p.end; i++) h.add(range(...hits.at(i)));
@@ -310,9 +313,11 @@ function sourceView(el, v, d, md) {
   view.find = {
     word: true,
     search(q, o) {
+      asked = [q, o];
       hits = (find ??= searcher(text))(q, o);
       paint();
-      return { length: hits.length, at: i => { const [a, b] = hits.at(i); return { where: '', spot: tail ? undefined : `${num(lineAt(a))}줄`, ...around(text, a, b) }; } };
+      // 글이 늘면 결과도 는다.
+      return { get length() { return hits?.length ?? 0; }, at: i => { const [a, b] = hits.at(i); return { where: '', spot: tail ? undefined : `${num(lineAt(a))}줄`, ...around(text, a, b) }; } };
     },
     near: () => { const t = topAt()?.i ?? 0; return lower(hits.length, i => hits.at(i)[0] >= t) % hits.length; },
     show(i) {
@@ -337,12 +342,16 @@ function sourceView(el, v, d, md) {
   return Object.assign(view, {
     /** 뒤에 덧붙은 글만 더 읽어 싣는다. 이어지지 않으면 false: 처음부터 다시 읽어야 한다. */
     grow: d.more?.pretty || v.cut && !tail ? null : async () => {
+      // 빈 파일에 첫 줄이 생기면 안내와 줄 번호부터 달라진다.
+      if (!parts.length) return false;
       const add = await api('more', { id: v.id }).catch(() => null);
       if (add == null || pre.offsetHeight > 3e7) return false;
       const end = ended();
       text += add;
       find = null;
       lay();
+      if (hits) { hits = (find = searcher(text))(...asked); paint(); grown(d); }
+      if (!v.bad && add.includes('\ufffd')) { v.bad = true; tell(broken); }
       if (end) bottom();
       track();
       return true;
@@ -393,6 +402,18 @@ function readView(el, v, d) {
     const at = heads.find(x => x.dataset.id === to);
     if (at) sc.scrollTo({ top: sc.scrollTop + at.getBoundingClientRect().top - sc.getBoundingClientRect().top - 20, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
     else toast('문서 안에서 그 자리를 찾지 못했습니다');
+  });
+  // 브라우저가 복사하면 종이의 글자색까지 따라가, 어두운 종이에서 고른 글이 흰 바탕에서 보이지 않는다.
+  root.addEventListener('copy', e => {
+    const s = getSelection();
+    if (s.isCollapsed) return;
+    const r = s.getRangeAt(0), n = r.commonAncestorContainer, box = document.createElement('div');
+    box.append(r.cloneContents());
+    // 코드 안이나 표의 몇 줄만 골랐으면 껍데기를 다시 씌워야 줄과 칸이 남는다.
+    const wrap = (n.closest ? n : n.parentElement).closest('pre') ? 'pre' : /^T(R|D|H|HEAD|BODY)$/.test(box.firstElementChild?.nodeName) ? 'table' : 'div';
+    e.clipboardData.setData('text/html', `<${wrap}>${box.innerHTML}</${wrap}>`);
+    e.clipboardData.setData('text/plain', String(s));
+    e.preventDefault();
   });
   view.find = domFind(view, () => [root], node => heads.findLast(h => h.contains(node) || h.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING)?.textContent ?? '처음');
   return Object.assign(view, {

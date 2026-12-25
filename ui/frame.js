@@ -35,9 +35,10 @@ export async function frame(el, { side, fit = 'width', unit = '쪽', tools = '',
     $('.in', el).disabled = z >= range[1];
     $('.out', el).disabled = z <= range[0];
     sc.classList.toggle('free', !side && over());
+    high = sc.clientHeight;
   };
-  /** x, y: 그대로 있어야 할 자리 (스크롤 상자 안의 좌표) */
-  const setZoom = (to, { x = sc.clientWidth / 2, y = sc.clientHeight / 2, smooth = true } = {}) => {
+  /** x, y: 그대로 있어야 할 자리 (스크롤 상자 안의 좌표), go: 그 대신 자리를 직접 정하는 함수 */
+  const setZoom = (to, { x = sc.clientWidth / 2, y = sc.clientHeight / 2, go, smooth = true } = {}) => {
     to = clamp(to, ...range);
     if (c.flow) {
       const at = mark();
@@ -46,32 +47,41 @@ export async function frame(el, { side, fit = 'width', unit = '쪽', tools = '',
       place(at);
       return track();
     }
-    const px = (sc.scrollLeft + x - zm.offsetLeft) / z, py = (sc.scrollTop + y - PAD) / z, k = to / z;
+    const px = (sc.scrollLeft + x - zm.offsetLeft) / z, py = (sc.scrollTop + y - PAD) / z, k = to / z, from = sc.scrollTop;
     z = to;
     size();
     sc.scrollLeft = px * z - x + zm.offsetLeft;
     // 옮겨 가는 중에 크기가 바뀌면 움직임이 끊기므로 가려던 곳에 바로 놓는다.
-    sc.scrollTop = aim != null ? aim * z : Math.max(0, py * z - y + PAD);
+    if (go && aim == null) go(); else sc.scrollTop = aim != null ? aim * z : Math.max(0, py * z - y + PAD);
     // 아주 긴 문서는 확대 움직임을 그리는 데만 수백 ms가 들어 바로 바꾼다.
     if (smooth && k !== 1 && !calm.matches && h * z < 60000) {
-      zm.style.transformOrigin = `${px * z}px ${py * z}px`;
+      zm.style.transformOrigin = `${px * z}px ${(sc.scrollTop - from) * k / (k - 1)}px`;
       zm.animate([{ transform: `scale(${1 / k})` }, { transform: 'none' }], { duration: 220, easing: 'cubic-bezier(.2,.8,.2,1)' });
     }
     track();
   };
   const reflow = () => { root.style.transform = ''; c.flow(z); h = root.scrollHeight; size(); };
   // 저절로 맞출 때는 보던 첫 줄을 지킨다. 가운데를 지키면 줄었다 커지는 사이에 맨 위에 있던 문서도 밀려 내려간다.
-  const refit = o => { if (mode || c.flow) setZoom(mode ? fitted() : z, { y: PAD, ...o }); };
+  const refit = o => {
+    if (!mode && !c.flow) { seenY = sc.scrollTop; high = sc.clientHeight; return; }
+    // 창이 커지면 브라우저가 끝에 있던 문서를 먼저 끌어 올린다. 그 전에 보던 자리를, 옮겨 가는 중이면 갈 자리를 기억한다.
+    const top = aim != null ? Math.min(aim * z, sc.scrollHeight - sc.clientHeight) : Math.max(seenY, sc.scrollTop), m = mark(top);
+    // 슬라이드는 글보다 장이 먼저다. 커지면서 앞 장이 더 넓게 보이면 보던 장으로 간다. 줄여 놓은 동안 움직이지 않았으면 줄이기 전의 장이다.
+    const i = goal ?? (put?.y === top ? put.i : null) ?? now;
+    setZoom(mode ? fitted() : z, { ...o, go: () => { place(m); if (!c.keep && seen() !== i) goPage(i, false); } });
+    put = { m, i, y: seenY = sc.scrollTop };
+  };
   const setMode = m => { mode = m; first = false; refit(); };
 
   // ───────── 자리 ─────────
   const pageAt = y => Math.max(0, c.tops.findLastIndex(t => t <= y));
   // put: place로 옮긴 뒤 움직이지 않았으면 그 표를 다시 쓴다. 자리를 다 나타내지 못하는 배치를 거쳐도 어긋나지 않는다.
-  let put = null, seenY = 0;
+  // seenY, high: 마지막으로 본 자리와 그때 창의 높이
+  let put = null, seenY = 0, high = 0;
   /** 지금 자리. 배율과 배치가 달라져도 place로 되돌아올 수 있다. */
-  const mark = () => {
-    if (put?.y === sc.scrollTop) return put.m;
-    const y = sc.scrollTop / z, i = pageAt(y);
+  const mark = (top = sc.scrollTop) => {
+    if (put?.y === top) return put.m;
+    const y = top / z, i = pageAt(y);
     return { x: sc.scrollLeft / z, at: c.keep ? c.keep(y) : [i, y - c.tops[i]] };
   };
   const spot = m => Math.max(0, c.spot ? c.spot(m.at) : (c.tops[Math.min(m.at[0], c.tops.length - 1)] ?? 0) + m.at[1]);
@@ -114,7 +124,7 @@ export async function frame(el, { side, fit = 'width', unit = '쪽', tools = '',
     return top;
   };
   /** 쪽으로 간다. 움직이는 동안 또 눌러도 건너뛰지 않도록 목표를 기억한다. */
-  const goPage = (i, smooth) => { goal = clamp(i, 0, c.tops.length - 1); const top = scrollTo(c.tops[goal], smooth); track(); return top; };
+  const goPage = (i, smooth) => { put = null; goal = clamp(i, 0, c.tops.length - 1); const top = scrollTo(c.tops[goal], smooth); track(); return top; };
 
   // ───────── 돌아가기 ─────────
   // hopped: 옮긴 자리에서 아직 읽지 않았다. 그대로 또 옮기면 처음 떠난 자리만 남긴다.
@@ -145,9 +155,12 @@ export async function frame(el, { side, fit = 'width', unit = '쪽', tools = '',
   for (const t of ['wheel', 'pointerdown', 'touchmove']) sc.addEventListener(t, () => { goal = aim = null; hopped = false; wheeled = performance.now(); }, { passive: true });
   sc.addEventListener('scroll', () => {
     // 휠로 읽어 내려가는 동안에는 단추 줄이 글을 가리지 않게 비킨다. 포인터를 움직이거나 올라가면 돌아온다.
-    const by = sc.scrollTop - seenY;
+    const by = sc.scrollTop - seenY, low = sc.scrollTop + sc.clientHeight > sc.scrollHeight - 4;
+    // 창이 커지면서 브라우저가 끌어 올린 것은 읽던 자리가 아니다. 곧 refit이 맞춘다.
+    if (low && sc.clientHeight > high) return track();
     seenY = sc.scrollTop;
-    if (by < 0 || sc.scrollTop + sc.clientHeight > sc.scrollHeight - 4) dock.classList.remove('off');
+    high = sc.clientHeight;
+    if (by < 0 || low) dock.classList.remove('off');
     else if (by > 0 && bk.hidden && performance.now() - wheeled < 400) dock.classList.add('off');
     track();
   }, { passive: true });
@@ -164,8 +177,9 @@ export async function frame(el, { side, fit = 'width', unit = '쪽', tools = '',
   const wide = () => c.w * z > sc.clientWidth - 80 + 1, over = () => wide() || h * z > sc.clientHeight;
   sc.addEventListener('keydown', e => {
     if (e.defaultPrevented) return;
-    goal = null;
     const plain = !e.altKey && !e.shiftKey, k = e.key;
+    // 옮겨 가는 중에 Shift+F5를 누르려고 Shift부터 누른 것은 다른 곳으로 가는 일이 아니다.
+    if (!/^(Shift|Control|Alt)$/.test(k)) goal = null;
     if (typing(e)) return;
     if (plain && k === 'Home') hop(() => scrollTo(0), true);
     else if (plain && k === 'End') hop(() => scrollTo(h + PAD), true);
@@ -214,6 +228,7 @@ export async function frame(el, { side, fit = 'width', unit = '쪽', tools = '',
   q.oninput = filter;
   q.onkeydown = e => { if (e.key === 'Escape' && q.value) { q.value = ''; filter(); e.stopPropagation(); } else if (e.key === 'Enter') items.find(t => !t.b.hidden)?.b.click(); };
   function fillSide() {
+    const held = box.contains(document.activeElement);
     items.forEach(t => t.b.remove());
     items = (c.side ?? []).map(s => {
       const b = document.createElement('button');
@@ -222,13 +237,18 @@ export async function frame(el, { side, fit = 'width', unit = '쪽', tools = '',
       if (s.style) b.style = s.style;
       if (s.label) b.ariaLabel = s.label;
       if (s.title) b.title = s.title;
-      b.onclick = () => hop(() => { if (s.i != null) return goPage(s.i); goal = null; return scrollTo(s.y); }, true);
+      b.onclick = e => {
+        hop(() => { if (s.i != null) return goPage(s.i); goal = null; return scrollTo(s.y); }, true);
+        // 마우스로 눌렀으면 바로 이어서 자판으로 읽을 수 있게 문서로 돌아간다.
+        if (e.detail) view.focus();
+      };
       box.append(b);
       return { b, s };
     });
     if (side === 'outline' && items.length > 12) { box.prepend(q); filter(); } else q.remove();
     list.disabled = !items.length;
     list.title = items.length ? '옆 목록 (Ctrl+B)' : '제목 스타일이 없어 목차를 만들 수 없습니다';
+    if (held) view.focus();
   }
   const setSide = on => { nav.classList.toggle('on', on); nav.inert = !on; list.ariaPressed = on; };
   // 좁아지면 저절로 열려 있던 목록은 접고, 넓어지면 되돌린다. 직접 연 목록은 그대로 둔다.
@@ -326,7 +346,8 @@ export async function frame(el, { side, fit = 'width', unit = '쪽', tools = '',
   if (nav.classList.contains('on')) { nav.style.transition = 'none'; nav.offsetWidth; requestAnimationFrame(() => { nav.style.transition = ''; }); }
   if (!side) list.hidden = true;
   if (c.flow) { z = fitted(); reflow(); } else setZoom(fitted(), { smooth: false });
-  sc.scrollTop = 0;
+  // 폭이 정해지기 전에 가운데를 재서 옆으로 밀려 있을 수 있다.
+  sc.scrollTop = sc.scrollLeft = 0;
   track();
   return view;
 }

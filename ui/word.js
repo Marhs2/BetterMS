@@ -2,6 +2,7 @@
 //
 // 엔진이 주는 것: { sections: [{ w, h, mt, mb, ml, mr, hd, ft, titlePg, start, nums?, hf, html }], review? }
 //   nums      숫자가 아닌 쪽 번호(로마 숫자 등)를 1쪽부터 적은 목록. .pn[data-list]는 그 자리만의 모양이라 이보다 앞선다
+//   html, hf  쪽을 나눈 뒤에 채울 자리는 .pn(쪽 번호) .np(모든 쪽 수) .sn(구역의 쪽 수)
 //   html      .p 문단과 .wt 표. 제목은 data-h=수준, 탭은 .ts, 번호는 .bu, 각주는 <a href="#n…">와 끝에 모은 .note
 //   review    바뀐 곳과 메모가 있을 때만: { people: [이름], changes: [[종류, 사람, 때]], memos: [{ who, at, text, done, replies: [{ who, at, text }] }] }
 //             종류: ins del from(옮겨 나감) to(옮겨 옴) fmt(서식만)
@@ -81,6 +82,8 @@ export async function pagesView(el, v, d) {
     // 떠 있는 글상자는 종이 쪽으로 옮겨 두었으므로 남긴다.
     if (!root.classList.contains('pick-hf')) box.querySelectorAll('.pg').forEach(x => x.replaceWith(...x.querySelectorAll(':scope > .anc')));
     box.querySelectorAll('.pm, .cr').forEach(x => x.remove());
+    // 모두 반영한 글로 보는 중이면 넣은 글에 밑줄이 따라가지 않게 한다.
+    if (!on) box.querySelectorAll('ins.rv, del.rv').forEach(x => x.replaceWith(...x.childNodes));
     // 종이 색 때문에 바꾼 글자색은 빼고 문서에 적힌 색을 넘긴다.
     box.querySelectorAll('[data-ink]').forEach(x => { x.setAttribute('style', x.dataset.ink); delete x.dataset.ink; });
     // 표 한쪽만 골랐으면 표 껍데기를 다시 씌워야 붙여 넣을 때 표가 된다.
@@ -391,7 +394,7 @@ function layoutPages(root, v, { on, two, read, print } = {}) {
     for (const p of body.querySelectorAll('.p')) p.k = k++;
     if (edits) settle(body, cut);
     // 쪽을 나눈 뒤에 채울 번호의 자리를 먼저 잡아 두어야 줄이 바뀌지 않는다.
-    for (const e of body.querySelectorAll('.pn, .np')) e.textContent = '0';
+    for (const e of body.querySelectorAll('.pn, .np, .sn')) e.textContent = '0';
     if (skip) body.insertAdjacentHTML('afterbegin', '<div style="height:0;break-after:column"></div>');
     flow.append(body);
     box.append(flow);
@@ -426,10 +429,11 @@ function layoutPages(root, v, { on, two, read, print } = {}) {
       sheets.push(pg);
       pages.push(pg);
     }
+    box.querySelectorAll('.sn').forEach(e => number(e, { no: sheets.length }));
     if (box.querySelector(':is(.hd, .ft) [data-tabs]')) sheets.forEach(tabStops);
     if (!read) floats(box, sheets, body, r => clamp(slot(r), 0, count - 1), top, step, s, mt);
   }
-  root.querySelectorAll('.np').forEach(e => e.textContent = pages.length);
+  root.querySelectorAll('.np').forEach(e => number(e, { no: pages.length }));
 
   // 화면에서는 틀이 확대해 두었을 수 있어 배율로 나눈다.
   const unit = () => { const r = root.getBoundingClientRect(); return { y: r.top, x: r.left, z: parseFloat(root.style.transform.slice(6)) || 1 }; };
@@ -459,7 +463,8 @@ function layoutPages(root, v, { on, two, read, print } = {}) {
       if (lay.flow) up = clamp(up, -16, 16);
       const { y: y0, z } = unit(), p = ps.find(p => p.k >= k) ?? ps.at(-1), rs = [...p.getClientRects()];
       let part = f * rs.reduce((a, r) => a + r.height, 0);
-      for (const r of rs) { if (part < r.height || r === rs.at(-1)) return (r.top - y0 + Math.min(part, r.height)) / z + up; part -= r.height; }
+      // 다음 쪽으로 이어지는 첫 줄이 반올림 때문에 앞쪽 끝으로 잡히지 않게 조금 봐준다.
+      for (const r of rs) { if (part < r.height - .01 || r === rs.at(-1)) return (r.top - y0 + Math.min(part, r.height)) / z + up; part -= r.height; }
       return 0;
     },
     pageOf: e => {
@@ -475,8 +480,8 @@ function layoutPages(root, v, { on, two, read, print } = {}) {
   return lay;
 }
 
-/** 쪽 번호를 그 쪽의 모양으로 적는다. */
-const number = (e, { no, nums }) => { e.textContent = e.dataset.list?.split(' ')[no - 1] ?? nums?.[no - 1] ?? no; };
+/** 쪽 번호를 그 쪽의 모양으로 적는다. data-add: `= 쪽 번호 - 1`처럼 더하고 뺄 수 */
+const number = (e, { no, nums }) => { no += +(e.dataset.add ?? 0); e.textContent = e.dataset.list?.split(' ')[no - 1] ?? nums?.[no - 1] ?? no; };
 
 /** 쪽 상자를 걷어 내고 한 줄기로 흐르게 한다. 쪽 번호는 종이에 놓았을 때의 것을 그대로 쓴다. */
 function reading(root, lay) {

@@ -4,6 +4,7 @@ use quick_xml::events::{BytesStart, Event};
 use std::collections::HashMap;
 use std::fmt::Write;
 use std::io::{Cursor, Read};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::Mutex;
 
 pub type Res<T> = Result<T, String>;
@@ -14,6 +15,29 @@ const MAX_PART: u64 = 1 << 30;
 const MAX_DEPTH: usize = 400;
 /// 트리 하나에 담는 요소와 속성의 최대 수. 300쪽 문서가 4만쯤이고, 꽉 차면 메모리를 600MB쯤 쓴다.
 const MAX_NODES: usize = if cfg!(test) { 40_000 } else { 1 << 22 };
+/// 문서 하나를 화면에 보일 글로 펼친 최대 크기.
+const MAX_OUT: usize = if cfg!(test) { 4 << 20 } else { 512 << 20 };
+
+/// 지금까지 펼친 글의 크기. 작은 파일이 긴 글이나 파트 하나를 수만 번 가리키면 메모리가 모자라 앱이 통째로 꺼진다.
+/// 그래서 글이 늘어나는 곳마다 세고, 넘으면 그리기를 멈춘 뒤 오류로 끝낸다.
+#[derive(Default)]
+pub struct Size(AtomicUsize);
+
+impl Size {
+    pub fn add(&self, n: usize) {
+        self.0.fetch_add(n, Relaxed);
+    }
+    /// 아직 더하지 않은 `n`까지 치면 넘치는지.
+    pub fn full(&self, n: usize) -> bool {
+        self.0.load(Relaxed) + n > MAX_OUT
+    }
+    pub fn check(&self) -> Res<()> {
+        if self.full(0) { Err("문서를 펼친 크기가 너무 커서 열 수 없습니다.".into()) } else { Ok(()) }
+    }
+    pub fn reset(&self) {
+        self.0.store(0, Relaxed);
+    }
+}
 
 // ───────────────────────── XML ─────────────────────────
 
@@ -188,6 +212,7 @@ pub fn esc(s: &str) -> String {
 pub struct Package {
     /// 이미지 주소 `/m/{id}/…` 에 쓰는 문서 번호.
     pub id: u32,
+    pub size: Size,
     zip: Mutex<zip::ZipArchive<Cursor<Vec<u8>>>>,
 }
 
@@ -201,7 +226,7 @@ pub type Rels = HashMap<String, Rel>;
 impl Package {
     pub fn open(id: u32, bytes: Vec<u8>) -> Res<Package> {
         let zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| "파일이 손상되어 열 수 없습니다.")?;
-        Ok(Package { id, zip: Mutex::new(zip) })
+        Ok(Package { id, size: Size::default(), zip: Mutex::new(zip) })
     }
 
     pub fn read(&self, path: &str) -> Option<Vec<u8>> {
@@ -229,7 +254,9 @@ impl Package {
     }
 
     pub fn xml(&self, path: &str) -> Option<El> {
-        parse_xml(&self.text(path)?).ok()
+        let t = self.text(path)?;
+        self.size.add(t.len());
+        if self.size.full(0) { None } else { parse_xml(&t).ok() }
     }
 
     pub fn rels(&self, part: &str) -> Rels {
@@ -564,11 +591,16 @@ impl Theme {
     }
 }
 
+/// CSS에 적을 글꼴 이름. 글자 조각마다 되풀이되므로 길이도 자른다.
+pub fn font_name(s: &str) -> String {
+    s.chars().filter(|c| c.is_alphanumeric() || " -_.".contains(*c)).take(100).collect()
+}
+
 /// 라틴 글꼴 → 한글 글꼴 → 시스템 순으로 글자 단위 대체되는 `font-family` 값.
 pub fn font_css(faces: &[&str]) -> String {
     let mut o = String::new();
     for f in faces {
-        let f: String = f.chars().filter(|c| c.is_alphanumeric() || " -_.".contains(*c)).collect();
+        let f = font_name(f);
         if !f.trim().is_empty() && !o.contains(&format!("'{f}'")) {
             let _ = write!(o, "'{f}',");
         }

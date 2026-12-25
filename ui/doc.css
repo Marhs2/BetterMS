@@ -16,10 +16,15 @@
 [data-tone=dark] .view { --edge: #ffffff1c; --memo: #463a14; --memo-at: #584715; }
 .pages { position: relative; isolation: isolate; margin: 0 auto 24px; color: var(--text, #000); }
 .pg { position: absolute; background: var(--paper, #fff); outline: 1px solid var(--edge, #1a1f2820); border-radius: 1px; }
-/* 본문에서 시작한 선택에는 쪽마다 되풀이되는 머리글이 끼지 않는다. */
-.scaled:not(.pick-hf) :is(.hd, .ft) { user-select: none; }
-.pg.front { background: none; outline: 0; z-index: 3; pointer-events: none; }
+/* 종이는 문서 차례로 본문보다 뒤에 있어, 여백에서 포인터를 받으면 구역 끝까지 골라진다. */
+.pg { pointer-events: none; }
+.pg :is(a, .hd, .ft) { pointer-events: auto; }
+/* 본문에서 시작한 선택에는 쪽마다 되풀이되는 머리글이 끼지 않고, 머리글에서 시작한 선택은 본문으로 나가지 않는다. */
+.scaled:not(.pick-hf) :is(.hd, .ft), .scroll:active .pick-hf .flow { user-select: none; }
+.pg.front { background: none; outline: 0; z-index: 3; }
 .pg .hd, .pg .ft { position: absolute; z-index: 1; }
+/* 글뿐인 머리글은 본문 위에 두어야 고르고 누를 수 있다. 워터마크처럼 떠 있는 그림이 든 것은 본문 뒤에 남는다. */
+.pg :is(.hd, .ft):not(:has(.anc)) { z-index: 3; }
 .pg > .im { position: absolute !important; }
 .flow { position: relative; z-index: 2; column-gap: 0; column-fill: auto; column-wrap: wrap; orphans: 2; widows: 2; }
 .p { overflow-wrap: break-word; word-break: normal; line-break: strict; white-space: pre-wrap; tab-size: 48px; }
@@ -108,7 +113,8 @@ ins.rv, del.rv { text-decoration: none; }
 .read .pages { width: auto !important; height: auto !important; margin: 0 !important; clip-path: none !important; }
 .read .flow { width: auto !important; margin: 0 !important; padding: 0 !important; }
 .read .body, .read .cols { columns: auto !important; column-height: auto !important; column-wrap: nowrap !important; }
-.read .p { line-height: 1.8 !important; break-before: auto !important; }
+/* 글상자는 높이가 정해져 있어 줄 간격을 넓히면 아래 글을 덮는다. */
+.read .p:not(.im .p) { line-height: 1.8 !important; break-before: auto !important; }
 .read .p[style*="justify"] { text-align: start !important; }
 .read .anc { position: relative !important; display: block; margin: 12px auto; }
 .read .im { float: none !important; max-width: none; }

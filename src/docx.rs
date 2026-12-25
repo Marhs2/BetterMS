@@ -118,6 +118,7 @@ pub fn open(pkg: &Package) -> Res<Value> {
         let html = doc.blocks(&body.kids[start..=i], at);
         start = i + 1;
         section(&doc, sect, html, &rels, &mut inherited, &mut sections);
+        pkg.size.check()?;
     }
     if sections.is_empty() {
         return Err("문서에 표시할 내용이 없습니다.".into());
@@ -131,6 +132,7 @@ pub fn open(pkg: &Package) -> Res<Value> {
         let Some((_, p, part_rels)) = parts.iter().flatten().find(|x| x.0 == kind) else { continue };
         if let Some(note) = p.kids.iter().find(|e| e.a("id") == Some(&id)) {
             let html = doc.blocks(&note.kids, At { rels: part_rels, ..at });
+            pkg.size.check()?;
             let _ = write!(notes, "<div class=\"note\" id=\"n{}-{n}\"><sup>{}</sup>{html}</div>", pkg.id, esc(&label));
         }
     }
@@ -238,6 +240,8 @@ fn section(doc: &Doc, sect: &El, html: String, rels: &Rels, inherited: &mut Hash
         }
     }
     let hf: HashMap<&String, &String> = inherited.iter().collect();
+    // 머리글과 쪽 번호 목록은 구역마다 다시 적는다.
+    doc.pkg.size.add(hf.values().map(|h| h.len()).sum::<usize>() + (8 << 10));
     let page = sect.c("pgNumType");
     out.push(json!({
         "w": w, "h": h, "mt": mt, "mb": mb, "ml": ml, "mr": mr,
@@ -314,7 +318,11 @@ impl<'a> Doc<'a> {
                     prev = Some((id, true));
                     continue;
                 }
-                "tbl" => self.table(k, at, &mut o),
+                "tbl" => {
+                    let from = o.len();
+                    self.table(k, at, &mut o);
+                    self.pkg.size.add(o.len() - from);
+                }
                 "sdt" => o += &k.c("sdtContent").map(|c| self.blocks(&c.kids, at)).unwrap_or_default(),
                 "customXml" | "smartTag" => o += &self.blocks(&k.kids, at),
                 "ins" | "del" | "moveFrom" | "moveTo" => self.marked(k, &mut o, |o| *o = self.blocks(&k.kids, at)),
@@ -337,6 +345,9 @@ impl<'a> Doc<'a> {
 
     /// `same`: 앞·뒤 문단과 스타일이 같은지 (contextualSpacing용).
     fn para(&self, p: &El, at: At, same: (bool, bool), o: &mut String) {
+        if self.pkg.size.full(0) {
+            return;
+        }
         let direct = p.c("pPr");
         let styles = self.chain(Some(self.style_id(p)));
         let mut pp: Vec<&El> = direct.into_iter().collect();
@@ -474,6 +485,7 @@ impl<'a> Doc<'a> {
             body += "<br>";
         }
         // 문단 안에 글상자·표가 올 수 있어 <p>를 쓰면 브라우저가 문단을 끊어 버린다.
+        self.pkg.size.add(css.len() + head_len);
         let role = outline.map(|l| format!(" role=\"heading\" aria-level=\"{}\"", l + 1.0)).unwrap_or_default();
         let _ = write!(o, "<div class=\"p{}{}\"{head}{role} style=\"{css}\">{body}</div>", if gone { " gone" } else { "" }, if on("pageBreakBefore") { " break" } else { "" });
     }
@@ -544,9 +556,12 @@ impl<'a> Doc<'a> {
 
     fn inline(&self, kids: &[El], at: At, base: &[&El], fld: &mut Field, o: &mut String) {
         for k in kids {
+            if self.pkg.size.full(0) {
+                return;
+            }
+            let from = o.len();
             match k.name.as_str() {
                 "r" => {
-                    let from = o.len();
                     let edit = k.at("rPr/rPrChange").filter(|_| self.inside.get() == 0);
                     self.run(k, at, base, fld, o);
                     if o.len() > from && self.inside.get() == 0 {
@@ -579,8 +594,8 @@ impl<'a> Doc<'a> {
                     }
                 }
                 "bookmarkStart" | "commentRangeStart" | "commentRangeEnd" => self.spot(k, o),
-                "fldSimple" => match field_span(k.a("instr").unwrap_or("")) {
-                    Some(c) => *o += &c,
+                "fldSimple" => match k.a("instr").filter(|i| field_kind(i).is_some()) {
+                    Some(i) => *o += &fld.span(i),
                     None => self.inline(&k.kids, at, base, fld, o),
                 },
                 "sdt" => self.inline(k.c("sdtContent").map_or(&[], |c| &c.kids), at, base, fld, o),
@@ -596,6 +611,7 @@ impl<'a> Doc<'a> {
                 }
                 _ => {}
             }
+            self.pkg.size.add(o.len() - from);
         }
     }
 
@@ -632,6 +648,7 @@ impl<'a> Doc<'a> {
         let i = match r.open.filter(|i| r.changes[*i] == new) {
             Some(i) => i,
             None => {
+                self.pkg.size.add(new.2.len());
                 r.changes.push(new);
                 r.changes.len() - 1
             }
@@ -664,19 +681,22 @@ impl<'a> Doc<'a> {
         }
         let mut t = String::new();
         for k in &r.kids {
+            if self.pkg.size.full(t.len()) {
+                break;
+            }
             // 필드 명령(instrText)은 숨기고 결과만 보여준다.
             match k.name.as_str() {
                 "fldChar" => match k.a("fldCharType") {
                     Some("begin") => fld.stack.push((String::new(), false)),
                     Some("separate") => {
-                        if let Some(f) = fld.stack.last_mut() {
-                            f.1 = true;
-                            t += &field_span(&f.0).unwrap_or_default();
+                        if let Some((instr, _)) = fld.stack.pop() {
+                            t += &fld.span(&instr);
+                            fld.stack.push((instr, true));
                         }
                     }
                     Some("end") => {
                         if let Some((instr, false)) = fld.stack.pop() {
-                            t += &field_span(&instr).unwrap_or_default();
+                            t += &fld.span(&instr);
                         }
                     }
                     _ => {}
@@ -939,7 +959,11 @@ impl<'a> Doc<'a> {
         let merged = |c: &El| c.at("tcPr/vMerge").is_some_and(|m| m.a("val") != Some("restart"));
         let head_rows = rows.iter().take_while(|r| r.at("trPr/tblHeader").is_some_and(El::on)).count();
 
+        let from = o.len();
         for (ri, row) in layout.iter().enumerate() {
+            if self.pkg.size.full(o.len() - from) {
+                break;
+            }
             if ri == 0 && head_rows > 0 {
                 // 나뉘지 않는 제목 줄이라야 브라우저가 쪽마다 되풀이한다.
                 o.push_str("<thead style=\"break-inside:avoid\">");
@@ -1153,6 +1177,14 @@ impl Field {
             }
         })
     }
+    /// 스택에서 뺀 필드의 자리. 다른 필드의 명령 안이면 보이지 않고, 그 명령에 이름만 적는다: `= {PAGE} - 1`
+    fn span(&mut self, instr: &str) -> String {
+        let hidden = self.hidden();
+        if let Some((outer, false)) = self.stack.last_mut().filter(|_| field_kind(instr).is_some()) {
+            *outer += instr.split_whitespace().next().unwrap_or("");
+        }
+        if hidden { String::new() } else { field_span(instr).unwrap_or_default() }
+    }
     /// 명령 부분이거나, 쪽 번호처럼 우리가 직접 채우는 필드의 옛 결과.
     fn hidden(&self) -> bool {
         self.stack.iter().any(|(i, shown)| !shown || field_kind(i).is_some())
@@ -1167,17 +1199,23 @@ fn blank(html: &str) -> bool {
     })
 }
 
-fn field_kind(instr: &str) -> Option<&'static str> {
-    match instr.split_whitespace().next()?.to_ascii_uppercase().as_str() {
-        "PAGE" => Some("pn"),
-        "NUMPAGES" | "SECTIONPAGES" => Some("np"),
-        _ => None,
+/// 화면이 채우는 필드의 (이름, 더할 수). 계산은 `= PAGE - 1`처럼 수 하나를 더하고 빼는 것까지 하고, 나머지는 저장된 결과를 보인다.
+fn field_kind(instr: &str) -> Option<(&'static str, i64)> {
+    let sum = instr.trim_start().strip_prefix('=');
+    let s = match sum {
+        Some(s) => s.split('\\').next()?.split_whitespace().collect::<String>(),
+        None => instr.split_whitespace().next()?.into(),
     }
+    .to_ascii_uppercase();
+    [("SECTIONPAGES", "sn"), ("NUMPAGES", "np"), ("PAGE", "pn")].iter().find_map(|(name, kind)| match s.strip_prefix(name)? {
+        "" => Some((*kind, 0)),
+        n => Some((*kind, sum.filter(|_| n.starts_with(['+', '-'])).and(n.parse().ok())?)),
+    })
 }
 
 /// 화면이 쪽을 나눈 뒤에 채우는 자리. 필드에 적힌 번호 모양(`\* roman`)은 구역에서 정한 것보다 앞선다.
 fn field_span(instr: &str) -> Option<String> {
-    let kind = field_kind(instr)?;
+    let (kind, add) = field_kind(instr)?;
     let fmt = instr.split("\\*").skip(1).find_map(|s| match s.split_whitespace().next()? {
         "roman" => Some("lowerRoman"),
         "Roman" | "ROMAN" => Some("upperRoman"),
@@ -1187,7 +1225,8 @@ fn field_span(instr: &str) -> Option<String> {
         _ => None,
     });
     let list = fmt.filter(|_| kind == "pn").map(|f| format!(" data-list=\"{}\"", page_numbers(f).join(" "))).unwrap_or_default();
-    Some(format!("<span class=\"{kind}\"{list}></span>"))
+    let add = if add != 0 { format!(" data-add=\"{add}\"") } else { String::new() };
+    Some(format!("<span class=\"{kind}\"{list}{add}></span>"))
 }
 
 /// 내용 컨트롤(sdt)로 감싼 줄·칸까지 모은다.
@@ -1274,6 +1313,10 @@ mod tests {
 
     /// 본문과 (관계 종류, 파트 이름, 내용)으로 만든 문서. 관계 id는 파트 이름이다.
     fn made(body: &str, parts: &[(&str, &str, &str)]) -> Value {
+        load(body, parts).unwrap()
+    }
+
+    fn load(body: &str, parts: &[(&str, &str, &str)]) -> Res<Value> {
         let mut z = zip::ZipWriter::new(std::io::Cursor::new(vec![]));
         let mut put = |n: &str, t: &str| {
             z.start_file(n, zip::write::SimpleFileOptions::default()).unwrap();
@@ -1288,7 +1331,40 @@ mod tests {
             put(&format!("w/{n}"), t);
             put(&format!("w/_rels/{n}.rels"), &rels);
         }
-        open(&Package::open(1, z.finish().unwrap().into_inner()).unwrap()).unwrap()
+        open(&Package::open(1, z.finish().unwrap().into_inner()).unwrap())
+    }
+
+    #[test]
+    fn small_files_that_repeat_a_long_text_end_with_an_error() {
+        let long = "가".repeat(40_000);
+        let p = format!("<p><r><t>{long}</t></r></p>");
+        let notes = format!("<footnotes><footnote id='2'>{p}</footnote></footnotes>");
+        let list = format!("<numbering><abstractNum abstractNumId='0'><lvl ilvl='0'><lvlText val='{long}'/></lvl></abstractNum><num numId='1'><abstractNumId val='0'/></num></numbering>");
+        let head = format!("<hdr>{p}</hdr>");
+        for (body, part) in [
+            ("<p><r><footnoteReference id='2'/></r></p>", ("footnotes", "f", notes.as_str())),
+            ("<p><pPr><numPr><numId val='1'/></numPr></pPr></p>", ("numbering", "n", &list)),
+            ("<p><pPr><sectPr/></pPr></p>", ("header", "h", &head)),
+        ] {
+            let first = "<p><pPr><sectPr><headerReference r:id='h'/></sectPr></pPr></p>";
+            assert!(load(&format!("{first}{}", body.repeat(3)), &[part]).is_ok());
+            assert!(load(&format!("{first}{}", body.repeat(100)), &[part]).unwrap_err().contains("너무 커서"), "{}", part.0);
+        }
+    }
+
+    #[test]
+    fn page_counts_can_be_part_of_a_sum() {
+        let ch = |k: &str| format!("<r><fldChar fldCharType='{k}'/></r>");
+        let field = |code: &str, shown: &str| format!("{}{code}{}<r><t>{shown}</t></r>{}", ch("begin"), ch("separate"), ch("end"));
+        let say = |s: &str| format!("<r><instrText>{s}</instrText></r>");
+        let html = |f: &str| made(&format!("<p>{f}</p>"), &[])["sections"][0]["html"].as_str().unwrap().to_string();
+        let pages = field(&say(" NUMPAGES "), "9");
+        let sum = html(&field(&format!("{}{pages}{}", say(" = "), say(" - 1 \\* MERGEFORMAT ")), "8"));
+        assert!(sum.contains("<span class=\"np\" data-add=\"-1\"></span>") && !sum.contains(['8', '9']), "{sum}");
+        assert!(html(&field(&say("SECTIONPAGES"), "9")).contains("<span class=\"sn\"></span>"));
+        // 화면이 셈하지 못하는 식은 저장된 결과를 보인다.
+        let more = html(&field(&format!("{}{pages}{}", say(" = 2 * "), say(" ")), "18"));
+        assert!(more.contains("18") && !more.contains("class=\"np\""), "{more}");
     }
 
     #[test]
