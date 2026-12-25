@@ -85,7 +85,9 @@ function pick() {
 const b = (n, k, name, text = '') => `<button data-k="${k}" title="${name}" aria-label="${name}"${k === 'B' ? ' aria-pressed="false"' : ''}>${pic(n)}${text}</button>`;
 $('footer').innerHTML = `<div class="bar" role="toolbar" aria-label="발표 조작">${b('prev', 'PageUp', '이전')}${b('next', 'PageDown', '다음', '다음')}<i></i>${b('all', 'G', '슬라이드 고르기 (G)')}${b('dark', 'B', '검은 화면 (B)')}<i></i>${b('end', 'end', '발표 끝내기 (Esc)', '끝내기')}</div>`;
 const press = k => k === 'G' ? pick() : key(k);
-$('footer').onclick = e => { const b = e.target.closest('button'); if (b) { press(b.dataset.k); if (e.detail) b.blur(); } };
+$('footer').onclick = e => { const b = e.target.closest('button'); if (b) press(b.dataset.k); };
+// 마우스로 누른 단추에 초점이 남으면 다음 스페이스가 그 단추를 다시 누른다.
+addEventListener('click', e => { if (e.detail) e.target.closest('button')?.blur(); });
 $('#here .frame').onclick = () => key('PageDown');
 addEventListener('keydown', e => {
   const k = combo(e);

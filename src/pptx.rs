@@ -94,12 +94,12 @@ pub fn open(pkg: &Package) -> Res<Value> {
 fn notes(pkg: &Package, rels: &Rels) -> String {
     let Some(x) = rel_of(rels, "notesSlide").and_then(|p| pkg.xml(p)) else { return String::new() };
     let Some(tree) = x.at("cSld/spTree") else { return String::new() };
-    let body = tree.cs("sp").filter(|s| ph(s).is_some_and(|p| kind(p) == "body"));
+    let body = boxes(tree).filter(|s| ph(s).is_some_and(|p| kind(p) == "body"));
     body.filter_map(|s| s.c("txBody")).map(plain).collect::<Vec<_>>().join("\n").trim().into()
 }
 
 fn plain(body: &El) -> String {
-    let line = |p: &El| -> String { p.kids.iter().map(|r| if r.name == "br" { "\n" } else { r.c("t").map_or("", |t| t.text.as_str()) }).collect() };
+    let line = |p: &El| -> String { p.kids.iter().map(|r| said(r, if r.name == "br" { "\n" } else { "" })).collect() };
     body.cs("p").map(line).collect::<Vec<_>>().join("\n")
 }
 
@@ -285,9 +285,19 @@ fn mark(t: &mut El, ids: &HashSet<String>, found: &mut HashSet<String>) {
 
 fn title(x: &El) -> String {
     let is_title = |s: &&El| ph(s).is_some_and(|p| matches!(p.a("type"), Some("title" | "ctrTitle")));
-    let Some(sp) = x.at("cSld/spTree").and_then(|t| t.cs("sp").find(is_title)) else { return String::new() };
+    let Some(sp) = x.at("cSld/spTree").and_then(|t| boxes(t).find(is_title)) else { return String::new() };
     let runs = sp.c("txBody").into_iter().flat_map(|b| b.cs("p")).flat_map(|p| p.kids.iter());
-    runs.map(|r| r.c("t").map_or(" ", |t| t.text.as_str())).collect::<String>().trim().into()
+    runs.map(|r| said(r, " ")).collect::<String>().trim().into()
+}
+
+/// 시트에 놓인 글상자들. PowerPoint는 수식이 든 글상자를 통째로 `AlternateContent`에 싼다.
+fn boxes(tree: &El) -> impl Iterator<Item = &El> {
+    tree.kids.iter().flat_map(|k| if k.name == "AlternateContent" { k.c("Choice").map_or(&[][..], |c| &c.kids) } else { std::slice::from_ref(k) }).filter(|k| k.name == "sp")
+}
+
+/// 글자로만 적는 곳(슬라이드 이름, 노트)에 쓸 글 조각의 글자. 수식은 풀어 쓰면 뜻이 달라지므로 있다는 것만 적는다.
+fn said<'a>(r: &'a El, other: &'a str) -> &'a str {
+    if r.name == "m" { "[수식]" } else { r.c("t").map_or(other, |t| &t.text) }
 }
 
 /// 자리표시자 정보 (`p:nvSpPr/p:nvPr/p:ph`).
@@ -414,6 +424,15 @@ mod tests {
         let mut x = sld(&[&[("entr", "99", "")], &[("entr", "2", "<txEl><charRg st=\"0\" end=\"3\"/></txEl>")], &[("entr", "3", chart)], &[("entr", "3", chart)], &[("exit", "3", chart)]]);
         assert_eq!(steps(&mut x).0.len(), 1);
         assert_eq!(steps(&mut parse_xml("<sld><timing/></sld>").unwrap()), (vec![], false));
+    }
+
+    #[test]
+    fn names_and_notes_tell_where_an_equation_is() {
+        let body = "<txBody><p><r><t>넓이는 </t></r><m><oMath><r><t>S</t></r></oMath></m></p><p><r><t>끝</t></r></p></txBody>";
+        let sp = format!("<sp><nvSpPr><nvPr><ph type=\"title\"/></nvPr></nvSpPr>{body}</sp>");
+        let x = parse_xml(&format!("<sld><cSld><spTree><AlternateContent><Choice>{sp}</Choice><Fallback/></AlternateContent></spTree></cSld></sld>")).unwrap();
+        assert_eq!(title(&x), "넓이는 [수식]끝");
+        assert_eq!(plain(&parse_xml(body).unwrap()), "넓이는 [수식]\n끝");
     }
 
     #[test]

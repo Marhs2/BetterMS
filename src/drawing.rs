@@ -2,6 +2,7 @@
 //! PowerPoint 슬라이드, Excel 그리기, Word 글상자, SmartArt가 모두 이 코드를 쓴다.
 
 use crate::chart;
+use crate::docx::math;
 use crate::ooxml::*;
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -772,7 +773,7 @@ fn paragraphs(dc: &Dc, tx: &El, lst: &[&El], bp: &[&El]) -> String {
     let fit = bp.iter().find_map(|b| b.c("normAutofit"));
     let scale = fit.and_then(|f| f.num("fontScale")).unwrap_or(100_000.0) / 100_000.0;
     let tight = fit.and_then(|f| f.num("lnSpcReduction")).unwrap_or(0.0) / 100_000.0;
-    let mut counters = [0i64; 9];
+    let mut counters = Default::default();
     let mut out = String::new();
     for p in tx.cs("p") {
         let ppr = p.c("pPr");
@@ -786,13 +787,19 @@ fn paragraphs(dc: &Dc, tx: &El, lst: &[&El], bp: &[&El]) -> String {
     out
 }
 
+/// 글자 조각의 서식. 수식은 첫 조각의 것을 쓰는데, 수식용 rPr 뒤에 크기와 색을 담은 rPr이 온다.
+fn run_pr(r: &El) -> Option<&El> {
+    if r.name == "m" { r.find("r")?.cs("rPr").last() } else { r.c("rPr") }
+}
+
+/// `counters`: 수준마다 지금 번호와, 그 번호가 속한 목록(모양과 시작 번호).
 #[allow(clippy::too_many_arguments)]
 fn paragraph(
-    dc: &Dc, p: &El, pp: &[&El], base: &[&El], scale: f64, tight: f64, lvl: usize, counters: &mut [i64; 9], out: &mut String,
+    dc: &Dc, p: &El, pp: &[&El], base: &[&El], scale: f64, tight: f64, lvl: usize, counters: &mut [(i64, String); 9], out: &mut String,
 ) {
-    let runs: Vec<&El> = p.kids.iter().filter(|k| matches!(k.name.as_str(), "r" | "fld" | "br")).collect();
+    let runs: Vec<&El> = p.kids.iter().filter(|k| matches!(k.name.as_str(), "r" | "fld" | "br" | "m")).collect();
     let chain = |r: Option<&'_ El>| -> Vec<El> { r.into_iter().cloned().collect() };
-    let lead_pr = runs.iter().find_map(|r| r.c("rPr")).or(p.c("endParaRPr"));
+    let lead_pr = runs.iter().find_map(|r| run_pr(r)).or(p.c("endParaRPr"));
     let lead = chain(lead_pr);
     let mut lead_chain: Vec<&El> = lead.iter().collect();
     lead_chain.extend(base);
@@ -838,8 +845,11 @@ fn paragraph(
         }
         Some(b) if b.name == "buAutoNum" => {
             let kind = b.a("type").unwrap_or("arabicPeriod");
-            counters[lvl] = if counters[lvl] == 0 { b.num("startAt").unwrap_or(1.0) as i64 } else { counters[lvl] + 1 };
-            let n = number(counters[lvl], kind);
+            // 모양이나 시작 번호가 앞 문단과 다르면 새 목록이다.
+            let start = b.num("startAt").unwrap_or(1.0).clamp(1.0, 32767.0) as i64;
+            let (list, was) = (format!("{kind}{start}"), &mut counters[lvl]);
+            *was = (if was.1 == list { was.0 + 1 } else { start }, list);
+            let n = number(was.0, kind);
             Some(if kind.ends_with("ParenBoth") {
                 format!("({n})")
             } else if kind.ends_with("ParenR") {
@@ -854,9 +864,9 @@ fn paragraph(
         _ => None,
     };
     if !bullet.is_some_and(|b| b.name == "buAutoNum") {
-        counters[lvl] = 0;
+        counters[lvl] = Default::default();
     }
-    counters[lvl + 1..].fill(0);
+    counters[lvl + 1..].fill_with(Default::default);
     if let Some(m) = mark {
         let color = first(pp, "buClr").and_then(|c| dc.theme.color(c, None)).or_else(|| run_color(dc, &lead_chain));
         let pct = first(pp, "buSzPct").and_then(|e| e.num("val")).unwrap_or(100_000.0) / 100_000.0;
@@ -874,14 +884,18 @@ fn paragraph(
             out.push_str("<br>");
             continue;
         }
-        let mut c: Vec<&El> = r.c("rPr").into_iter().collect();
+        let mut c: Vec<&El> = run_pr(r).into_iter().collect();
         c.extend(base);
+        let mut css = format!("font-size:{:.2}px;", size(&c));
+        css += &run_css(dc, &c);
+        if r.name == "m" {
+            let _ = write!(out, "<span style=\"{css}\">{}</span>", equation(r));
+            continue;
+        }
         let text = match r.a("type") {
             Some("slidenum") => dc.slide_no.to_string(),
             _ => r.c("t").map(|t| t.text.clone()).unwrap_or_default(),
         };
-        let mut css = format!("font-size:{:.2}px;", size(&c));
-        css += &run_css(dc, &c);
         match r.at("rPr/hlinkClick").and_then(|h| link(dc, h)) {
             Some(l) => {
                 let color = dc.theme.scheme("hlink").map(|c| c.css()).unwrap_or_default();
@@ -896,6 +910,17 @@ fn paragraph(
         out.push_str("<br>");
     }
     out.push_str("</p>");
+}
+
+/// 글 속의 수식(`a14:m`). 따로 떨어진 수식(oMathPara)은 한 줄씩, 적힌 쪽으로 붙인다.
+fn equation(m: &El) -> String {
+    let Some(p) = m.c("oMathPara") else { return m.cs("oMath").map(|e| format!("<math>{}</math>", math(e))).collect() };
+    let side = match p.val("oMathParaPr/jc") {
+        Some("left") => " style=\"width:fit-content\"",
+        Some("right") => " style=\"width:fit-content;margin-left:auto\"",
+        _ => "",
+    };
+    p.cs("oMath").map(|e| format!("<math display=\"block\"{side}>{}</math>", math(e))).collect()
 }
 
 fn run_color(dc: &Dc, c: &[&El]) -> Option<Rgba> {
@@ -1078,5 +1103,32 @@ mod tests {
         let g = parse_xml("<spPr><prstGeom prst=\"ellipse\"/></spPr>").unwrap();
         let d = &geometry(&[&g], 100.0 * EMU, 60.0 * EMU).paths[0].d;
         assert!(d.starts_with("M0.00 30.00 ") && d.contains("50.00 60.00") && d.contains("100.00 30.00"), "{d}");
+    }
+
+    /// 문단들을 그린 HTML
+    fn text(paras: &str) -> String {
+        let zip = zip::ZipWriter::new(std::io::Cursor::new(vec![])).finish().unwrap().into_inner();
+        let (pkg, theme, rels) = (Package::open(0, zip).unwrap(), Theme::default(), Rels::default());
+        let dc = Dc { pkg: &pkg, theme: &theme, rels: &rels, ids: &Cell::new(0), slide_no: 1, table_styles: None, inherit: &|_| Inherit::default(), text: None, chart_fill: None };
+        paragraphs(&dc, &parse_xml(&format!("<txBody>{paras}</txBody>")).unwrap(), &[], &[])
+    }
+
+    #[test]
+    fn numbering_restarts_with_a_new_list() {
+        let p = |lvl: u8, bu: &str| format!("<p><pPr lvl=\"{lvl}\"><buAutoNum {bu}/></pPr><r><t>.</t></r></p>");
+        let (dot, five, paren) = ("type=\"arabicPeriod\"", "type=\"arabicPeriod\" startAt=\"5\"", "type=\"arabicParenR\"");
+        let html = text(&[p(0, dot), p(1, dot), p(1, dot), p(0, dot), p(0, five), p(0, five), p(0, paren), p(0, paren)].concat());
+        let marks: Vec<&str> = html.split("class=\"bu\"").skip(1).filter_map(|s| s.split(['>', '<']).nth(1)).collect();
+        assert_eq!(marks, ["1.", "1.", "2.", "2.", "5.", "6.", "1)", "2)"]);
+    }
+
+    #[test]
+    fn equations_are_drawn_in_their_own_size() {
+        let run = |t: &str| format!("<m:r><m:rPr><m:sty val=\"p\"/></m:rPr><a:rPr sz=\"4000\"/><m:t>{t}</m:t></m:r>");
+        let html = text(&format!("<a:p><a:r><a:t>넓이는 </a:t></a:r><a14:m><m:oMath>{}</m:oMath></a14:m></a:p>", run("S")));
+        assert!(html.contains("넓이는 ") && html.contains("<math><mi>S</mi></math>"), "{html}");
+        // 식만 있는 문단
+        let html = text(&format!("<a:p><a14:m><m:oMathPara><m:oMath>{}</m:oMath></m:oMathPara></a14:m><a:endParaRPr sz=\"1000\"/></a:p>", run("E")));
+        assert!(html.contains("font-size:53.33px") && html.contains("<math display=\"block\"><mi>E</mi></math>") && !html.contains("<br>"), "{html}");
     }
 }
