@@ -183,7 +183,7 @@ export async function frame(el, { side, fit = 'width', unit = '쪽', tools = '',
     if (typing(e)) return;
     if (plain && k === 'Home') hop(() => scrollTo(0), true);
     else if (plain && k === 'End') hop(() => scrollTo(h + PAD), true);
-    else if (e.ctrlKey && k.toLowerCase() === 'a') getSelection().selectAllChildren(root);
+    else if (e.ctrlKey && k.toLowerCase() === 'a') { root.classList.remove('pick-hf'); getSelection().selectAllChildren(root); }
     // 옆으로 넘치게 확대했을 때만 스페이스가 손이 된다. 끌지 않고 떼면 평소처럼 한 화면 넘어간다.
     else if (k === ' ' && wide() && !e.target.closest('a, button')) { if (!e.repeat) { held = true; moved = false; sc.classList.add('hand'); } }
     else { if (/^(Arrow|Page| )/.test(k)) hopped = false; return; }

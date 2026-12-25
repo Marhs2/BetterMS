@@ -217,8 +217,8 @@ async function run(still) {
     // 결과의 수가 그대로면 보던 결과를 이어 간다. 시트(span)는 고른 칸이 곧 보던 결과라 거기서 찾는다.
     at = !f.span && list.length === n && was >= 0 ? was : Math.max(0, f.near(list));
     // 화면에 있을 때만 다시 칠한다. 다른 곳을 읽고 있으면 자리를 옮기지 않는다.
-    const r = !f.span && f.rect?.(at), s = r && doc.view.sc.getBoundingClientRect();
-    if (r && r.width && r.top >= s.top + 70 && r.bottom <= s.bottom - 90) f.show(at);
+    const sc = doc.view.sc, r = !f.span && f.rect?.(at), s = r && sc.getBoundingClientRect(), y = sc?.scrollTop;
+    if (r && r.width && r.top >= s.top + 70 && r.bottom <= s.bottom - 90) { f.show(at); sc.scrollTop = y; }
     count();
   }
   else go(f.near(list));

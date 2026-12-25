@@ -255,6 +255,21 @@ module.exports = {
     await t.until(p, () => document.querySelector('#show').hidden);
     t.equal(await page(p), '2 / 6');
   },
+  async '찾는 동안 파일이 바뀌어도 보던 자리가 그대로다'(t) {
+    const fs = require('fs'), f = t.dir + '/a.pptx';
+    fs.copyFileSync(t.sample(DECK), f);
+    const p = await t.open(f), top = () => p.evaluate(() => document.querySelector('.view.cur .scroll').scrollTop);
+    await p.emulateMedia({ reducedMotion: 'reduce' });
+    await press(p, 'Control+f');
+    await p.keyboard.type('첫째');
+    await t.until(p, () => [...CSS.highlights.get('find-at') ?? []].length);
+    // 결과가 화면 가운데에서 조금 벗어난 자리
+    await p.evaluate(() => { const s = document.querySelector('.view.cur .scroll'); s.scrollTop += 80; s.dataset.old = 1; });
+    const y = await top();
+    fs.copyFileSync(t.sample(DECK), f); fs.utimesSync(f, new Date(), new Date(Date.now() + 5000));
+    await t.until(p, () => { const r = [...CSS.highlights.get('find-at') ?? []][0]; return !document.querySelector('.scroll[data-old]') && r?.startContainer.isConnected && r.toString() === '첫째'; });
+    t.ok(Math.abs(await top() - y) < 5, `${y} → ${await top()}`);
+  },
   async '목록: 구역과 숨김을 글로 알리고, 글쇠와 오른쪽 클릭이 된다'(t) {
     const p = await t.open(t.sample(DECK));
     t.deepEqual(await p.locator('.side .sec').allInnerTexts(), ['도입', '본론']);

@@ -242,7 +242,8 @@ impl Reader<'_> {
 
     /// 그림 참조 → (묶음 안의 경로, 확장자)
     fn image(&self, img: &El) -> Option<(String, String)> {
-        let href = self.files.get(img.a("binaryItemIDRef")?)?;
+        let href = self.files.get(img.a("binaryItemIDRef")?).filter(|_| !self.pkg.size.full(0))?;
+        self.pkg.size.add(href.len());
         let ext = href.rsplit('.').next().unwrap_or("").to_string();
         Some((href.clone(), ext))
     }

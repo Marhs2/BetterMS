@@ -359,6 +359,7 @@ fn slide<'s>(
     let sheets = [Some((x, rels)), layout.map(|l| (&l.x, &l.rels)), master.map(|m| (&m.sheet.x, &m.sheet.rels))];
     if let Some((bg, r)) = sheets.iter().flatten().find_map(|(s, r)| Some((s.at("cSld/bg")?, *r))) {
         out += &drawing::backdrop(&dc(r), bg, w, h);
+        pkg.size.add(out.len());
     }
     // 마스터·레이아웃의 장식 도형. 자리표시자는 틀일 뿐이라 그리지 않는다.
     let show = |s: Option<&El>| s.is_none_or(|s| !matches!(s.a("showMasterSp"), Some("0" | "false")));
@@ -402,22 +403,27 @@ mod tests {
 
     #[test]
     fn a_slide_listed_too_often_ends_with_an_error() {
-        let made = |n: usize| {
-            let text = "가".repeat(40_000);
+        let made = |n: usize, slide: &str, layout: &str| {
             let mut z = zip::ZipWriter::new(std::io::Cursor::new(vec![]));
             for (path, xml) in [
                 ("_rels/.rels", "<R><Relationship Id='a' Type='x/officeDocument' Target='p.xml'/></R>".into()),
                 ("_rels/p.xml.rels", "<R><Relationship Id='s' Type='x/slide' Target='s.xml'/></R>".into()),
                 ("p.xml", format!("<presentation xmlns:r='x/officeDocument/relationships'><sldIdLst>{}</sldIdLst></presentation>", "<sldId r:id='s'/>".repeat(n))),
-                ("s.xml", format!("<sld><cSld><spTree><sp><spPr><xfrm><off x='0' y='0'/><ext cx='9' cy='9'/></xfrm></spPr><txBody><p><r><t>{text}</t></r></p></txBody></sp></spTree></cSld></sld>")),
+                ("_rels/s.xml.rels", "<R><Relationship Id='l' Type='x/slideLayout' Target='l.xml'/></R>".into()),
+                ("s.xml", format!("<sld><cSld>{slide}</cSld></sld>")),
+                ("l.xml", format!("<sldLayout><cSld>{layout}</cSld></sldLayout>")),
             ] {
                 z.start_file(path, zip::write::SimpleFileOptions::default()).unwrap();
                 std::io::Write::write_all(&mut z, xml.as_bytes()).unwrap();
             }
             open(&Package::open(1, z.finish().unwrap().into_inner()).unwrap())
         };
-        assert_eq!(made(3).unwrap()["slides"].as_array().unwrap().len(), 3);
-        assert!(made(100).unwrap_err().contains("너무 커서"));
+        let text = format!("<spTree><sp><spPr><xfrm><off x='0' y='0'/><ext cx='9' cy='9'/></xfrm></spPr><txBody><p><r><t>{}</t></r></p></txBody></sp></spTree>", "가".repeat(40_000));
+        let back = format!("<bg><bgPr><gradFill><gsLst>{}</gsLst></gradFill></bgPr></bg>", "<gs pos='0'><srgbClr val='FF0000'/></gs>".repeat(4000));
+        for (slide, layout) in [(text.as_str(), ""), ("", back.as_str())] {
+            assert_eq!(made(3, slide, layout).unwrap()["slides"].as_array().unwrap().len(), 3);
+            assert!(made(100, slide, layout).unwrap_err().contains("너무 커서"));
+        }
     }
 
     #[test]

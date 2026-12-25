@@ -972,8 +972,11 @@ impl<'a> Render<'a> {
 
     fn inline(&self, p: &Para, pr: &ParaPr, cx: Cx, o: &mut String) {
         let mut links: Vec<bool> = vec![];
-        let (mut pen, mut del) = (None, false);
+        let (mut pen, mut del, from) = (None, false, o.len());
         for (id, item) in &p.runs {
+            if self.size.full(o.len() - from) {
+                break;
+            }
             match item {
                 Item::Text(t) => {
                     if let Some(c) = pen {
@@ -1079,8 +1082,11 @@ impl<'a> Render<'a> {
         let key = |k: usize| (name(k), c.ratio[k], c.gap[k], c.rel[k], c.up[k], k == 1 && (c.ratio[k], c.gap[k]) != (100.0, 0.0));
         let slot = |k: usize| if k == 1 && self.latin(c).is_some() { 0 } else { k };
         let same = |a: usize, b: usize| a == b || key(a) == key(b);
-        let (mut from, mut now) = (0, None);
+        let (mut from, mut now, was) = (0, None, o.len());
         let mut put = |s: &str, k: usize| {
+            if self.size.full(o.len() - was) {
+                return;
+            }
             let _ = write!(o, "<span style=\"{}\">{}</span>", self.run_css(id, k), esc(&glyphs(s)));
         };
         if (1..7).all(|k| same(0, slot(k))) {
@@ -1319,7 +1325,10 @@ impl<'a> Render<'a> {
         let class = if data.is_empty() { "im" } else { "im anc" };
         // 문단의 정렬과 줄바꿈 방식이 상자 안으로 넘어오지 않게 한다.
         let reset = "text-align:left;text-align-last:auto;word-break:normal;";
-        match &b.what {
+        if self.size.full(0) {
+            return String::new();
+        }
+        let s = match &b.what {
             What::Table(_) if data.is_empty() && !css.contains("position") => {
                 let mut o = String::new();
                 let own = if css.contains("float") { "" } else { "display:inline-table;vertical-align:bottom;" };
@@ -1347,7 +1356,9 @@ impl<'a> Render<'a> {
                     }
                 }
             }
-        }
+        };
+        self.size.add(s.len());
+        s
     }
 
     // ───────────── 표 ─────────────
@@ -1423,6 +1434,9 @@ impl<'a> Render<'a> {
     }
 
     fn cell(&self, t: &Table, c: &Td, cx: Cx, o: &mut String) {
+        if self.size.full(0) {
+            return;
+        }
         let empty = Border::default();
         let mut b = self.doc.borders.get(&c.border).unwrap_or(&empty).clone();
         for ([r0, c0, r1, c1], id) in &t.zones {
@@ -1441,6 +1455,7 @@ impl<'a> Render<'a> {
         css += ["", "vertical-align:middle;", "vertical-align:bottom;"][c.valign.min(2) as usize];
         css += ["", "writing-mode:vertical-rl;", "writing-mode:vertical-rl;text-orientation:upright;"][c.upright.min(2) as usize];
         let w = if c.upright > 0 { px(c.h) - p[2] - p[3] } else { px(c.w) - p[0] - p[1] };
+        self.size.add(css.len());
         let html = self.blocks(&c.paras, Cx { w: w.max(8.0), deep: cx.deep + 1, boxed: true, ..cx });
         *o += "<td";
         for (k, n) in [("colspan", c.cols), ("rowspan", c.rows)] {
@@ -1686,6 +1701,27 @@ mod tests {
         };
         assert!(view(&doc(3)).is_ok());
         assert!(view(&doc(100)).unwrap_err().contains("너무 커서"));
+    }
+
+    #[test]
+    fn a_small_file_that_repeats_a_long_picture_name_ends_with_an_error() {
+        let fill = Fill { img: Some(("a".repeat(100_000), 5)), ..Fill::default() };
+        let doc = |runs: Vec<(u32, Item)>| Doc {
+            borders: [(1, Border { fill: fill.clone(), ..Border::default() })].into(),
+            chars: [(1, Char { border: 1, ..Char::default() })].into(),
+            sections: vec![Section { paras: vec![Para { runs, ..Para::default() }], ..Section::default() }],
+            ..Doc::default()
+        };
+        // 글자의 배경, 칸의 배경
+        let runs = |n: usize| (0..n).map(|_| (1, Item::Text("글".into()))).collect();
+        let cells = |n: usize| {
+            let cells = (0..n).map(|row| Td { row, col: 0, rows: 1, cols: 1, border: 1, paras: vec![text("칸")], ..Td::default() }).collect();
+            vec![(0, Item::Obj(Box::new(Obj { inline: true, what: What::Table(Table { cells, ..Table::default() }), ..Obj::default() })))]
+        };
+        for (few, many) in [(runs(3), runs(1000)), (cells(3), cells(1000))] {
+            assert!(view(&doc(few)).is_ok());
+            assert!(view(&doc(many)).unwrap_err().contains("너무 커서"));
+        }
     }
 
     #[test]

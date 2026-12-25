@@ -21,8 +21,6 @@ const JOINT: u64 = 32 << 20;
 pub struct Text {
     path: PathBuf,
     enc: &'static Encoding,
-    /// 읽을 수 없는 글자가 있는 채로 열었다
-    bad: bool,
     seen: Mutex<Seen>,
 }
 
@@ -100,7 +98,7 @@ pub fn open(p: &Path, known: bool, ask: &Value) -> Res<(Text, Value)> {
         "type": "text", "text": s, "encoding": enc.name(), "bad": bad, "size": size,
         "cut": shown, "info": [["인코딩", enc.name()]],
     });
-    Ok((Text { path: p.into(), enc, bad, seen }, v))
+    Ok((Text { path: p.into(), enc, seen }, v))
 }
 
 impl Text {
@@ -117,12 +115,7 @@ impl Text {
         }
         let new = &b[n..];
         let new = &new[..whole(new, self.enc)];
-        let (s, bad) = self.enc.decode_without_bom_handling(new);
-        // 영어만 있던 기록에 CP949 한글이 붙는 것처럼 인코딩을 다시 알아내야 하면 처음부터 읽는다. 깨진 채로 연 글은 다시 읽어도 같다.
-        if bad && !self.bad && detect(&b, &b) != self.enc {
-            return Ok(None);
-        }
-        let s = tidy(&s);
+        let s = tidy(&self.enc.decode_without_bom_handling(new).0);
         // 앞서 \r까지만 읽었으면 그것으로 이미 줄을 바꿨다.
         let s = if n > 0 && b[n - 1] == b'\r' && new.first() == Some(&b'\n') { s[1..].to_string() } else { s };
         *was = seen(&b, was.from, was.at + new.len() as u64);
@@ -336,24 +329,6 @@ mod tests {
             let torn = [&EUC_KR.encode(&text).0[..], b"\xff\n", &EUC_KR.encode(&text).0[..]].concat();
             assert_eq!(detect(&torn[..99], &torn), EUC_KR);
         }
-    }
-
-    #[test]
-    fn added_text_in_another_encoding_reads_the_file_again() {
-        let p = std::env::temp_dir().join(format!("bms-enc-{}.log", std::process::id()));
-        let add = |s: &[u8]| std::io::Write::write_all(&mut File::options().append(true).open(&p).unwrap(), s).unwrap();
-        std::fs::write(&p, "start\n").unwrap();
-        let t = open(&p, true, &json!({})).unwrap().0;
-        add(b"ok\n");
-        assert_eq!(t.more().unwrap().unwrap(), "ok\n");
-        add(&EUC_KR.encode("오류 발생\n").0);
-        assert_eq!(t.more().unwrap(), None);
-        let (t, v) = open(&p, true, &json!({})).unwrap();
-        assert_eq!(v["text"], "start\nok\n오류 발생\n");
-        // 한 글자만 깨진 것이면 인코딩은 그대로이므로 이어 읽는다.
-        add(b"\xff\n");
-        assert_eq!(t.more().unwrap().unwrap(), "\u{fffd}\n");
-        std::fs::remove_file(&p).unwrap();
     }
 
     #[test]
