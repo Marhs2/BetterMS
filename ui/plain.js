@@ -153,6 +153,6 @@ export function pdfView(el, v) {
     focus: () => f.focus(),
     // 인쇄할 쪽은 뷰어가 만든다.
     print: () => { f.focus(); f.contentWindow.print(); },
-    keys: [['Ctrl+F', 'PDF 안에서 찾기 (PDF를 누른 뒤)'], ['탭 클릭', 'PDF를 누른 뒤 앱 단축키 다시 쓰기']],
+    keys: [['Ctrl+F', 'PDF 안에서 찾기 (PDF를 누른 뒤)']],
   };
 }

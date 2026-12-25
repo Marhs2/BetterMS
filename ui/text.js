@@ -320,14 +320,14 @@ function sourceView(el, v, d, md) {
       return { get length() { return hits?.length ?? 0; }, at: i => { const [a, b] = hits.at(i); return { where: '', spot: tail ? undefined : `${num(lineAt(a))}줄`, ...around(text, a, b) }; } };
     },
     near: () => { const t = topAt()?.i ?? 0; return lower(hits.length, i => hits.at(i)[0] >= t) % hits.length; },
-    show(i) {
+    show(i, still) {
       const [a, b] = hits.at(i), s = sc.getBoundingClientRect();
       hold(partAt(a));
       paint();
       const r = range(a, b), at = new Highlight(r);
       let k = r.getBoundingClientRect();
       if (k.top < s.top + 70 || k.bottom > s.bottom - 90) { reveal(a, s.height * .35); k = r.getBoundingClientRect(); }
-      if (k.left < s.left + 20 || k.right > s.right - 20) sc.scrollLeft += k.left - s.left - s.width / 2;
+      if (!still && (k.left < s.left + 20 || k.right > s.right - 20)) sc.scrollLeft += k.left - s.left - s.width / 2;
       at.priority = 1;
       CSS.highlights?.set('find-at', at);
     },

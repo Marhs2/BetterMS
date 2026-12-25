@@ -349,6 +349,15 @@ module.exports = {
     // 글자가 있는 왼쪽 칸은 덮지 않고, 채우기 맞춤은 제 칸에 머문다.
     t.ok(cut[2] >= 3 * 72 - 2 && cut[3] >= cut[1] && fill[3] <= 72, seen.join(' / '));
   },
+  async '맞춘 글자: 어두운 종이에서는 채우기가 다른 옆 칸으로 넘치지 않는다'(t) {
+    const center = 'justify-content:center;text-align:center;', long = '옆 칸까지 넘칠 만큼 긴 제목입니다';
+    const p = await made(t, [[[2, 2, '', 0], [3, 1, long, 0], [4, 2, '', 0]], [[2, 2, '', 0], [3, 3, long, 0], [4, 2, '', 0]]], { css: ['', center, 'background:#ffff00;', center + 'background:#ffff00;'] });
+    const spills = () => p.evaluate(() => [...document.querySelectorAll('.ly:first-child .c')].filter(c => c.textContent).map(c => c.classList.contains('sp1')));
+    t.deepEqual(await spills(), [true, true]);
+    await p.evaluate(async () => (await import('/base.js')).setPref('tone', 'dark'));
+    await p.waitForTimeout(300);
+    t.deepEqual(await spills(), [false, true]);
+  },
   async '숫자: 줄 바꿈을 켠 칸에서도 나뉘지 않고, 일반 형식은 지수로 줄인다'(t) {
     const wrap = 'white-space:pre-wrap;overflow-wrap:anywhere;--wrap:1;';
     const p = await made(t, [[[0, 0, '12,345,678', 1, 12345678], [1, 1, '0.333333333', 1, 1 / 3]], [[1, 2, '8.80123E+12', 1, 8801234567890], [2, 2, '0.0000001', 1, 1e-7], [3, 2, '0.3', 1, .3]]],

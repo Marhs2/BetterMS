@@ -4,7 +4,7 @@
 //         결과마다 { where, spot, text, at, len }: 묶음 이름(쪽·시트), 그 안의 자리(칸·줄), 앞뒤 문장, 그 안에서 찾은 글자의 위치
 //     word                 단어 단위로도 찾을 수 있으면 true
 //     near(list) → 지금 보는 자리에서 가장 가까운 다음 결과의 번호
-//     show(i), clear()
+//     show(i, still), clear()   still: 옮기지 않고 칠하기만 한다
 //     rect(i) → 화면에서의 자리. 있으면 옮겨 간 결과를 잠깐 둘러 보여주고, 상자가 그 결과를 가리지 않게 한다.
 //     y(i) → 스크롤 높이에 견준 자리(0~1). 있으면 스크롤 막대 위에 표시한다. 결과 순서대로 커져야 한다.
 //     span() → [처음, 끝)   결과 가운데 지금 스크롤 막대에 해당하는 부분 (여러 시트에서 찾을 때). 없으면 모두.
@@ -218,12 +218,7 @@ async function run(still) {
     at = !f.span && list.length === n && was >= 0 ? was : Math.max(0, f.near(list));
     // 화면에 있을 때만 다시 칠한다. 다른 곳을 읽고 있으면 자리를 옮기지 않는다.
     const r = !f.span && f.rect?.(at), s = r && doc.view.sc.getBoundingClientRect();
-    if (r && r.width && r.top >= s.top + 70 && r.bottom <= s.bottom - 90) {
-      // 막 그린 슬라이드는 아직 배치되지 않아 show가 가운데로 옮겨 놓는다.
-      const { sc } = doc.view, y = sc.scrollTop;
-      f.show(at);
-      sc.scrollTop = y;
-    }
+    if (r && r.width && r.top >= s.top + 70 && r.bottom <= s.bottom - 90) f.show(at, true);
     count();
   }
   else go(f.near(list));
@@ -379,17 +374,17 @@ export function domFind(view, roots, where) {
       const top = view.sc.getBoundingClientRect().top, i = lower(hits.length, i => live(i).getBoundingClientRect().bottom >= top);
       return i % hits.length;
     },
-    show(i) {
-      const r = live(i), sc = view.sc;
+    show(i, still) {
+      const r = live(i), sc = view.sc, h = new Highlight(r);
+      h.priority = 1;
+      CSS.highlights?.set('find-at', h);
+      if (still) return;
       // 화면 밖이라 아직 배치하지 않은 곳은 먼저 가까이 간 뒤에 잰다.
       const near = r.startContainer.parentElement;
       if (!near.checkVisibility?.({ contentVisibilityAuto: true })) near.scrollIntoView({ block: 'center' });
       const b = r.getBoundingClientRect(), s = sc.getBoundingClientRect();
       if (b.top < s.top + 70 || b.bottom > s.bottom - 90) sc.scrollTop += b.top - s.top - s.height * .35;
       if (b.left < s.left + 20 || b.right > s.right - 20) sc.scrollLeft += b.left - s.left - s.width / 2;
-      const h = new Highlight(r);
-      h.priority = 1;
-      CSS.highlights?.set('find-at', h);
     },
     rect: i => live(i).getBoundingClientRect(),
     y(i) {

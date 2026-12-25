@@ -34,6 +34,12 @@ impl Size {
     pub fn check(&self) -> Res<()> {
         if self.full(0) { Err("문서를 펼친 크기가 너무 커서 열 수 없습니다.".into()) } else { Ok(()) }
     }
+    pub fn get(&self) -> usize {
+        self.0.load(Relaxed)
+    }
+    pub fn set(&self, n: usize) {
+        self.0.store(n, Relaxed);
+    }
     pub fn reset(&self) {
         self.0.store(0, Relaxed);
     }

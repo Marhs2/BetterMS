@@ -634,7 +634,11 @@ impl Book {
         let mut rules: Vec<(f64, &El, Vec<[u32; 4]>)> = vec![];
         for cf in x.cs("conditionalFormatting") {
             let ranges: Vec<[u32; 4]> = cf.a("sqref").unwrap_or("").split(' ').filter_map(parse_range).collect();
-            rules.extend(cf.cs("cfRule").map(|r| (r.num("priority").unwrap_or(f64::MAX), r, ranges.clone())));
+            let fits = |_: &&El| {
+                self.pkg.size.add(ranges.len() * 16);
+                !self.pkg.size.full(0)
+            };
+            rules.extend(cf.cs("cfRule").take_while(fits).map(|r| (r.num("priority").unwrap_or(f64::MAX), r, ranges.clone())));
         }
         rules.sort_by(|a, b| a.0.total_cmp(&b.0));
         // 셀마다 "맞으면 멈춤" 규칙이 처음 맞은 순위. 그보다 낮은 규칙은 건너뛴다.
@@ -858,7 +862,12 @@ impl Book {
             let Some(at) = at else { continue };
             let size = |t: (u32, f64, u32, f64)| (col_x(t.2, t.3) - col_x(at.2, at.3), row_y(t.0, t.1) - row_y(at.0, at.1));
             let Some((w, h)) = mark("to").map(size).or(ext) else { continue };
+            let was = self.pkg.size.get();
             let body: String = a.kids.iter().map(|k| drawing::single(&dc, k, w.max(1.0), h.max(1.0))).collect();
+            // 차트에 채운 값은 그리고 나면 버리므로 다음 차트까지 쌓아 세지 않는다.
+            if !self.pkg.size.full(0) {
+                self.pkg.size.set(was + body.len());
+            }
             if !body.is_empty() {
                 out.push(json!({ "at": at, "w": w, "h": h, "html": body }));
             }
@@ -1332,6 +1341,10 @@ fn notes(pkg: &Package, wb: &Rels, sheets: &[Tab]) -> Vec<Value> {
                 let Some((row, col)) = c.a("ref").and_then(parse_ref) else { continue };
                 let who = c.a("personId").and_then(|p| names.get(p)).copied().unwrap_or("");
                 let when = c.a("dT").unwrap_or("").get(..16).unwrap_or("").replace('T', " ");
+                pkg.size.add(who.len());
+                if pkg.size.full(0) {
+                    break;
+                }
                 at.entry((row - 1, col)).or_default().push(json!([who, when, unescape(c.c("text").map_or("", |t| &t.text))]));
             }
         }
@@ -1346,6 +1359,10 @@ fn notes(pkg: &Package, wb: &Rels, sheets: &[Tab]) -> Vec<Value> {
                 let text: String = c.c("text").map(|t| t.c("t").into_iter().chain(t.cs("r").filter_map(|r| r.c("t"))).map(|t| unescape(&t.text)).collect()).unwrap_or_default();
                 // Excel은 글 첫 줄에 쓴 사람을 한 번 더 적는다.
                 let body = text.trim().strip_prefix(who).and_then(|t| t.strip_prefix(':')).filter(|_| !who.is_empty()).unwrap_or(&text).trim();
+                pkg.size.add(who.len() + body.len());
+                if pkg.size.full(0) {
+                    break;
+                }
                 at.insert((row - 1, col), vec![json!([who, "", body])]);
             }
         }
@@ -1624,6 +1641,21 @@ mod tests {
                 assert!(b.sheet(0).unwrap_err().contains("너무 커서"));
             }
         }
+    }
+
+    #[test]
+    fn values_filled_into_one_chart_do_not_count_for_the_next() {
+        let rows: String = (1..=12_000).map(|r| format!(r#"<row r="{r}"><c r="A{r}"><v>{r}</v></c></row>"#)).collect();
+        let anchor = r#"<absoluteAnchor><pos x="0" y="0"/><ext cx="3000000" cy="2000000"/><graphicFrame><graphic><graphicData><chart r:id="c1"/></graphicData></graphic></graphicFrame></absoluteAnchor>"#;
+        let chart = "<chartSpace><chart><plotArea><lineChart><ser><val><numRef><f>'가'!$A$1:$A$12000</f></numRef></val></ser></lineChart></plotArea></chart></chartSpace>";
+        // 한 장은 한도의 3분의 1쯤이다.
+        let b = book(&format!(r#"<sheetData>{rows}</sheetData><drawing r:id="d1"/>"#), &[
+            ("_rels/s.xml.rels", r#"<R><Relationship Id="d1" Type="x/drawing" Target="d.xml"/></R>"#),
+            ("_rels/d.xml.rels", r#"<R><Relationship Id="c1" Type="x/chart" Target="c.xml"/></R>"#),
+            ("d.xml", &format!("<wsDr>{}</wsDr>", anchor.repeat(6))),
+            ("c.xml", chart),
+        ]);
+        assert_eq!(read(&b).0["drawings"].as_array().unwrap().len(), 6);
     }
 
     #[test]

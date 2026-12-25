@@ -595,7 +595,7 @@ export async function bookView(el, v, d) {
     return `<div class="c s${s} k${kind}${fill ? ' fl' : ''}${spill ? ' sp1' : ''}${m ? S.grid && !bar ? ' mm gr' : ' mm' : ''}${l ? ' lk' : ''}${marks?.has(r * COLS + c) ? ' hit' : ''}" style="${box(i, c, m ? m[2] : i, m ? m[3] : c)};${esc(own)}${spill}">${t ? `<span${shifted(g)}>${html ? (wraps[s] ? html : html.replace(/\n/g, ' ')).replace(/style="[^"]*"/g, x => x.replace(/(["; ])color:/g, '$1--fc:')) : esc(t)}</span>` : ''}</div>`;
   }
   /** 칸에 들어갈 글자와, 엑셀처럼 빈 옆 칸으로 넘쳐 보일 폭(왼쪽 l, 오른쪽 r). more는 "선택 영역의 가운데로" 맞춘 글자가 더 쓰는 오른쪽 칸들의 폭이다. */
-  function shape(i, r, c, k, w, m) {
+  function shape(i, r, c, k, w, m, ink = dark()) {
     const [, s, , kind] = k;
     let text = k[2];
     // 숫자는 줄 바꿈을 켜도 나누지 않는다. 나누면 뒤쪽 자리만 보여 다른 수로 읽힌다.
@@ -605,6 +605,8 @@ export async function bookView(el, v, d) {
     text = text.replace(/\s*\n\s*/g, ' ');
     if (m || upright[s]) return { t: kind === 1 && !upright[s] ? fitNumber(k, w) : text };
     const row = S.rows.get(r), free = e => e >= 0 && e < S.nc && !pickCell(row, e)?.[2] && !(S.over.size && S.over.get(i * COLS + e));
+    // 어두운 종이에서는 채우기가 달라지는 칸에서 멈춘다. 글자색이 제 칸에 맞춰져 있어 그 너머에서는 읽히지 않는다.
+    const lit = (k, c) => !!(filled[k ? k[1] : S.colS[c]] || k?.[6]?.includes('background:')), on = e => free(e) && (!ink || lit(pickCell(row, e), e) === lit(k, c));
     let a = c, e = c + 1;
     if (across[s]) while (across[pickCell(row, e)?.[1]] && free(e)) e++;
     const more = e > c + 1 ? S.xs[e] - S.xs[c + 1] : 0;
@@ -612,8 +614,8 @@ export async function bookView(el, v, d) {
     // 넉넉히 들어가는 글자는 옆 칸을 살피지 않는다. 채우기 맞춤은 넘치지 않는다.
     if (aligned[s] === 'fill' || !k[7] && wide(s, text) * 1.2 + 8 < w + more) return { t: text, r: more, more };
     const to = aligned[s] ?? (kind === 2 ? 'center' : 'flex-start');
-    if (to !== 'flex-end') while (e < c + 40 && free(e)) e++;
-    if (to !== 'flex-start') while (a > c - 40 && free(a - 1)) a--;
+    if (to !== 'flex-end') while (e < c + 40 && on(e)) e++;
+    if (to !== 'flex-start') while (a > c - 40 && on(a - 1)) a--;
     return { t: text, l: S.xs[c] - S.xs[a], r: S.xs[e] - S.xs[c + 1], more };
   }
   // 글자는 제자리에 두고 보이는 테두리만 넓힌다. 글자가 있는 옆 칸에는 닿지 않게 2px을 남긴다.
@@ -1293,7 +1295,7 @@ export async function bookView(el, v, d) {
             if (m && done.has(m)) return '';
             if (m) done.add(m);
             const r0 = m ? m[4] ?? m[0] : r, k = cell(r0, m ? m[1] : c) ?? [c, S.colS[c] ?? 0, '', 0], w = m ? cols.filter(x => x >= c && x <= m[3]) : [c], hgt = S.ys[(m ? Math.min(m[2], lastI) : i) + 1] - S.ys[i];
-            const g = shape(i, r, c, k, w.reduce((n, c) => n + S.w[c], 0), m), { t } = g, spill = spread(g), css = k[6] ? esc(k[6]) : '';
+            const g = shape(i, r, c, k, w.reduce((n, c) => n + S.w[c], 0), m, false), { t } = g, spill = spread(g), css = k[6] ? esc(k[6]) : '';
             const hung = own.map(x => `<div class="dr" style="left:${x.p.x - S.xs[c]}px;top:${x.p.y - S.ys[i]}px;width:${x.g.w}px;height:${x.g.h}px">${x.g.html}</div>`).join('');
             own = [];
             return `<td class="s${k[1]}" style="${css}"${m ? ` colspan="${w.length}" rowspan="${Math.min(m[2], lastI) - i + 1}"` : ''}><div class="c s${k[1]} k${k[3]}${spill ? ' sp1' : ''}" style="${css}height:${hgt}px${spill}">${t ? `<span${shifted(g)}>${k[7] ?? esc(t)}</span>` : ''}</div>${hung}</td>`;
@@ -1365,7 +1367,7 @@ export async function bookView(el, v, d) {
       { name: '행을 목록으로 보기', run: () => rowList() },
       { name: '열 통계', run: summary },
       { name: '모든 열 너비 맞춤', run: () => fit(range(0, S.maxC)) },
-      { name: '모든 열이 보이게 축소', run: fitAll },
+      { name: '모든 열이 보이게', run: fitAll },
       ...freezes(),
       { name: '고른 칸의 행과 열 강조', on: cross, run: () => { cross = !cross; setPref('cross', cross); select(false); } },
       { name: '메모 목록', off: !v.notes?.length, run: noteList },

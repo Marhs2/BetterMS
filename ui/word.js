@@ -59,7 +59,7 @@ export async function pagesView(el, v, d) {
   view.find = domFind(view, () => root.querySelectorAll('.flow, .pg > .anc'), node => `${lay.pageOf(node) + 1}쪽`);
   const { show, clear } = view.find;
   let seeking = false;
-  view.find.show = i => { view.hop(() => { show(i); }, seeking); seeking = true; };
+  view.find.show = (i, still) => { view.hop(() => { show(i, still); }, seeking); seeking = true; };
   view.find.clear = () => { seeking = false; clear(); };
   const target = a => { const h = a?.getAttribute('href'); return h?.startsWith('#') ? root.querySelector('#' + CSS.escape(h.slice(1))) : null; };
   root.addEventListener('click', e => {
