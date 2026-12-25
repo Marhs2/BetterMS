@@ -139,6 +139,7 @@ export function menu(items, at) {
   box.classList.toggle('checks', items.some(x => x?.on != null));
   box.onclick = e => { const b = e.target.closest('button'); if (b) { box.hidePopover(); items[b.dataset.i].run(); } };
   box.onkeydown = e => {
+    if (e.key === 'Tab' && !e.ctrlKey) { e.preventDefault(); return box.hidePopover(); }
     const all = [...box.querySelectorAll('button:not(:disabled)')], i = all.indexOf(document.activeElement);
     const to = { ArrowDown: i + 1, ArrowUp: i < 0 ? -1 : i - 1, Home: 0, End: -1 }[e.key];
     if (to == null) return;

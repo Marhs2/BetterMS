@@ -1,4 +1,4 @@
-use crate::place::{Place, Screen, MIN};
+use crate::place::{Place, Rect, Screen, MIN};
 use serde_json::{json, Value};
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -7,7 +7,7 @@ use std::sync::{Mutex, PoisonError};
 use std::thread::{spawn, JoinHandle};
 use tauri::http::Response;
 use tauri::webview::{NewWindowResponse, PageLoadEvent};
-use tauri::{AppHandle, DragDropEvent, Manager, Monitor, PhysicalPosition, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent, Wry};
+use tauri::{AppHandle, DragDropEvent, Manager, Monitor, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent, Wry};
 use webview2_com::AcceleratorKeyPressedEventHandler;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use windows::core::{Interface, HSTRING, PCWSTR};
@@ -203,13 +203,17 @@ fn memo(app: &AppHandle) -> tauri::Result<PathBuf> {
     Ok(app.path().app_local_data_dir()?.join("window.json"))
 }
 
+fn rect(at: PhysicalPosition<i32>, size: PhysicalSize<u32>) -> Rect {
+    [at.x.into(), at.y.into(), size.width.into(), size.height.into()]
+}
+
 fn screen(m: &Monitor) -> Screen {
     let a = m.work_area();
-    Screen { work: [a.position.x.into(), a.position.y.into(), a.size.width.into(), a.size.height.into()], scale: m.scale_factor() }
+    Screen { work: rect(a.position, a.size), scale: m.scale_factor() }
 }
 
 /// 배율이 다른 모니터로 옮기면 Windows가 크기를 바꾸므로 옮긴 뒤 한 번 더 맞춘다.
-fn put(w: &WebviewWindow, r: [i64; 4]) {
+fn put(w: &WebviewWindow, r: Rect) {
     let Ok(h) = w.hwnd() else { return };
     let [x, y, cx, cy] = r.map(|n| n as i32);
     for _ in 0..2 {
@@ -243,8 +247,8 @@ fn keep(w: &WebviewWindow) -> Option<()> {
 }
 
 // ───────── 발표 ─────────
-/// 발표하기 전의 주 창: 있던 모니터, 전체 화면, 최대화
-static BEFORE: Mutex<Option<(Monitor, bool, bool)>> = Mutex::new(None);
+/// 발표하기 전의 주 창: 있던 모니터, 전체 화면, 최대화, 둘 다 풀었을 때의 자리
+static BEFORE: Mutex<Option<(Monitor, bool, bool, Rect)>> = Mutex::new(None);
 
 /// 주 창은 다른 모니터를 꽉 채우고, 보던 모니터에는 발표자 화면이 뜬다.
 /// 모니터가 하나면 `force`일 때만, 발표자 화면을 슬라이드 위에 작게 띄운다.
@@ -258,8 +262,14 @@ fn present(w: &WebviewWindow, on: bool, force: bool) -> Option<Value> {
         if let Some(a) = aside {
             let _ = a.destroy();
         }
-        if let Some((_, full, max)) = before.take() {
+        if let Some((home, full, max, was)) = before.take() {
             w.set_fullscreen(false).ok()?;
+            // 창 명령은 줄을 서므로 값을 물어 앞의 일이 끝나기를 기다린다.
+            w.is_fullscreen().ok()?;
+            // 그사이 모니터가 없어졌으면 Windows가 옮겨 준 자리에 둔다.
+            if all.iter().any(|m| m.position() == home.position()) {
+                put(w, was);
+            }
             if max {
                 w.maximize().ok()?;
             }
@@ -298,9 +308,13 @@ fn present(w: &WebviewWindow, on: bool, force: bool) -> Option<Value> {
         if max {
             w.unmaximize().ok()?;
         }
-        let to = *all.iter().find(|m| m.position() != home.position()).unwrap_or(&home).position();
-        *before = Some((home, full, max));
-        w.set_fullscreen_on_monitor(PhysicalPosition::new(to.x.into(), to.y.into())).ok()?;
+        let was = rect(w.outer_position().ok()?, w.outer_size().ok()?);
+        let to = all.iter().find(|m| m.position() != home.position()).unwrap_or(&home);
+        let (at, size) = (*to.position(), *to.size());
+        *before = Some((home, full, max, was));
+        w.set_fullscreen_on_monitor(PhysicalPosition::new(at.x.into(), at.y.into())).ok()?;
+        w.is_fullscreen().ok()?;
+        put(w, rect(at, size));
         let _ = w.set_focus();
     }
     done

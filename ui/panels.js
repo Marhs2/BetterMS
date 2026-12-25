@@ -12,7 +12,8 @@ function open(cls, name, html) {
   box.className = cls;
   box.innerHTML = `<header><h2 id="panel-name">${esc(name)}</h2><button class="ib end" aria-label="닫기" title="닫기 (Esc)">${icon('x')}</button></header>${html}`;
   $('.end', box).onclick = () => box.close();
-  if (!box.open) box.showModal();
+  // autofocus는 창이 새로 뜰 때만 듣는다.
+  if (!box.open) box.showModal(); else ($('[autofocus]', box) ?? box).focus();
   return box;
 }
 // 누른 자리로 초점이 옮겨 가지 않아야 문서로 돌아간다.
@@ -36,7 +37,7 @@ export function palette() {
   const all = [
     ...[...docs].sort((a, b) => (a === cur) - (b === cur) || (used.indexOf(a) + 1 || 99) - (used.indexOf(b) + 1 || 99)).map(d => ({ group: '열린 문서', plus: 8, name: d.name, sub: dirOf(d.path), kind: d.kind, now: d === cur, run: () => show(d) })),
     ...recent().filter(r => !docs.some(d => d.path === r.path)).map((r, i) => ({ group: '최근 문서', plus: 4, more: i > 6, name: r.name, sub: dirOf(r.path), kind: r.kind, run: () => openPath(r.path) })),
-    ...commands().filter(c => c.run && !c.off && c.key !== 'Ctrl+K').map(c => ({ group: c.group === '시트' ? '시트' : '기능', name: c.name, key: c.key, on: c.on, old: ran.indexOf(c.name), run: () => { save('ran', [c.name, ...ran.filter(n => n !== c.name)].slice(0, 6)); c.run(); } }))
+    ...commands().filter(c => c.run && !c.off && c.key !== 'Ctrl+K').map(c => ({ group: c.group === '시트' ? '시트' : '기능', name: c.name, key: c.key, on: c.on, old: ran.indexOf(c.name), run: () => { save('ran', [c.name, ...ran.filter(n => n !== c.name)].slice(0, 6)); (commands().find(x => x.name === c.name) ?? c).run(); } }))
       .sort((a, b) => (a.old < 0 ? 99 : a.old) - (b.old < 0 ? 99 : b.old)),
   ];
   const unit = cur?.type === 'slides' ? '슬라이드' : '쪽', pages = cur?.view?.goPage && cur.view.count?.() || 0;
@@ -231,7 +232,7 @@ function roving(b) {
 }
 const peek = b => openPath(files[b.dataset.i].path, null, { peek: true, back: files.findIndex(f => f.name === cur?.name) > b.dataset.i });
 /** 미리 보기가 아니라 보통 탭으로 열고 문서로 간다. */
-const settled = b => { b.blur(); openPath(files[b.dataset.i].path); };
+const settled = b => { document.activeElement.blur(); openPath(files[b.dataset.i].path); };
 let later;
 side.onclick = e => { const b = e.target.closest('ul button'); if (b) { roving(b); peek(b); } };
 side.ondblclick = e => { const b = e.target.closest('ul button'); if (b) settled(b); };
