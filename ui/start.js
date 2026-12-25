@@ -110,8 +110,12 @@ rows.oncontextmenu = e => {
       : { name: '모두 지우기', run: () => drop(all, `최근 문서 ${all.length}개를 목록에서 지웠습니다`) },
   ], e);
 };
-// 빈 곳을 눌러도 초점을 잃지 않아야 바로 쳐서 찾을 수 있다.
-start.addEventListener('mousedown', e => { if (!e.target.closest('button, input')) e.preventDefault(); });
+// 빈 곳을 눌러도 바로 쳐서 찾을 수 있어야 한다. 목록에 있던 초점은 그대로 둔다.
+start.addEventListener('mousedown', e => {
+  if (e.target.closest('button, input')) return;
+  e.preventDefault();
+  if (!start.contains(document.activeElement)) sift.focus({ preventScroll: true });
+});
 start.onkeydown = e => {
   if (e.ctrlKey || e.altKey || e.metaKey || e.isComposing) return;
   const li = e.target.closest('#rows li'), i = li ? +li.dataset.i : -1;

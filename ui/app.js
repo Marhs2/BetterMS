@@ -488,6 +488,7 @@ export async function become(d, v, back) {
   if (d.busy) return void api('close', { id: v.id }).catch(() => {});
   d.busy = true;
   keepPlace(d);
+  if (panes.includes(d)) $('#menu').hidePopover();
   const { id, view, path } = d;
   Object.assign(d, { path: v.path, name: v.name, kind: v.kind, id: v.id, stamp: v.stamp, info: v.info, state: places[v.path]?.s, more: undefined });
   d.el.classList.toggle('back', back);
@@ -511,8 +512,8 @@ async function watch() {
     // 로그처럼 뒤에 덧붙기만 한 글은 쓰는 도중이라도 덧붙은 만큼만 읽는다.
     if (prefs.reload && view?.grow && s[1] > d.stamp[1]) return void view.grow().then(ok => { if (ok) d.stamp = s; else view.grow = null; });
     if (d.next !== key) return void (d.next = key);
-    // 열어 둔 메뉴와 쪽 번호 칸도 지금 화면에 대고 일하므로 다 쓴 다음에 읽는다.
-    if (prefs.reload && $('#menu:popover-open, .view input:is(.n, .at)')) return;
+    // 열어 둔 메뉴와 시트의 필터 상자, 쪽 번호 칸은 지금 화면에 대고 일하므로 다 쓴 다음에 읽는다.
+    if (prefs.reload && $('#menu:popover-open, .view:not([hidden]) :is(.bpop:popover-open, input:is(.n, .at))')) return;
     const was = d.stamp;
     d.stamp = s;
     if (prefs.reload) reload(d).then(ok => {
@@ -644,7 +645,7 @@ addEventListener('contextmenu', e => {
   const s = getSelection(), on = !s.isCollapsed && d.el.contains(s.anchorNode), text = on ? s.toString().trim() : '', short = text && text.length < 60 && !text.includes('\n'), all = commands();
   // 고른 글 없이 화면이 스스로 복사하는 것(모두 고른 큰 글)은 화면의 복사 처리기에서 받아 온다.
   const grab = () => { const c = new ClipboardEvent('copy', { clipboardData: new DataTransfer(), bubbles: true, cancelable: true }); e.target.dispatchEvent(c); return c.clipboardData.getData('text/plain'); };
-  const own = d.view.menu?.(e) ?? [], copy = on ? () => toast(document.execCommand('copy') ? '복사했습니다' : '클립보드에 복사하지 못했습니다', { key: 'copy', ms: 1800 }) : s.isCollapsed && grab() && (() => copyText(grab()));
+  const own = d.view.menu?.(e) ?? [], copy = on ? () => toast(document.execCommand('copy') ? '복사했습니다' : '클립보드에 복사하지 못했습니다', { key: 'copy', ms: 1800 }) : grab() && (() => copyText(grab()));
   menu([
     ...(copy && !own.some(x => x?.key === 'Ctrl+C') ? [{ name: '복사', key: 'Ctrl+C', run: copy }] : []),
     ...(short && d.view.find ? [{ name: `'${text.length > 20 ? text.slice(0, 20) + '…' : text}' 찾기`, run: () => finder.open(d, text) }] : []),

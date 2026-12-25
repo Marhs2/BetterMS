@@ -106,14 +106,18 @@ module.exports = {
     // 같은 문서를 양쪽에 놓아도 한 번만 센다
     await p.keyboard.press('Control+w');
     await p.keyboard.press('Control+Backslash');
-    t.equal((await tabs(p)).length, 2);
-    t.equal(await p.evaluate(() => JSON.parse(localStorage.session).paths.length), 1);
+    await t.until(p, () => document.querySelectorAll('.tab').length === 2 && JSON.parse(localStorage.session).paths.length === 1);
   },
   async '처음 화면: 빈 곳을 눌러도 바로 쳐서 찾는다'(t) {
     const p = await home(t, ['a.txt', 'b.txt']);
     await p.mouse.click(1200, 790);
     await p.keyboard.press('b');
-    t.equal(await p.inputValue('#sift'), 'b');
+    await t.until(p, () => document.querySelector('#sift').value === 'b');
+    // 제목 표시줄의 단추를 쓴 다음에도
+    await p.locator('#look').focus();
+    await p.mouse.click(1200, 790);
+    await p.keyboard.press('b');
+    await t.until(p, () => document.querySelector('#sift').value === 'bb');
   },
   async '처음 쓰는 화면은 여는 형식과 약속을 말한다'(t) {
     const p = await t.open();
@@ -195,7 +199,7 @@ module.exports = {
       await p.keyboard.press(from);
       await p.keyboard.press(to);
       await p.keyboard.type('ab');
-      t.equal(await p.inputValue('#panel input'), 'ab', `${from} ${to}`);
+      await t.until(p, () => document.querySelector('#panel input').value === 'ab');
       await p.keyboard.press('Escape');
       await t.until(p, () => !document.querySelector('#panel').open);
     }
