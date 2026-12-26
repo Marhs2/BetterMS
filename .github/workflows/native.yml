@@ -11,7 +11,8 @@ permissions:
 
 concurrency:
   group: native-${{ github.ref }}
-  cancel-in-progress: true
+  # 첫 빌드가 길어, 끊지 않고 끝까지 두어 캐시를 남긴다.
+  cancel-in-progress: false
 
 jobs:
   build:
