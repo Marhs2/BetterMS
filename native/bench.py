@@ -1,0 +1,108 @@
+"""시제품과 지금 앱(WebView2)을 같은 파일로 재고 화면을 찍는다. Windows에서: python bench.py 지금앱.exe 시제품.exe
+준비: pip install psutil pillow"""
+import ctypes, os, subprocess, sys, tempfile, time, zipfile
+import psutil
+from PIL import ImageGrab
+
+SAMPLES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tests", "samples")
+OUT = "shots"
+
+
+def make(d):
+    city = ["서울", "부산", "대구", "인천", "광주"]
+    csv = os.path.join(d, "50MB.csv")
+    with open(csv, "w", encoding="utf-8", newline="") as f:
+        n = 0
+        while f.tell() < 50 << 20:
+            f.write("".join(f"{i},2026-01-{i % 28 + 1:02},{city[i % 5]},담당자{i % 97},{i * 37 % 1000},{i * 1300 % 99000}\n" for i in range(n, n + 10000)))
+            n += 10000
+    xlsx = os.path.join(d, "50만칸.xlsx")
+    rows = "".join("<row r=\"%d\">%s</row>" % (r, "".join(f'<c r="{chr(65 + c)}{r}"><v>{r * (c + 3) % 9973}</v></c>' if c % 2 else f'<c r="{chr(65 + c)}{r}" t="inlineStr"><is><t>{city[(r + c) % 5]} {r}</t></is></c>' for c in range(10))) for r in range(1, 50001))
+    with zipfile.ZipFile(xlsx, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("[Content_Types].xml", '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/></Types>')
+        z.writestr("_rels/.rels", '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>')
+        z.writestr("xl/workbook.xml", '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="자료" sheetId="1" r:id="r1"/></sheets></workbook>')
+        z.writestr("xl/_rels/workbook.xml.rels", '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>')
+        z.writestr("xl/worksheets/sheet1.xml", f'<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>{rows}</sheetData></worksheet>')
+    return [os.path.join(SAMPLES, "매출.xlsx"), xlsx, csv]
+
+
+def tree(p):
+    """프로그램과 그것이 띄운 WebView2까지"""
+    try:
+        return [p, *p.children(recursive=True)]
+    except psutil.Error:
+        return []
+
+
+def total(p, f):
+    n = 0
+    for q in tree(p):
+        try:
+            n += f(q)
+        except psutil.Error:
+            pass
+    return n
+
+
+def run(exe, file, shot, then=None):
+    t = time.time()
+    p = psutil.Process(subprocess.Popen([exe, file]).pid)
+    used, last, peak = 0, t, 0
+    # 1.5초 동안 CPU를 거의 쓰지 않으면 다 열린 것이다. 두 앱에 같은 잣대를 쓴다.
+    while time.time() - last < 1.5 and time.time() - t < 90:
+        time.sleep(0.05)
+        assert p.is_running(), f"{exe}가 꺼졌다"
+        now = total(p, lambda q: sum(q.cpu_times()[:2]))
+        peak = max(peak, total(p, lambda q: q.memory_info().private))
+        if now - used > 0.03:
+            used, last = now, time.time()
+    private = total(p, lambda q: q.memory_info().private)
+    if then:
+        then()
+    ImageGrab.grab().save(f"{OUT}/{shot}.png")
+    for q in tree(p)[::-1]:
+        try:
+            q.kill()
+        except psutil.Error:
+            pass
+    time.sleep(1)
+    return last - t, private >> 20, peak >> 20, used
+
+
+def keys(*codes):
+    for up in (0, 2):
+        for c in codes[:: -1 if up else 1]:
+            ctypes.windll.user32.keybd_event(c, 0, up, 0)
+    time.sleep(0.4)
+
+
+def search():
+    """Ctrl+F를 누르고 '서울'을 친다. 글자는 자판 대신 유니코드로 보낸다."""
+    keys(0x11, 0x46)
+
+    class Key(ctypes.Structure):
+        _fields_ = [("type", ctypes.c_ulong), ("pad", ctypes.c_ulong), ("vk", ctypes.c_ushort), ("scan", ctypes.c_ushort), ("flags", ctypes.c_ulong), ("time", ctypes.c_ulong), ("extra", ctypes.c_void_p), ("rest", ctypes.c_ulong * 2)]
+
+    for ch in "서울":
+        for flags in (4, 6):
+            k = Key(1, 0, 0, ord(ch), flags, 0, None)
+            ctypes.windll.user32.SendInput(1, ctypes.byref(k), ctypes.sizeof(k))
+    time.sleep(1.5)
+
+
+if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
+    os.makedirs(OUT, exist_ok=True)
+    old, new = map(os.path.abspath, sys.argv[1:3])
+    with tempfile.TemporaryDirectory() as d:
+        files = make(d)
+        run(old, files[0], "warm")  # 첫 실행은 WebView2가 프로필을 새로 만든다
+        run(new, files[0], "warm")
+        for i, f in enumerate(files):
+            for name, exe in (("webview2", old), ("native", new)):
+                got = sorted(run(exe, f, f"{i}-{name}") for _ in range(3))
+                s, mb, peak, cpu = got[1]
+                print(f"측정: {os.path.basename(f)} {name}: 열기 {s:.2f}초, 메모리 {mb}MB (여는 동안 {peak}MB), CPU {cpu:.2f}초", flush=True)
+        run(new, files[0], "3-search", search)
+    print(f"측정: exe 지금 앱 {os.path.getsize(old) / 2**20:.1f}MB, 시제품 {os.path.getsize(new) / 2**20:.1f}MB")
