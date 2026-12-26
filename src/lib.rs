@@ -28,8 +28,8 @@ enum Doc {
     Pack(Package),
     Book(Box<xlsx::Book>),
     Hwp(hwp5::Media),
-    /// CSV 원본. 화면이 시트를 달라고 할 때 JSON으로 바꾼다.
-    Table(Vec<u8>),
+    /// CSV. 화면이 시트를 달라고 할 때 디스크에서 읽어 JSON으로 바꾼다.
+    Table(PathBuf),
     /// 브라우저가 직접 그리는 파일 (PDF·이미지). 달라고 할 때마다 디스크에서 읽고 메모리에는 남기지 않는다.
     File(PathBuf, &'static str),
     Text(text::Text),
@@ -230,7 +230,7 @@ fn sheet(v: Value) -> Res<String> {
             Ok(json!(b.format(v["style"].as_u64().unwrap_or(0) as usize, &nums)).to_string())
         }
         Doc::Book(b) => b.sheet(v["sheet"].as_u64().unwrap_or(0) as usize),
-        Doc::Table(t) => Ok(xlsx::csv(t, v["enc"].as_str(), v["sep"].as_str().and_then(|s| s.bytes().next()))),
+        Doc::Table(p) => Ok(xlsx::csv(&std::fs::read(p).map_err(why)?, v["enc"].as_str(), v["sep"].as_str().and_then(|s| s.bytes().next()))),
         _ => Err("시트가 없는 문서입니다.".into()),
     }
 }
@@ -260,8 +260,12 @@ fn open(v: &Value) -> Res<Value> {
             })?;
             (Doc::Text(t), o)
         }
+        _ if matches!(ext.as_str(), "csv" | "tsv") => {
+            std::fs::File::open(p).map_err(why)?;
+            (Doc::Table(p.into()), xlsx::csv_meta(&name))
+        }
         // 다 읽고 바로 닫는다. 파일을 잡아 두지 않으므로 다른 프로그램이 계속 저장할 수 있다.
-        _ => load(id, std::fs::read(p).map_err(why)?, &ext, &name, v)?,
+        _ => load(id, std::fs::read(p).map_err(why)?, &ext, v)?,
     };
     let pkg = match &doc {
         Doc::Pack(p) => Some(p),
@@ -331,7 +335,7 @@ fn file(p: &Path, ext: &str) -> Res<(Doc, Value)> {
     }
 }
 
-fn load(id: u32, bytes: Vec<u8>, ext: &str, name: &str, ask: &Value) -> Res<(Doc, Value)> {
+fn load(id: u32, bytes: Vec<u8>, ext: &str, ask: &Value) -> Res<(Doc, Value)> {
     let pack = |bytes: Vec<u8>| Package::open(id, unlock(bytes, ask["password"].as_str())?);
     Ok(match ext {
         "docx" | "docm" | "dotx" => {
@@ -361,7 +365,6 @@ fn load(id: u32, bytes: Vec<u8>, ext: &str, name: &str, ask: &Value) -> Res<(Doc
             let v = hwpx::open(&p)?;
             (Doc::Pack(p), v)
         }
-        "csv" | "tsv" => (Doc::Table(bytes), xlsx::csv_meta(name)),
         _ => return Err(format!(".{ext} 파일은 지원하지 않습니다.")),
     })
 }

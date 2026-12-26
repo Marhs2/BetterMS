@@ -203,10 +203,10 @@ impl Pic {
         let css = if self.filter.is_empty() { String::new() } else { format!("filter:{};", self.filter) };
         let img = match self.crop {
             Some([x, y, w, h]) => format!(
-                "<span style=\"position:absolute;inset:0;overflow:hidden\"><img src=\"{}\" alt=\"\" style=\"position:absolute;width:{:.2}%;height:{:.2}%;left:{:.2}%;top:{:.2}%;max-width:none;{css}\"></span>",
+                "<span style=\"position:absolute;inset:0;overflow:hidden\"><img loading=\"lazy\" src=\"{}\" alt=\"\" style=\"position:absolute;width:{:.2}%;height:{:.2}%;left:{:.2}%;top:{:.2}%;max-width:none;{css}\"></span>",
                 self.url, 100.0 / w, 100.0 / h, -x / w * 100.0, -y / h * 100.0
             ),
-            None => format!("<img src=\"{}\" alt=\"\" style=\"position:absolute;width:100%;height:100%;{css}\">", self.url),
+            None => format!("<img loading=\"lazy\" src=\"{}\" alt=\"\" style=\"position:absolute;width:100%;height:100%;{css}\">", self.url),
         };
         img + &self.line.css().map(|l| format!("<i style=\"position:absolute;inset:0;border:{l}\"></i>")).unwrap_or_default()
     }

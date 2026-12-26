@@ -79,7 +79,7 @@ pub fn run() {
                 }
             }
             tune(&w);
-            let (target, max) = (w.clone(), Cell::new(false));
+            let (target, max, min) = (w.clone(), Cell::new(false), Cell::new(false));
             w.on_window_event(move |e| match e {
                 WindowEvent::DragDrop(DragDropEvent::Enter { .. }) => drop(target.eval("bms.drag(true)")),
                 WindowEvent::DragDrop(DragDropEvent::Leave) => drop(target.eval("bms.drag(false)")),
@@ -92,6 +92,10 @@ pub fn run() {
                     }
                 }
                 WindowEvent::Resized(_) => {
+                    let small = target.is_minimized().unwrap_or(false);
+                    if min.replace(small) != small {
+                        rest(&target, small);
+                    }
                     let now = target.is_maximized().unwrap_or(false);
                     if max.replace(now) != now {
                         tell_max(&target, now);
@@ -337,6 +341,15 @@ fn tune(w: &WebviewWindow) {
             Ok(())
         }));
         let _ = c.add_AcceleratorKeyPressed(&on_key, &mut 0);
+    });
+}
+
+/// 창을 내려 둔 동안에는 WebView2가 쓰지 않는 메모리를 내놓게 한다. 이 기능이 없는 옛 런타임에서는 그대로 둔다.
+fn rest(w: &WebviewWindow, on: bool) {
+    let _ = w.with_webview(move |v| unsafe {
+        if let Ok(v) = v.controller().CoreWebView2().and_then(|v| v.cast::<ICoreWebView2_19>()) {
+            let _ = v.SetMemoryUsageTargetLevel(if on { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW } else { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL });
+        }
     });
 }
 

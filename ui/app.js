@@ -158,7 +158,7 @@ export function show(d) {
   // 떠나는 문서의 메뉴를 남기면 닫힐 때 초점이 그 문서로 돌아간다.
   $('#menu').hidePopover();
   if (d && panes.includes(d)) { if (cur === d) refresh(); else focusPane(d); return enter(); }
-  panes.forEach(keepPlace);
+  panes.forEach(p => { keepPlace(p); p.left = Date.now(); });
   if (!d) panes = [];
   else {
     d.el.classList.toggle('back', !!cur && docs.indexOf(d) < docs.indexOf(cur));
@@ -343,7 +343,7 @@ async function ask(d, more) {
 /** 탭의 내용을 읽어 그린다. `seed`가 있으면 그 종이가 첫 쪽으로 자라난다. */
 async function fill(d, { seed, ...more } = {}) {
   d.status = 'loading';
-  const job = ask(d, more).then(v => ({ v }), error => ({ error }));
+  const job = ask(d, { ...d.more, ...more }).then(v => ({ v }), error => ({ error }));
   // 금방 열리는 파일에는 진행 표시를 깜빡이지 않는다.
   const wait = sleep(140).then(() => {
     if (d.status !== 'loading' || d.gone || $('.lock', d.el)) return;
@@ -500,8 +500,21 @@ export async function become(d, v, back) {
   save('recent', recent().filter(r => r.path !== path || r.pin));
   api('close', { id }).catch(() => {});
 }
+/** 최근에 본 셋을 뺀 탭을 3분 넘게 안 보면 화면과 엔진의 문서를 놓아 준다. 다시 볼 때 보던 자리로 읽는다. */
+function doze() {
+  for (const d of used.slice(3)) {
+    // 자리를 되살릴 수 없는 화면(PDF), 없어진 파일, 쓰는 중인 문서는 그대로 둔다.
+    if (d.status !== 'ready' || !d.view?.state || d.busy || d.peek || panes.includes(d) || Date.now() - d.left < 180000 || d.tab.matches('.lost')) continue;
+    if ($('#find', d.el) || [...d.el.querySelectorAll('audio, video')].some(m => !m.paused)) continue;
+    api('close', { id: d.id }).catch(() => {});
+    d.view.destroy?.();
+    d.el.replaceChildren();
+    Object.assign(d, { view: null, id: null, status: 'idle' });
+  }
+}
 /** 다른 프로그램이 저장하면 알아차린다. 저장이 끝나 두 번 연속 같을 때만 움직인다. */
 async function watch() {
+  doze();
   const list = docs.filter(d => d.status === 'ready');
   if (document.hidden || !list.length) return;
   const now = await api('stat', { paths: list.map(d => d.path) }).catch(() => null);

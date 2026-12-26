@@ -4,6 +4,7 @@
 use crate::drawing::{self, Dc, Inherit};
 use crate::numfmt;
 use crate::ooxml::*;
+use compact_str::{format_compact, CompactString};
 use encoding_rs::Encoding;
 use serde_json::{json, Value};
 use std::borrow::Cow;
@@ -55,17 +56,25 @@ struct Styles {
     digit: f64,
 }
 
+/// 수백만 개가 한꺼번에 놓이므로 작게 둔다. 24바이트까지의 글은 따로 할당하지 않는다.
+#[derive(Default)]
 struct Cell {
     r: u32,
     c: u32,
-    s: usize,
-    text: String,
+    s: u32,
     /// 0 글자, 1 숫자, 2 논리값·오류
     kind: u8,
     num: Option<f64>,
-    raw: Option<String>,
-    html: Option<String>,
-    css: String,
+    text: CompactString,
+    raw: Option<CompactString>,
+    /// 드물게 있는 것: (CSS, 서식이 섞인 글의 HTML)
+    more: Option<Box<(String, Option<String>)>>,
+}
+
+impl Cell {
+    fn css(&mut self) -> &mut String {
+        &mut self.more.get_or_insert_default().0
+    }
 }
 
 /// 차트가 가리키는 시트의 값: 시트 번호 → (행, 열) → (값, 스타일)
@@ -108,7 +117,7 @@ impl Part {
     /// 칸을 넣는다. 글이 너무 커지면 거짓. 여러 스레드가 함께 세므로 모아서 더한다.
     fn push(&mut self, c: Option<Cell>, size: &Size) -> bool {
         let Some(c) = c else { return true };
-        self.grown += c.text.len() + c.css.len() + [&c.raw, &c.html].into_iter().flatten().map(String::len).sum::<usize>();
+        self.grown += c.text.len() + c.raw.as_ref().map_or(0, |t| t.len()) + c.more.as_ref().map_or(0, |m| m.0.len() + m.1.as_ref().map_or(0, String::len));
         self.cells.push(c);
         if self.grown < 1 << 20 {
             return true;
@@ -145,7 +154,7 @@ impl Part {
             let (c, Some((r, col, f))) = (&mut self.cells[i], self.masters.get(&si)) else { continue };
             let Some(left) = room.checked_sub(f.len()) else { break };
             room = left;
-            let f = format!("={}", shift(f, c.r as i64 - *r as i64, c.c as i64 - *col as i64));
+            let f = format_compact!("={}", shift(f, c.r as i64 - *r as i64, c.c as i64 - *col as i64));
             if c.raw.as_ref() == Some(&c.text) {
                 c.text = f.clone();
             }
@@ -341,6 +350,7 @@ impl Book {
 
         let (max_r, max_c) = cells.iter().fold((0, 0), |m, c| (m.0.max(c.r), m.1.max(c.c)));
         let rows = lines(&cells);
+        drop(cells);
         let setup = x.c("pageSetup");
         let margin = |n: &str, d: f64| x.c("pageMargins").and_then(|m| m.num(n)).filter(|v| (0.0..5.0).contains(v)).unwrap_or(d);
         let mut out = json!({
@@ -358,7 +368,7 @@ impl Book {
             },
         })
         .to_string();
-        out.reserve(rows.iter().map(|r| r.len() + 1).sum());
+        out.reserve_exact(rows.iter().map(|r| r.len() + 1).sum());
         for r in rows {
             out.push('\n');
             out += &r;
@@ -393,25 +403,26 @@ impl Book {
     fn make(&self, r: u32, col: u32, s: usize, t: &str, v: Option<&str>, f: &str, is: Option<Text>) -> Option<Cell> {
         let s = s.min(self.styles.css.len().saturating_sub(1));
         let code = &self.styles.codes[s];
-        let mut o = Cell { r, c: col, s, text: String::new(), kind: 0, num: None, raw: None, html: None, css: String::new() };
+        let mut o = Cell { r, c: col, s: s as u32, ..Cell::default() };
         let text = |o: &mut Cell, t: &str| {
             // 칸에는 32,767자까지만 들어간다. 그보다 긴 글을 되풀이하는 형식(`@@@…`)은 꾸민 파일이다.
-            o.text = if t.len() > 1 << 17 { t.into() } else { code.text(t) };
+            o.text = if t.len() > 1 << 17 { t.into() } else { code.text(t).into() };
             if o.text != t {
                 o.raw = Some(t.into());
             }
         };
+        let html = |o: &mut Cell, h: Option<String>| o.more = h.map(|h| Box::new((String::new(), Some(h))));
         match (t, v) {
             ("s", Some(v)) => {
                 if let Some(t) = v.trim().parse::<usize>().ok().and_then(|i| self.strings.get(i)) {
                     text(&mut o, &t.plain);
-                    o.html = t.html.clone();
+                    html(&mut o, t.html.clone());
                 }
             }
             ("inlineStr", _) => {
                 let t = is.unwrap_or_default();
                 text(&mut o, &t.plain);
-                o.html = t.html;
+                html(&mut o, t.html);
             }
             ("b", Some(v)) => (o.text, o.kind) = (if v == "1" { "TRUE" } else { "FALSE" }.into(), 2),
             ("e", Some(v)) => (o.text, o.kind) = (v.into(), 2),
@@ -419,10 +430,10 @@ impl Book {
                 Some(n) => {
                     let (t, color) = code.format(n, self.date1904);
                     let full = code.full(n, self.date1904);
-                    o.raw = (t != full).then_some(full);
-                    (o.text, o.kind, o.num) = (t, 1, Some(n));
+                    o.raw = (t != full).then(|| full.into());
+                    (o.text, o.kind, o.num) = (t.into(), 1, Some(n));
                     if let Some(c) = color {
-                        let _ = write!(o.css, "color:{c};");
+                        let _ = write!(o.css(), "color:{c};");
                     }
                 }
                 None => o.text = v.into(),
@@ -431,7 +442,7 @@ impl Book {
             _ => {}
         }
         if !f.is_empty() {
-            let f = format!("={f}");
+            let f = format_compact!("={f}");
             // 계산된 값이 저장되지 않은 파일은 수식을 그대로 보여준다. 빈 글자(`str`)는 계산된 값이다.
             if v.is_none() && t != "str" {
                 o.text = f.clone();
@@ -446,6 +457,8 @@ impl Book {
         use quick_xml::events::Event;
         let mut rd = quick_xml::Reader::from_str(xml);
         let mut p = Part::default();
+        // 두 배씩 늘리며 옮겨 담지 않게 미리 센다. 빈 칸만 잔뜩 적은 파일 때문에 한도를 둔다.
+        p.cells.reserve_exact(xml.matches("<c ").count().min(1 << 21));
         let (mut row, mut col, mut known) = (0u32, 0u32, first);
         // 지금 읽는 셀: 열, 스타일, 종류, 값, 수식, 글자
         let (mut s, mut t, mut v, mut f, mut is) = (0usize, String::new(), String::new(), String::new(), None);
@@ -565,6 +578,7 @@ impl Book {
         });
         let mut it = parts.into_iter();
         let mut all = it.next()??;
+        all.cells.reserve_exact(it.as_slice().iter().flatten().map(|p| p.cells.len()).sum());
         for p in it {
             all.append(p?);
         }
@@ -594,12 +608,12 @@ impl Book {
         for r in r1..=r2 {
             for c in c1..=c2 {
                 let i = *at.entry((r, c)).or_insert_with(|| {
-                    cells.push(Cell { r, c, s: 0, text: String::new(), kind: 0, num: None, raw: None, html: None, css: String::new() });
+                    cells.push(Cell { r, c, ..Cell::default() });
                     cells.len() - 1
                 });
                 let cell = &mut cells[i];
-                let filled = self.styles.filled.get(cell.s).copied().unwrap_or(false);
-                let colored = self.styles.colored.get(cell.s).copied().unwrap_or(false);
+                let filled = self.styles.filled.get(cell.s as usize).copied().unwrap_or(false);
+                let colored = self.styles.colored.get(cell.s as usize).copied().unwrap_or(false);
                 let mut css = String::new();
                 if r < r1 + head {
                     css += "font-weight:700;";
@@ -626,7 +640,9 @@ impl Book {
                     }
                 }
                 self.pkg.size.add(css.len());
-                cell.css.insert_str(0, &css);
+                if !css.is_empty() {
+                    cell.css().insert_str(0, &css);
+                }
             }
         }
     }
@@ -656,7 +672,7 @@ impl Book {
             self.conditional(rule, ranges, cells, |i, c, css| {
                 if stops.get(i).is_none_or(|s| p <= s) && !self.pkg.size.full(0) {
                     self.pkg.size.add(css.len());
-                    c.css += css;
+                    c.css().push_str(css);
                 }
             });
         }
@@ -783,8 +799,8 @@ impl Book {
                 }
             }
             k @ ("duplicateValues" | "uniqueValues") => {
-                let key = |c: &Cell| c.num.map_or_else(|| c.text.to_lowercase(), |n| n.to_string());
-                let mut seen: HashMap<String, u32> = HashMap::new();
+                let key = |c: &Cell| c.num.map_or_else(|| c.text.to_lowercase(), |n| format_compact!("{n}"));
+                let mut seen: HashMap<CompactString, u32> = HashMap::new();
                 at.retain(|i| !cells[*i].text.is_empty());
                 for i in &at {
                     *seen.entry(key(&cells[*i])).or_default() += 1;
@@ -818,8 +834,8 @@ impl Book {
                 if let Some((r, col)) = c.a("r").and_then(parse_ref) {
                     if let Some(v) = self.cell(&c, r - 1, col) {
                         // 차트는 날짜를 1900년부터 센다.
-                        let days = if self.date1904 && self.styles.codes[v.s].day { 1462.0 } else { 0.0 };
-                        m.insert((v.r, v.c), (v.num.map_or(v.text, |n| (n + days).to_string()), v.s));
+                        let days = if self.date1904 && self.styles.codes[v.s as usize].day { 1462.0 } else { 0.0 };
+                        m.insert((v.r, v.c), (v.num.map_or(v.text.into(), |n| (n + days).to_string()), v.s as usize));
                     }
                 }
             });
@@ -929,25 +945,26 @@ fn line(cells: &[Cell]) -> String {
         o.push(b',');
         put(&mut o, c.s);
         o.push(b',');
-        put(&mut o, &c.text);
+        put(&mut o, c.text.as_str());
         o.push(b',');
         o.push(b'0' + c.kind);
-        let last = if c.html.is_some() { 4 } else if !c.css.is_empty() { 3 } else if c.raw.is_some() { 2 } else { c.num.is_some() as u8 };
+        let (css, html) = c.more.as_ref().map_or(("", None), |m| (m.0.as_str(), m.1.as_deref()));
+        let last = if html.is_some() { 4 } else if !css.is_empty() { 3 } else if c.raw.is_some() { 2 } else { c.num.is_some() as u8 };
         if last > 0 {
             o.push(b',');
             put(&mut o, c.num);
         }
         if last > 1 {
             o.push(b',');
-            put(&mut o, &c.raw);
+            put(&mut o, c.raw.as_deref());
         }
         if last > 2 {
             o.push(b',');
-            put(&mut o, &c.css);
+            put(&mut o, css);
         }
         if last > 3 {
             o.push(b',');
-            put(&mut o, &c.html);
+            put(&mut o, html);
         }
         o.push(b']');
     }
@@ -1454,7 +1471,7 @@ pub fn csv(bytes: &[u8], enc: Option<&str>, sep: Option<u8>) -> String {
     let (told, text) = told.map_or((None, &*text), |(d, t)| (Some(d), t));
     let delim = sep.or(told).unwrap_or_else(|| separator(text));
     let mut widths: Vec<f64> = vec![];
-    let mut o: Vec<u8> = Vec::with_capacity(text.len() * 2);
+    let mut o: Vec<u8> = Vec::with_capacity((text.len() * 2).min(1 << 20));
     let b = text.as_bytes();
     let (mut i, mut r, mut c, mut max_r, mut wide) = (0, 0u32, 0usize, 0, 0usize);
     let (mut open, mut in_line) = (false, 0);
@@ -1534,6 +1551,11 @@ pub fn csv(bytes: &[u8], enc: Option<&str>, sep: Option<u8>) -> String {
                 if in_line == 4000 {
                     o.push(b']');
                     in_line = 0;
+                    // 두 배씩 늘리면 큰 파일에서 쓰지도 않을 수백 MB를 잡으므로, 지금까지 늘어난 비율로 남은 만큼만 잡는다.
+                    let left = (o.len() as f64 / i as f64 * 1.03 * b.len().saturating_sub(i) as f64) as usize;
+                    if o.capacity() - o.len() < left / 32 + (1 << 18) {
+                        o.reserve_exact(left + (1 << 20));
+                    }
                 }
             }
             (open, c) = (false, 0);
@@ -1550,12 +1572,19 @@ pub fn csv(bytes: &[u8], enc: Option<&str>, sep: Option<u8>) -> String {
         "csv": { "enc": enc, "sep": (delim as char).to_string(), "rows": r, "cols": wide },
     })
     .to_string();
-    head + std::str::from_utf8(&o).expect("JSON은 UTF-8이다")
+    o.splice(..0, head.into_bytes());
+    String::from_utf8(o).expect("JSON은 UTF-8이다")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 셀이 커지면 큰 시트에서 수백 MB가 더 든다.
+    #[test]
+    fn cell_is_small() {
+        assert!(size_of::<Cell>() <= 88, "{}", size_of::<Cell>());
+    }
 
     #[test]
     fn references_and_csv() {

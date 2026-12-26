@@ -506,4 +506,23 @@ module.exports = {
     await p.waitForTimeout(150);
     t.deepEqual([await name(p), await p.locator('#start').isVisible()], ['a.txt', false]);
   },
+  async '오래 안 본 탭은 내려놓았다가 보던 자리로 다시 읽는다'(t) {
+    const p = await t.open(t.sample('보고서.docx'), ...[1, 2, 3].map(i => t.file(i + '.txt', '글' + i)));
+    await p.evaluate(() => { document.querySelector('.view.cur .scroll').scrollTop = 700; });
+    await p.waitForTimeout(100);
+    for (let i = 0; i < 3; i++) { await p.keyboard.press('Control+Tab'); await p.waitForSelector('.view.cur .txt'); await p.waitForTimeout(400); }
+    const states = () => p.evaluate(async () => (await import('/app.js')).docs.map(d => d.status));
+    // 3분이 지나지 않았으면 그대로다.
+    await p.waitForTimeout(1700);
+    t.deepEqual(await states(), ['ready', 'ready', 'ready', 'ready']);
+    await p.evaluate(async () => (await import('/app.js')).docs.forEach(d => { d.left = 0; }));
+    await t.until(p, () => !document.querySelector('.view').childElementCount);
+    // 최근에 본 셋은 남는다.
+    t.deepEqual(await states(), ['idle', 'ready', 'ready', 'ready']);
+    await p.keyboard.press('Control+1');
+    await p.waitForSelector('.view.cur .pg');
+    await p.waitForTimeout(500);
+    const y = await p.evaluate(() => document.querySelector('.view.cur .scroll').scrollTop);
+    t.ok(Math.abs(y - 700) < 3, String(y));
+  },
 };

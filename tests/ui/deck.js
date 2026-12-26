@@ -217,7 +217,7 @@ module.exports = {
     await press(p, 'PageDown');
     t.equal(await text(), '이 슬라이드에는 노트가 없습니다');
     const size = () => p.evaluate(() => parseFloat(getComputedStyle(document.querySelector('.speak .text > *')).fontSize));
-    await press(p, 'Home'); const s0 = await size();
+    await press(p, 'Home'); await p.waitForTimeout(700); const s0 = await size();
     await p.click('.speak .more'); t.ok(await size() > s0);
     const tall = () => p.evaluate(() => document.querySelector('.speak').offsetHeight), h0 = await tall();
     await p.focus('.speak .rz'); await press(p, 'ArrowUp'); t.equal(await tall(), h0 + 20);

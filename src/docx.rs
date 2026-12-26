@@ -1142,7 +1142,7 @@ impl<'a> Doc<'a> {
             Some(if v.ends_with("in") { n * 96.0 } else if v.ends_with("px") { n } else { n * 4.0 / 3.0 })
         };
         let css = [("width", dim("width")), ("height", dim("height"))].iter().filter_map(|(k, v)| v.map(|v| format!("{k}:{v:.1}px;"))).collect::<String>();
-        format!("<img src=\"{}\" alt=\"\" style=\"{css}\">", self.pkg.media_url(&rel.target))
+        format!("<img loading=\"lazy\" src=\"{}\" alt=\"\" style=\"{css}\">", self.pkg.media_url(&rel.target))
     }
 }
 
