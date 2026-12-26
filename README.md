@@ -57,14 +57,4 @@ bunx --bun @tauri-apps/cli@2 build
 
 `target/release/betterms.exe`와 `target/release/bundle/nsis/`의 설치 파일이 나옵니다. GitHub에 올리면 Actions의 `Windows` 작업이 같은 파일을 만들어 `BetterMS`라는 이름으로 붙여 둡니다. `Cargo.toml`의 버전과 같은 `v0.1.0` 꼴의 태그를 올리면 릴리즈까지 만듭니다.
 
-화면만 고칠 때는 어느 OS에서나 `cargo run --example serve`를 실행하고 `http://127.0.0.1:4173/?open=<파일 경로>`를 엽니다. 화면 시험은 `node tests/ui/run.js`로 돌립니다(Playwright와 Chromium 필요).
-
-## 구조
-
-- `src/lib.rs`: 요청 하나를 받아 응답을 돌려주는 엔진의 입구
-- `src/docx.rs` `src/xlsx.rs` `src/pptx.rs` `src/hwp5.rs` `src/hwpx.rs`: 형식별 해석 (`src/hwp.rs`는 한글 문서 배치)
-- `src/drawing.rs` `src/chart.rs` `src/numfmt.rs` `src/ooxml.rs`: 도형, 차트, Excel 표시 형식, 공통 XML
-- `src/shell.rs`: Tauri 창
-- `ui/`: 화면
-
-글꼴과 도형 정의의 출처는 [THIRD_PARTY.md](THIRD_PARTY.md)에 있습니다.
+화면만 고칠 때는 어느 OS에서나 `cargo run --example serve`를 실행하고 `http://127.0.0.1:4173/?open=<파일 경로>`를 엽니다. 화면 시험은 `node tests/ui/run.js`로 돌립니다(Playwright와 Chromium 
