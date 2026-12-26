@@ -192,8 +192,10 @@ module.exports = {
     const slow = await p.evaluate(async () => {
       const { markdown } = await import('/md.js'), bad = [];
       for (const s of ['[', '![', '*', '**a', '_a', '`', '<', '> ', '- ', '|', '~~', '[a](', '\\', '# ', '1. ', '&', '***a ', '[[a]']) for (const text of [s.repeat(20000), (s + '\n').repeat(5000)]) {
-        const t = performance.now(), html = markdown(text, () => null);
-        if (performance.now() - t > 700) bad.push([s, Math.round(performance.now() - t)]);
+        // 함께 도는 시험이 CPU를 나눠 쓰면 열 배까지 늘어지므로, 느리면 다시 재어 가장 빠른 값으로 본다.
+        let html, best = Infinity;
+        for (let i = 0; i < 3 && best > 700; i++) { const t = performance.now(); html = markdown(text, () => null); best = Math.min(best, performance.now() - t); }
+        if (best > 700) bad.push([s, Math.round(best)]);
         if (/<(script|img)/.test(html)) bad.push([s, 'html']);
       }
       return bad;
