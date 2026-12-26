@@ -45,16 +45,37 @@ def total(p, f):
     return n
 
 
+def titled(pids):
+    """그 프로그램의 창 제목에 문서 이름이 올랐는지"""
+    found = []
+
+    @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+    def each(h, _):
+        pid, text = ctypes.c_ulong(), ctypes.create_unicode_buffer(300)
+        ctypes.windll.user32.GetWindowThreadProcessId(ctypes.c_void_p(h), ctypes.byref(pid))
+        ctypes.windll.user32.GetWindowTextW(ctypes.c_void_p(h), text, 300)
+        if pid.value in pids and text.value.endswith(" - BetterMS"):
+            found.append(h)
+        return True
+
+    ctypes.windll.user32.EnumWindows(each, None)
+    return bool(found)
+
+
 def run(exe, file, shot, then=None):
     t = time.time()
     p = psutil.Process(subprocess.Popen([exe, file]).pid)
     used, last, peak = 0, t, 0
-    # 1.5초 동안 CPU를 거의 쓰지 않으면 다 열린 것이다. 두 앱에 같은 잣대를 쓴다.
-    while time.time() - last < 1.5 and time.time() - t < 90:
+    # 문서 이름이 창 제목에 오르고 1.5초 동안 CPU를 거의 쓰지 않으면 다 열린 것이다. 두 앱에 같은 잣대를 쓴다.
+    ready = False
+    while not ready or time.time() - last < 1.5:
+        assert time.time() - t < 90, f"{file}이 열리지 않았다"
         time.sleep(0.05)
         assert p.is_running(), f"{exe}가 꺼졌다"
         now = total(p, lambda q: sum(q.cpu_times()[:2]))
         peak = max(peak, total(p, lambda q: q.memory_info().private))
+        if not ready and titled({q.pid for q in tree(p)}):
+            ready, last = True, time.time()
         if now - used > 0.03:
             used, last = now, time.time()
     private = total(p, lambda q: q.memory_info().private)
