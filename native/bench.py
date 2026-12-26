@@ -1,4 +1,4 @@
-"""시제품과 지금 앱(WebView2)을 같은 파일로 재고 화면을 찍는다. Windows에서: python bench.py 지금앱.exe 시제품.exe
+"""시제품과 지금 앱(WebView2)을 같은 파일로 재고 화면을 찍는다. Windows를 어두운 모드로 바꾸므로 CI에서만 돌린다: python bench.py 지금앱.exe 시제품.exe
 준비: pip install psutil pillow"""
 import ctypes, os, subprocess, sys, tempfile, time, zipfile
 import psutil
@@ -58,8 +58,7 @@ def run(exe, file, shot, then=None):
         if now - used > 0.03:
             used, last = now, time.time()
     private = total(p, lambda q: q.memory_info().private)
-    if then:
-        then()
+    shown = then(lambda: total(p, lambda q: sum(q.cpu_times()[:2]))) if then else None
     ImageGrab.grab().save(f"{OUT}/{shot}.png")
     for q in tree(p)[::-1]:
         try:
@@ -67,7 +66,7 @@ def run(exe, file, shot, then=None):
         except psutil.Error:
             pass
     time.sleep(1)
-    return last - t, private >> 20, peak >> 20, used
+    return last - t, private >> 20, peak >> 20, used, shown
 
 
 def keys(*codes):
@@ -77,7 +76,18 @@ def keys(*codes):
     time.sleep(0.4)
 
 
-def search():
+def scroll(cpu):
+    """마우스 휠을 3초 동안 굴리며 쓴 CPU(초)"""
+    w, h = ImageGrab.grab().size
+    ctypes.windll.user32.SetCursorPos(w // 2, h // 2)
+    a = cpu()
+    for _ in range(100):
+        ctypes.windll.user32.mouse_event(0x800, 0, 0, -120, 0)
+        time.sleep(0.03)
+    return cpu() - a
+
+
+def search(_):
     """Ctrl+F를 누르고 '서울'을 친다. 글자는 자판 대신 유니코드로 보낸다."""
     keys(0x11, 0x46)
 
@@ -102,7 +112,11 @@ if __name__ == "__main__":
         for i, f in enumerate(files):
             for name, exe in (("webview2", old), ("native", new)):
                 got = sorted(run(exe, f, f"{i}-{name}") for _ in range(3))
-                s, mb, peak, cpu = got[1]
+                s, mb, peak, cpu, _ = got[1]
                 print(f"측정: {os.path.basename(f)} {name}: 열기 {s:.2f}초, 메모리 {mb}MB (여는 동안 {peak}MB), CPU {cpu:.2f}초", flush=True)
-        run(new, files[0], "3-search", search)
+        for name, exe in (("webview2", old), ("native", new)):
+            print(f"측정: 50MB.csv {name}: 3초 스크롤에 CPU {run(exe, files[2], f'3-scroll-{name}', scroll)[4]:.2f}초", flush=True)
+        run(new, files[0], "4-search", search)
+        subprocess.run(["reg", "add", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "/v", "AppsUseLightTheme", "/t", "REG_DWORD", "/d", "0", "/f"], check=True, capture_output=True)
+        run(new, files[0], "5-dark", search)
     print(f"측정: exe 지금 앱 {os.path.getsize(old) / 2**20:.1f}MB, 시제품 {os.path.getsize(new) / 2**20:.1f}MB")

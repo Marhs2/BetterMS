@@ -56,7 +56,7 @@ impl Field {
                 self.put(None, "");
             }
             "a" if m.control => self.select_all(),
-            "c" if m.control => cx.write_to_clipboard(ClipboardItem::new_string(self.text[self.pick.clone()].into())),
+            "c" if m.control && !self.pick.is_empty() => cx.write_to_clipboard(ClipboardItem::new_string(self.text[self.pick.clone()].into())),
             "v" if m.control => if let Some(t) = cx.read_from_clipboard().and_then(|c| c.text()) { self.put(None, &t.replace(['\n', '\r', '\t'], " ")); },
             _ => return,
         }

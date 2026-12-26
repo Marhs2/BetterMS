@@ -82,16 +82,13 @@ impl Shell {
         cx.notify();
         let work = cx.background_spawn(async move {
             let meta = sheet::open(&path)?;
-            let first = Sheet::load(&meta, meta.active);
-            if first.is_err() { sheet::close(meta.id) }
-            Ok::<_, String>((first?, meta))
+            Ok::<_, String>((Sheet::load(&meta, meta.active)?, meta))
         });
         self.job = cx.spawn_in(window, async move |me, cx| {
             let done = work.await;
             let _ = me.update_in(cx, |s, window, cx| {
                 match done {
                     Ok((first, meta)) => {
-                        if let Some(old) = s.meta.take() { sheet::close(old.id) }
                         s.tab = meta.active;
                         s.meta = Some(Arc::new(meta));
                         window.set_window_title(&format!("{name} - BetterMS"));

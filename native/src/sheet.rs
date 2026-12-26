@@ -207,32 +207,31 @@ impl<'de: 'a, 'a> Deserialize<'de> for Item<'a> {
 /// 엔진에 묻는다. 창이 있는 앱과 같은 문을 쓰므로 엔진은 고치지 않는다.
 fn ask(path: &str, body: Value) -> Result<Vec<u8>, String> {
     let r = betterms::handle(path, body.to_string().as_bytes());
-    // 엔진은 실패도 200으로 알린다. 시트는 수백 MB일 수 있어 앞부분만 보고 가린다.
-    if !r.body.starts_with(b"{\"error\"") { return Ok(r.body) }
-    let v: Value = serde_json::from_slice(&r.body).unwrap_or_default();
-    Err(v["error"].as_str().unwrap_or("열지 못했습니다.").into())
+    // 엔진은 실패도 200으로 알린다. 시트는 수백 MB일 수 있어 짧은 답만 풀어 본다.
+    let v: Value = if r.body.len() < 1 << 14 { serde_json::from_slice(&r.body).unwrap_or_default() } else { Value::Null };
+    v["error"].as_str().map_or(Ok(r.body), |e| Err(e.into()))
 }
 
 pub fn open(path: &str) -> Result<Meta, String> {
     let v: Value = serde_json::from_slice(&ask("/api/open", serde_json::json!({ "path": path }))?).map_err(|e| e.to_string())?;
     let list = |k: &str| v[k].as_array().cloned().unwrap_or_default();
     let id = v["id"].as_u64().unwrap_or(0);
-    if v["type"] != "book" {
-        close(id);
-        return Err("이 시제품은 엑셀과 CSV만 엽니다.".into());
-    }
-    Ok(Meta {
+    let meta = Meta {
         id,
         names: list("sheets").iter().map(|s| s.as_str().unwrap_or("").into()).collect(),
         tint: list("tint").iter().map(|c| c.as_str().and_then(color)).collect(),
         hide: list("hide").iter().map(|h| h.as_bool().unwrap_or(false)).collect(),
         active: v["active"].as_u64().unwrap_or(0) as usize,
         looks: list("css").iter().map(|c| Look::over(&Look::default(), c.as_str().unwrap_or(""))).collect(),
-    })
+    };
+    if v["type"] == "book" { Ok(meta) } else { Err("이 시제품은 엑셀과 CSV만 엽니다.".into()) }
 }
 
-pub fn close(id: u64) {
-    let _ = ask("/api/close", serde_json::json!({ "id": id }));
+/// 여는 도중에 취소되어도 엔진이 문서를 놓게 한다.
+impl Drop for Meta {
+    fn drop(&mut self) {
+        if self.id > 0 { let _ = ask("/api/close", serde_json::json!({ "id": self.id })); }
+    }
 }
 
 impl Sheet {
@@ -381,7 +380,7 @@ pub fn fit_number(text: &str, num: f64, fits: impl Fn(&str) -> bool) -> Cow<'_, 
     if fits(text) { return text.into() }
     // shortcut: 표시 형식을 모르므로 글이 값 그대로일 때만 일반 형식으로 본다. 지수 표기로는 줄이지 않는다.
     if let Some((_, d)) = text.split_once('.').filter(|_| text.parse() == Ok(num)) {
-        if let Some(t) = (0..d.len().min(9)).rev().map(|p| format!("{num:.p$}")).find(|t| t.trim_matches(['-', '0', '.']) != "" && fits(t)) { return t.into() }
+        if let Some(t) = (0..d.len().min(9)).rev().map(|p| format!("{num:.p$}")).find(|t| !t.trim_matches(['-', '0', '.']).is_empty() && fits(t)) { return t.into() }
     }
     let n = (1..256).take_while(|n| fits(&"#".repeat(*n))).last().unwrap_or(1);
     "#".repeat(n).into()
@@ -398,7 +397,6 @@ mod tests {
         std::fs::write(&p, "이름,값,비고\n가나다,\"1,200\",Hello\n,30,\"둘째\n줄\"\n").unwrap();
         let m = open(p.to_str().unwrap()).unwrap();
         let s = Sheet::load(&m, 0).unwrap();
-        close(m.id);
         std::fs::remove_file(&p).unwrap();
         assert_eq!(s.cell(1, 0).unwrap().text, "가나다");
         assert_eq!((s.cell(1, 1).unwrap().num, s.cell(2, 0).is_none(), s.cell(9, 0).is_none()), (Some(1200.0), true, true));
@@ -406,6 +404,14 @@ mod tests {
         assert_eq!(s.find("hEL"), [(1, 2)]);
         assert_eq!(s.find("나"), [(1, 0)]);
         assert_eq!(s.copy([1, 0, 2, 2]), "가나다\t1,200\tHello\n\t30\t\"둘째\n줄\"");
+    }
+
+    #[test]
+    fn failures_say_why() {
+        let sample = |n: &str| open(&format!("{}/../tests/samples/{n}", env!("CARGO_MANIFEST_DIR"))).err().unwrap();
+        assert!(sample("보고서.docx").contains("엑셀과 CSV만"));
+        let (gone, locked) = (sample("없는 파일.xlsx"), sample("잠금2010.xlsx"));
+        assert!(!gone.contains("엑셀과 CSV만") && locked.contains("암호"), "{gone} / {locked}");
     }
 
     #[test]
