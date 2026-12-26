@@ -120,6 +120,9 @@ export async function frame(el, { side, fit = 'width', unit = '쪽', tools = '',
   const scrollTo = (y, smooth = true) => {
     const top = clamp(y * z, 0, sc.scrollHeight - sc.clientHeight);
     aim = smooth && !calm.matches && Math.abs(top - sc.scrollTop) > 1 ? y : null;
+    // 먼 곳은 바로 앞까지 건너뛰고 마지막만 미끄러진다. 끝까지 미끄러지면 긴 문서에서 1초 넘게 걸린다.
+    const far = top - sc.scrollTop;
+    if (aim != null && Math.abs(far) > sc.clientHeight * 1.5) sc.scrollTop = top - Math.sign(far) * 240;
     sc.scrollTo({ top, behavior: aim != null ? 'smooth' : 'auto' });
     return top;
   };

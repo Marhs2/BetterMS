@@ -33,6 +33,7 @@ const COMPAT: u16 = 30;
 const PARA: u16 = 66;
 const TEXT: u16 = 67;
 const RUNS: u16 = 68;
+const LINES: u16 = 69;
 const RANGES: u16 = 70;
 const CTRL: u16 = 71;
 const LIST: u16 = 72;
@@ -498,6 +499,7 @@ impl Reader {
         // 형광펜: (시작, 끝, 색)
         let pens: Vec<(usize, usize, u32)> = find(RANGES).chunks_exact(12).map(|b| (Cur(b).u32() as usize, Cur(&b[4..]).u32() as usize, Cur(&b[8..]).u32())).filter(|t| t.2 >> 24 == 2).map(|t| (t.0, t.1, rgb(t.2))).take(1000).collect();
         p.end = shapes.last().map_or(0, |s| s.1);
+        p.lines = find(LINES).chunks_exact(36).map(|b| Cur(&b[4..]).i32() as i32).collect();
 
         let mut ctrls = split(kids).filter(|k| k.0.tag == CTRL);
         let (mut chr, mut pen) = (shapes.first().map_or(0, |s| s.1), None);
@@ -551,6 +553,7 @@ impl Reader {
             let paras = self.lists(&kids[i + 1..]).into_iter().next().map(|l| l.1).unwrap_or_default();
             p.runs.push((p.end, Item::Note(Box::new(Note { kind: 2, num: Num::default(), paras }))));
         }
+        p.link();
         p
     }
 
@@ -879,7 +882,7 @@ fn para_pr(c: &mut Cur) -> ParaPr {
     ParaPr {
         align: (a >> 2 & 7) as u8, line: (line.0, if line.0 == 0 { line.1 * 2.0 } else { line.1 }), left, right, indent, before, after, tab, num, border, inset,
         head: (a >> 23 & 3) as u8, level: ((a >> 25 & 7) as usize).max(tail).min(9), by_char: a & 1 << 7 != 0,
-        keep_next: a & 1 << 17 != 0, keep_lines: a & 1 << 18 != 0, page_before: a & 1 << 19 != 0,
+        no_orphan: a & 1 << 16 != 0, keep_next: a & 1 << 17 != 0, keep_lines: a & 1 << 18 != 0, page_before: a & 1 << 19 != 0,
     }
 }
 

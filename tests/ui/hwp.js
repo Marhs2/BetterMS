@@ -52,6 +52,27 @@ module.exports = {
     t.deepEqual(await lines(), was);
   },
 
+  async '한글이 나눈 쪽보다 조금 넘치면 줄여 넣고 많이 넘치면 그대로 둔다'(t) {
+    const text = n => '<div class="p" style="line-height:20px;font-size:14px">글</div>'.repeat(n);
+    let html, pages;
+    await t.ctx.route('**/api/open', async r => {
+      const a = await r.fetch(), v = await a.json();
+      Object.assign(v.sections[0], { h: 1000, mt: 100, mb: 100, hf: {}, html, pages });
+      v.sections.length = 1;
+      await r.fulfill({ response: a, json: v });
+    });
+    const see = async (...a) => {
+      [html, pages] = a;
+      const p = await t.open(t.sample('공문.hwpx'));
+      return p.evaluate(() => [document.querySelectorAll('.pg:not(.front)').length, document.querySelectorAll('.body > [style*=zoom]').length > 0]);
+    };
+    t.deepEqual(await see(text(40), 1), [1, false]);
+    t.deepEqual(await see(text(42), 1), [1, true]);
+    t.deepEqual(await see(text(42), null), [2, false]);
+    t.deepEqual(await see(text(60), 1), [2, false]);
+    t.deepEqual(await see(text(42) + '<div class="break" data-at="1"></div>' + text(3), 2), [2, true]);
+  },
+
   async '열 수 없는 한글 파일은 까닭을 말한다'(t) {
     const p = await t.open(t.file('옛날.hwp', 'HWP Document File V3.00 \x1a\x01\x02\x03\x04\x05'));
     t.match(await p.locator('.view.cur').textContent(), /한글 97 이전 형식/);

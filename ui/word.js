@@ -389,6 +389,7 @@ function layoutPages(root, v, { on, two, read, print } = {}) {
     const body = document.createElement('div');
     body.className = 'body';
     body.style.cssText = `column-count:${per};column-height:${ch}px;row-gap:${step - ch}px;column-wrap:wrap;column-gap:${between}px;column-fill:auto`;
+    if (v.kind === 'hwp') body.style.orphans = body.style.widows = 1;
     body.innerHTML = s.html;
     // 배치가 달라져도 같은 문단을 찾을 수 있게 번호를 매긴다.
     for (const p of body.querySelectorAll('.p')) p.k = k++;
@@ -403,6 +404,7 @@ function layoutPages(root, v, { on, two, read, print } = {}) {
 
     const { top, left } = body.getBoundingClientRect(), half = left + cw + between / 2;
     const slot = r => Math.max(0, Math.floor((r.top - top) / step)) * per + (two && r.left > half ? 1 : 0) - skip;
+    if (s.pages) fit(body, s.pages, r => Math.floor((r.top - top) / step) * per + (two && r.left > half ? 1 : 0), y => ((y - top) % step) / ch);
     const end = lastRect(body), rows = Math.max(1, Math.ceil((body.offsetHeight - 1) / step), end ? Math.floor((end.bottom - 2 - top) / step) + 1 : 1);
     const right = two && end && end.left > half && Math.floor((end.bottom - 2 - top) / step) + 1 >= rows;
     const count = Math.max(1, two ? rows * 2 - (right ? 0 : 1) - skip : rows);
@@ -742,6 +744,37 @@ function tabStops(root) {
     for (const [t, w, l] of todo) {
       t.style.width = Math.max(4, w - .5) + 'px';
       if (l) t.classList.add(l === 'dot' || l === 'middleDot' ? 'dot' : 'line');
+    }
+  }
+}
+
+/**
+ * 한글이 나눈 쪽보다 조금 넘치는 곳은 그만큼 줄여 제 쪽에 넣는다. 글꼴이 없어 줄이 늘면 몇 줄만 든 쪽이 끼어들기 때문이다.
+ * pages: 한글의 쪽 수, slot: 자리 → 몇 번째 쪽, part: 세로 자리 → 쪽의 얼마까지 왔는지
+ */
+function fit(body, pages, slot, part) {
+  let segs = [{ at: 0, els: [], z: 1 }];
+  for (const e of body.children) {
+    if (e.dataset.at) segs.push({ at: +e.dataset.at, els: [], z: 1 });
+    else segs.at(-1).els.push(e);
+  }
+  segs.forEach((s, i) => { s.want = (segs[i + 1]?.at ?? pages) - s.at; });
+  segs = segs.filter(s => s.want > 0 && s.els.length && !s.els.some(e => e.matches('.cols, .notes')));
+  for (let n = 0; n < 6; n++) {
+    segs = segs.filter(s => {
+      if (n && s.z === 1) return false;
+      const a = s.els[0].getClientRects()[0], b = s.els.at(-1), z = [...b.getClientRects()].at(-1);
+      if (!a || !z) return false;
+      const last = { top: Math.max(z.top, z.bottom - 2), left: z.left }, over = slot(last) - slot({ top: a.top + 3, left: a.left });
+      s.used = over + part(last.top);
+      return over >= s.want;
+    });
+    if (!segs.length) return;
+    for (const s of segs) {
+      // 통째로 밀린 표나 그림이 있으면 넘친 양을 알 수 없어 조금씩 줄여 본다.
+      s.z *= Math.max(.97, s.want / s.used * .995);
+      if (n === 5 || s.z < .86 || s.used > s.want + 1) s.z = 1;
+      for (const e of s.els) e.style.zoom = s.z === 1 ? '' : s.z;
     }
   }
 }

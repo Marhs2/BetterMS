@@ -274,6 +274,19 @@ module.exports = {
     await p.mouse.move(620, 410);
     await off(false);
   },
+  async '긴 문서의 맨 끝과 맨 앞으로 바로 간다'(t) {
+    const p = await t.open(t.sample('보고서.docx'));
+    await p.locator('.scroll').focus();
+    for (const [key, end] of [['End', true], ['Home', false]]) {
+      const ms = await p.evaluate(([key, end]) => new Promise(done => {
+        const s = document.querySelector('.scroll'), t0 = performance.now(), there = () => end ? s.scrollTop + s.clientHeight > s.scrollHeight - 2 : s.scrollTop < 2;
+        s.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+        const look = () => there() ? done(performance.now() - t0) : requestAnimationFrame(look);
+        look();
+      }), [key, end]);
+      t.ok(ms < 600, `${key} ${ms}ms`);
+    }
+  },
   async '확대한 그림을 끌어서 옮기고 두 번 눌러 크기를 바꾼다'(t) {
     const src = await open(t), f = require('path').join(t.dir, '그림.png');
     await src.screenshot({ path: f });

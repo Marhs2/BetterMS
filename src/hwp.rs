@@ -110,6 +110,8 @@ pub struct ParaPr {
     pub inset: [f64; 4],
     pub keep_next: bool,
     pub keep_lines: bool,
+    /// 외톨이줄 보호
+    pub no_orphan: bool,
     pub page_before: bool,
     /// 한글을 글자 단위로 줄바꿈하는지. 아니면 어절 단위다.
     pub by_char: bool,
@@ -119,7 +121,7 @@ impl Default for ParaPr {
     fn default() -> ParaPr {
         ParaPr {
             align: 0, line: (0, 160.0), left: 0.0, right: 0.0, indent: 0.0, before: 0.0, after: 0.0, tab: 0, head: 0, num: 0, level: 0,
-            border: 0, inset: [0.0; 4], keep_next: false, keep_lines: false, page_before: false, by_char: true,
+            border: 0, inset: [0.0; 4], keep_next: false, keep_lines: false, no_orphan: false, page_before: false, by_char: true,
         }
     }
 }
@@ -194,6 +196,27 @@ pub struct Para {
     pub runs: Vec<(u32, Item)>,
     /// 문단 끝의 글자 모양. 빈 줄의 높이를 정한다.
     pub end: u32,
+    /// 한글이 저장해 둔 줄마다의 세로 자리(쪽 본문의 위 끝부터).
+    pub lines: Vec<i32>,
+}
+
+impl Para {
+    /// 연결된 글상자: 파일에는 글이 첫 상자에 모두 들어 있다. 줄의 자리가 처음으로 돌아간 곳부터 다음 빈 상자로 옮긴다.
+    pub fn link(&mut self) {
+        let mut boxes: Vec<_> = self.runs.iter_mut().filter_map(|r| match &mut r.1 {
+            Item::Obj(b) => match &mut b.what { What::Shape(s) => s.text.as_mut(), _ => None },
+            _ => None,
+        }).collect();
+        for i in 1..boxes.len() {
+            let (from, to) = boxes.split_at_mut(i);
+            let from = &mut from[i - 1].paras;
+            let cut = from.windows(2).position(|w| matches!((w[0].lines.last(), w[1].lines.first()), (Some(a), Some(b)) if b < a));
+            let next = to.iter_mut().find(|t| t.paras.iter().all(|p| p.runs.is_empty() && p.lines.is_empty()));
+            if let (Some(k), Some(next)) = (cut, next) {
+                next.paras = from.split_off(k + 1);
+            }
+        }
+    }
 }
 
 pub enum Item {
@@ -503,8 +526,11 @@ impl Line {
             8..=11 => "double",
             _ => "solid",
         };
-        let w = self.w.clamp(if kind == "double" { 3.0 } else { 0.4 }, 30.0);
-        Some(format!("{w:.2}px {kind} {}", hex(self.color)))
+        Some(format!("{:.2}px {kind} {}", self.width(), hex(self.color)))
+    }
+
+    fn width(&self) -> f64 {
+        self.w.clamp(if matches!(self.kind, 8..=11) { 3.0 } else { 0.4 }, 30.0)
     }
 }
 
@@ -582,10 +608,10 @@ impl<'a> Render<'a> {
                 }
                 hf.insert(name("default"), json!(odd));
             }
-            let html = self.flow(paras, &mut cols);
+            let (html, pages) = self.flow(paras, &mut cols);
             out.push(json!({
                 "w": w, "h": h, "mt": g.mt - g.lead, "mb": g.mb - g.lead, "ml": g.ml, "mr": g.mr, "hd": g.hd, "ft": g.ft,
-                "titlePg": hide != s.rest, "start": start, "hf": hf, "html": html,
+                "titlePg": hide != s.rest, "start": start, "hf": hf, "html": html, "pages": pages,
             }));
         }
     }
@@ -658,14 +684,24 @@ impl<'a> Render<'a> {
     }
 
     /// 본문. 단 수가 바뀌는 곳마다 다단 상자를 새로 연다.
-    fn flow(&self, paras: &'a [Para], cols: &mut Cols) -> String {
+    fn flow(&self, paras: &'a [Para], cols: &mut Cols) -> (String, Option<usize>) {
         let g = self.geo.get();
         let full = g.w - g.ml - g.mr;
         let mut o = String::new();
         let mut open = false;
+        // 한글이 나눈 쪽: 지금까지의 쪽 수와 마지막 줄의 자리. 화면은 이것으로 넘친 쪽을 알아본다.
+        let (mut at, mut low) = (0, None);
         for (i, p) in paras.iter().enumerate() {
             let next = p.runs.iter().rev().find_map(|r| if let Item::Cols(c) = &r.1 { Some(c) } else { None });
-            let page = self.turns(p);
+            let forced = self.turns(p);
+            let turned = !forced && cols.n < 2 && next.is_none() && self.turned(paras, i, low);
+            // 글 사이에 놓인 표는 앞쪽에서 시작했을 수 있고, 쪽 맨 위가 아닌 문단은 앞쪽에서 넘어온 표의 뒤를 잇는다.
+            let top = p.lines.first().is_some_and(|v| px(*v as f64 - self.para_pr(p).before) < 16.0);
+            let page = forced || turned && top && !p.runs.iter().any(|r| matches!(&r.1, Item::Obj(b) if !b.inline && matches!(b.what, What::Table(_))));
+            at += ((forced || turned) && i > 0) as usize;
+            let mark = format!("<div class=\"break\" data-at=\"{at}\"></div>");
+            at += p.lines.windows(2).filter(|w| w[1] < w[0]).count();
+            low = p.lines.last().copied().or(low.filter(|_| !page));
             if next.is_some_and(|c| c != cols) || p.brk & 2 != 0 || i == 0 || (page && cols.n > 1) {
                 if open {
                     o += "</div>";
@@ -675,7 +711,7 @@ impl<'a> Render<'a> {
                 }
                 open = cols.n > 1;
                 if page {
-                    o += "<div class=\"break\"></div>";
+                    o += &mark;
                 }
                 if open {
                     // shortcut: 단의 너비가 서로 달라도 같게 나눈다. CSS 다단에는 단마다 다른 너비가 없다.
@@ -683,7 +719,7 @@ impl<'a> Render<'a> {
                     let _ = write!(o, "<div class=\"cols\" style=\"columns:{};column-gap:{:.1}px;column-fill:{};{rule}\">", cols.n, px(cols.gap), if cols.balance { "balance" } else { "auto" });
                 }
             } else if page || p.brk & 8 != 0 {
-                o += "<div class=\"break\"></div>";
+                o += &mark;
             }
             let n = cols.n.max(1) as f64;
             let cx = Cx { w: ((full - px(cols.gap) * (n - 1.0)) / n).max(20.0), deep: 0, boxed: false, band: None };
@@ -692,7 +728,17 @@ impl<'a> Render<'a> {
         if open {
             o += "</div>";
         }
-        o
+        (o, low.map(|_| at + 1))
+    }
+
+    /// 한글이 저장해 둔 줄의 자리로 보아 앞 문단과 다른 쪽에서 시작하는지. `low`는 앞 문단의 마지막 줄.
+    fn turned(&self, paras: &[Para], i: usize, low: Option<i32>) -> bool {
+        let (Some(low), Some(&at)) = (low, paras[i].lines.first()) else { return false };
+        let g = self.geo.get();
+        // 다른 프로그램이 끼워 넣은 문단은 자리가 0이라, 그 뒤의 자리가 앞쪽에서 이어지면 믿지 않는다.
+        at < low
+            && paras[i..].iter().flat_map(|p| &p.lines).find(|v| **v != at).is_none_or(|v| *v < low)
+            && (px(low as f64) > (g.h - g.mt - g.mb) / 2.0 || paras[i.max(1) - 1..=i].iter().flat_map(|p| &p.runs).any(|r| matches!(r.1, Item::Obj(_))))
     }
 
     pub fn blocks(&self, paras: &[Para], cx: Cx) -> String {
@@ -859,6 +905,11 @@ impl<'a> Render<'a> {
                 }
             }
         }
+        // 문단의 글꼴이 글자의 글꼴과 다르면 기준선이 어긋나 줄마다 조금씩 높아진다.
+        let first_run = p.runs.iter().find(|r| matches!(r.1, Item::Text(_) | Item::Num(_))).map_or(p.end, |r| r.0);
+        if !self.chr(first_run).space {
+            css += "font-family:hwp;";
+        }
         let _ = write!(css, "line-height:{line};font-size:{small:.2}px;text-align:");
         css += match pr.align {
             1 => "left;",
@@ -876,6 +927,9 @@ impl<'a> Render<'a> {
         }
         if pr.keep_next {
             css += "break-after:avoid;";
+        }
+        if pr.no_orphan {
+            css += "orphans:2;widows:2;";
         }
         if pr.keep_lines {
             css += "break-inside:avoid;";
@@ -1349,7 +1403,7 @@ impl<'a> Render<'a> {
                 match &b.cap {
                     None => format!("<span class=\"{class}\" style=\"{size}{reset}{css}\"{data}>{body}</span>"),
                     Some((side, gap, paras)) => {
-                        let cap = format!("<span style=\"display:block;margin:{0:.1}px 0\">{1}</span>", px(*gap).max(0.0), self.blocks(paras, Cx { w: px(b.w), boxed: true, ..cx }));
+                        let cap = format!("<span style=\"display:block;margin-{}:{:.1}px\">{}</span>", if *side == 2 { "bottom" } else { "top" }, px(*gap).max(0.0), self.blocks(paras, Cx { w: px(b.w), boxed: true, ..cx }));
                         let pic = format!("<span class=\"im\" style=\"display:block;{size}\">{body}</span>");
                         let both = if *side == 2 { cap + &pic } else { pic + &cap };
                         format!("<span class=\"{class}\" style=\"width:{:.1}px;{reset}{css}\"{data}>{both}</span>", px(b.w))
@@ -1382,7 +1436,7 @@ impl<'a> Render<'a> {
         let _ = write!(o, "<table class=\"wt\" style=\"width:{:.1}px;{sep}{keep}{css}\">", widths.iter().sum::<f64>());
         if let Some((side, gap, paras)) = &b.cap {
             let html = self.blocks(paras, Cx { w: px(b.w), boxed: true, deep: cx.deep + 1, ..cx });
-            let _ = write!(o, "<caption style=\"caption-side:{};padding:{1:.1}px 0\">{html}</caption>", if *side == 2 { "top" } else { "bottom" }, px(*gap).max(0.0));
+            let _ = write!(o, "<caption style=\"caption-side:{};padding-{}:{:.1}px\">{html}</caption>", if *side == 2 { "top" } else { "bottom" }, if *side == 2 { "bottom" } else { "top" }, px(*gap).max(0.0));
         }
         *o += "<colgroup>";
         for w in &widths {
@@ -1449,7 +1503,12 @@ impl<'a> Render<'a> {
                 b.side[i] = z.side[i];
             }
         }
-        let p = c.pad.map(|v| px(v).max(0.0));
+        // 한글은 테두리를 칸의 크기에 넣지 않는다. 브라우저가 더하는 굵기(맞붙은 칸끼리는 절반씩)를 여백에서 뺀다.
+        let share = if px(t.gap) > 0.5 { 1.0 } else { 0.5 };
+        let mut p = c.pad.map(|v| px(v).max(0.0));
+        for (p, l) in p.iter_mut().zip(&b.side).filter(|(_, l)| l.kind != 0) {
+            *p = (*p - l.width().max(1.0) * share).max(0.0);
+        }
         let mut css = b.back() + &sides(&b.side);
         let _ = write!(css, "padding:{:.1}px {:.1}px {:.1}px {:.1}px;", p[2], p[1], p[3], p[0]);
         css += ["", "vertical-align:middle;", "vertical-align:bottom;"][c.valign.min(2) as usize];
@@ -1671,6 +1730,35 @@ mod tests {
 
     fn text(s: &str) -> Para {
         Para { runs: vec![(0, Item::Text(s.into()))], ..Para::default() }
+    }
+
+    #[test]
+    fn pages_break_where_hwp_broke_them() {
+        let html = |tops: &[&[i32]]| {
+            let paras = tops.iter().map(|l| Para { lines: l.to_vec(), ..text("글") }).collect();
+            let v = view(&Doc { sections: vec![Section { paras, ..Section::default() }], ..Doc::default() }).unwrap();
+            let s = &v["sections"][0];
+            (s["html"].as_str().unwrap().split("data-at=\"").skip(1).map(|p| p[..1].to_string()).collect::<Vec<_>>().join(","), s["pages"].clone())
+        };
+        assert_eq!(html(&[&[0], &[60000], &[0], &[2000]]), ("1".into(), json!(2)));
+        // 쪽을 넘어 이어진 문단은 나누지 않고 쪽만 센다.
+        assert_eq!(html(&[&[0], &[60000, 0], &[2000, 60000], &[0]]), ("2".into(), json!(3)));
+        // 다른 프로그램이 끼워 넣어 자리가 0인 문단, 줄 배치가 없는 문서
+        assert_eq!(html(&[&[0], &[50000], &[0], &[52000]]), ("".into(), json!(1)));
+        assert_eq!(html(&[&[], &[]]), ("".into(), json!(null)));
+    }
+
+    #[test]
+    fn text_flows_into_the_linked_box() {
+        let of = |paras: Vec<Para>| (0, Item::Obj(Box::new(Obj { what: What::Shape(Box::new(Shape { text: Some(hwpdraw::Text { paras, ..Default::default() }), ..Default::default() })), ..Obj::default() })));
+        let line = |s: &str, v: i32| Para { lines: vec![v], ..text(s) };
+        let mut p = Para { runs: vec![of(vec![line("가", 0), line("나", 900), line("다", 0), line("라", 900), line("마", 0)]), of(vec![Para::default()]), of(vec![Para::default()])], ..Para::default() };
+        p.link();
+        let got: Vec<usize> = p.runs.iter().map(|r| match &r.1 {
+            Item::Obj(b) => match &b.what { What::Shape(s) => s.text.as_ref().map_or(0, |t| t.paras.len()), _ => 0 },
+            _ => 0,
+        }).collect();
+        assert_eq!(got, [2, 2, 1]);
     }
 
     #[test]

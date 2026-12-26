@@ -63,7 +63,7 @@ fn part(pkg: &Package, path: &str) -> Res<String> {
 fn tree(xml: &str) -> Res<El> {
     let mut rd = quick_xml::Reader::from_str(xml);
     let mut stack = vec![El::default()];
-    // 한글이 저장해 둔 줄 배치는 쓰지 않는다. 양이 많아 담지도 않는다.
+    // 한글이 저장해 둔 줄 배치는 양이 많아 줄마다의 세로 자리만 문단의 글로 적어 둔다.
     let mut skip = 0;
     let shut = |stack: &mut Vec<El>| {
         if stack.len() > 1 {
@@ -85,6 +85,13 @@ fn tree(xml: &str) -> Res<El> {
         let ev = rd.read_event().map_err(|_| "파일이 손상되었을 수 있습니다.")?;
         match ev {
             Event::Start(s) if skip > 0 || s.local_name().as_ref() == "linesegarray" => skip += 1,
+            Event::Empty(s) if skip == 1 => {
+                if let Some(v) = s.attributes().flatten().find(|a| a.key.as_ref() == "vertpos") {
+                    let p = stack.last_mut().unwrap();
+                    p.text.push(' ');
+                    p.text += &v.value;
+                }
+            }
             Event::End(_) if skip > 0 => skip -= 1,
             Event::Eof => break,
             _ if skip > 0 => {}
@@ -271,6 +278,7 @@ impl Reader<'_> {
         }
         let brk = e.c("breakSetting");
         p.by_char = brk.and_then(|b| b.a("breakNonLatinWord")) != Some("BREAK_WORD");
+        p.no_orphan = yes(brk, "widowOrphan");
         (p.keep_next, p.keep_lines, p.page_before) = (yes(brk, "keepWithNext"), yes(brk, "keepLines"), yes(brk, "pageBreakBefore"));
         if let Some(b) = e.c("border") {
             p.border = id(b, "borderFillIDRef");
@@ -291,6 +299,7 @@ impl Reader<'_> {
 
     fn para(&self, e: &El) -> Para {
         let mut p = Para { shape: id(e, "paraPrIDRef"), style: id(e, "styleIDRef"), ..Para::default() };
+        p.lines = e.text.split_whitespace().filter_map(|v| v.parse().ok()).collect();
         p.brk = (yes(Some(e), "pageBreak") as u8 * 4) | (yes(Some(e), "columnBreak") as u8 * 8);
         for r in e.cs("run") {
             let chr = id(r, "charPrIDRef");
@@ -299,6 +308,7 @@ impl Reader<'_> {
                 self.item(k, chr, &mut p.runs);
             }
         }
+        p.link();
         p
     }
 

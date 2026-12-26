@@ -374,7 +374,8 @@ fn unlock(bytes: Vec<u8>, password: Option<&str>) -> Res<Vec<u8>> {
     let o = ole::Ole::open(bytes).ok_or(crypt::BROKEN)?;
     let data = o.read("EncryptedPackage").ok_or("확장자와 달리 옛 형식으로 저장된 파일입니다. Office에서 새 형식으로 다시 저장해 주세요.")?;
     let info = o.read("EncryptionInfo").ok_or(crypt::UNKNOWN)?;
-    crypt::open(&info, &data, password.ok_or(LOCKED)?)
+    // Excel은 구조만 보호한 통합 문서를 정해진 암호로 잠근다. Office는 이 암호를 묻지 않는다.
+    crypt::open(&info, &data, password.unwrap_or("VelvetSweatshop")).map_err(|e| if password.is_none() && e == crypt::WRONG { LOCKED.into() } else { e })
 }
 
 /// 한국어 Excel의 CSV는 대개 CP949다.
@@ -386,6 +387,11 @@ fn decode(b: &[u8]) -> (Cow<'_, str>, &'static str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_default_excel_password_is_not_asked() {
+        assert!(unlock(include_bytes!("../tests/samples/잠금기본암호.xlsx").to_vec(), None).unwrap().starts_with(b"PK"));
+    }
 
     #[test]
     fn locked_office_files() {
