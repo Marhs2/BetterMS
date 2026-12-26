@@ -167,6 +167,16 @@ pub struct Sheet {
     pub count: [u32; 2],
     /// 자료가 있는 마지막 행과 열
     pub used: [u32; 2],
+    /// 엑셀 한도를 넘어 다 보이지 못한 CSV일 때 알릴 말
+    pub cut: String,
+}
+
+fn cut(rows: u64, cols: u64) -> String {
+    match (rows > 1 << 20, cols > 1 << 14) {
+        (true, _) => format!("{}행 중 1,048,576행까지만 표시", crate::number(rows as f64)),
+        (_, true) => format!("{}열 중 16,384열까지만 표시", crate::number(cols as f64)),
+        _ => String::new(),
+    }
 }
 
 /// 그릴 칸 하나
@@ -255,7 +265,7 @@ impl Sheet {
             merges: list("merges").iter().map(|m| [0, 1, 2, 3].map(|i| n(&m[i]) as u32)).collect(),
             freeze: [n(&v["freeze"][0]) as u32, n(&v["freeze"][1]) as u32], grid: v["grid"] == true,
             // 표보다 조금 넓게 빈 칸을 보인다.
-            count: [(used[0] + 41).clamp(80, 1 << 20), (used[1] + 11).clamp(40, 1 << 14)], used };
+            count: [(used[0] + 41).clamp(80, 1 << 20), (used[1] + 11).clamp(40, 1 << 14)], used, cut: cut(n(&v["csv"]["rows"]) as u64, n(&v["csv"]["cols"]) as u64) };
         if s.looks.is_empty() { s.looks.push(Look::default()) }
         for p in parts {
             for (r, row) in serde_json::from_slice::<Vec<(u32, Vec<Item>)>>(p).map_err(bad)? {
@@ -398,7 +408,8 @@ mod tests {
         let m = open(p.to_str().unwrap()).unwrap();
         let s = Sheet::load(&m, 0).unwrap();
         std::fs::remove_file(&p).unwrap();
-        assert_eq!(s.cell(1, 0).unwrap().text, "가나다");
+        assert_eq!((s.cell(1, 0).unwrap().text, s.cut.as_str()), ("가나다", ""));
+        assert_eq!((cut(1 << 20, 1 << 14), cut(1_130_000, 2)), (String::new(), "1,130,000행 중 1,048,576행까지만 표시".into()));
         assert_eq!((s.cell(1, 1).unwrap().num, s.cell(2, 0).is_none(), s.cell(9, 0).is_none()), (Some(1200.0), true, true));
         assert_eq!(s.tally([0, 0, 9, 9]), (8, 2, 1230.0));
         assert_eq!(s.find("hEL"), [(1, 2)]);

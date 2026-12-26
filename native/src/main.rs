@@ -452,6 +452,7 @@ impl Shell {
         });
         div().flex().flex_none().items_center().h(px(40.0)).px(px(6.0)).bg(rgba(t.surface)).border_t_1().border_color(rgba(t.line))
             .child(div().id("tabs").flex().flex_1().min_w_0().overflow_x_scroll().children(tabs))
+            .child(div().flex_none().px(px(12.0)).text_size(px(13.0)).text_color(rgba(if self.dark { 0xff9d92ff } else { 0xb3261eff })).children(self.sheet.as_ref().map(|s| s.cut.clone())))
             .child(div().flex_none().px(px(12.0)).text_size(px(13.0)).text_color(rgba(t.ink2)).child(self.tally.clone()))
             .child(self.button("out", "−").on_click(cx.listener(|s, _, _, cx| s.set_zoom(s.zoom / 1.1, [0.0; 2], cx))))
             .child(self.button("zoom", format!("{:.0}%", self.zoom * 100.0)).w(px(56.0)).on_click(cx.listener(|s, _, _, cx| s.set_zoom(1.0, [0.0; 2], cx))))
