@@ -98,6 +98,14 @@ if (@(Get-Process betterms).Count -ne 1) { Fail '창이 하나여야 한다' }
 $app.Refresh()
 $web = (Get-Process msedgewebview2 | Measure-Object PrivateMemorySize64 -Sum).Sum
 "측정: exe $([math]::Round((Get-Item $exe).Length / 1MB, 1))MB, 문서 4개를 연 메모리 엔진 $([math]::Round($app.PrivateMemorySize64 / 1MB))MB + 화면 $([math]::Round($web / 1MB))MB"
+# 창을 내리면 화면(WebView2)이 메모리를 내놓고, 되돌리면 그대로 이어진다.
+function Held { [math]::Round((Get-Process msedgewebview2 | Measure-Object WorkingSet64 -Sum).Sum / 1MB) }
+$held = Held
+[Win.Api]::ShowWindow($app.MainWindowHandle, 6) | Out-Null
+Start-Sleep 8
+"측정: 화면이 쥔 메모리 ${held}MB, 창을 내린 뒤 $(Held)MB"
+[Win.Api]::ShowWindow($app.MainWindowHandle, 9) | Out-Null
+Start-Sleep 1
 
 # 마지막에 연 PDF 안에 초점이 있어도 앱 단축키가 듣는다.
 Keys '^{TAB}'
