@@ -41,5 +41,3 @@ Windows에서 [Rust](https://rustup.rs)(MSVC)와 [Bun](https://bun.sh)을 설치
 cargo test
 bunx --bun @tauri-apps/cli@2 build
 ```
-
-글꼴과 도형 정의의 출처는 [THIRD_PARTY.md](THIRD_PARTY.md)에 있습니다.
