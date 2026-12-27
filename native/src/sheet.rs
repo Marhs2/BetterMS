@@ -424,9 +424,9 @@ mod tests {
             let ts = Arc::new(gpui::TextSystem::new(gpui_platform::bench_text_system()));
             crate::load(&format!("{}/../tests/samples/{n}", env!("CARGO_MANIFEST_DIR")), crate::page::Maker::new(ts)).err().unwrap()
         };
-        assert!(sample("보고서.pdf").contains("PowerPoint만"));
+        assert!(sample("make.py").contains("PDF만"));
         let (gone, locked) = (sample("없는 파일.xlsx"), sample("잠금2010.xlsx"));
-        assert!(!gone.contains("PowerPoint만") && locked.contains("암호"), "{gone} / {locked}");
+        assert!(!gone.contains("PDF만") && locked.contains("암호"), "{gone} / {locked}");
     }
 
     #[test]

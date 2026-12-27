@@ -16,7 +16,10 @@ const SIDE: f32 = 40.0;
 pub struct Sight { pub zoom: f64, pub scroll: [f64; 2], pub room: [f64; 2] }
 
 /// 그려 둔 그림. `scale`은 그릴 때의 배율이다.
-pub struct Shot { pub scale: f32, pub image: Option<Arc<RenderImage>>, /** 버리면 그리기도 그만둔다 */ pub job: gpui::Task<()> }
+pub struct Shot { pub scale: f32, /** 크게 키운 PDF 쪽에서 그리려는 부분 */ pub area: [f32; 4], /** `image`가 담은 부분 */ pub at: [f32; 4], pub image: Option<Arc<RenderImage>>, /** 버리면 그리기도 그만둔다 */ pub job: gpui::Task<()> }
+
+/// 크게 키운 PDF 쪽에서 보이는 부분만 또렷하게 그린 그림의 번호
+pub const SHARP: u32 = 1 << 31;
 
 impl Doc {
     /// 모든 쪽을 담는 크기
@@ -118,6 +121,15 @@ impl Doc {
         })
     }
 
+    /// 쪽에서 화면에 보이는 부분: [x, y, 너비, 높이]
+    pub fn window(&self, page: usize, s: Sight) -> [f32; 4] {
+        let p = &self.pages[page];
+        let c = self.corner(p, s, self.size()[0]);
+        let cut = |i: usize, max: f32| { let a = (-c[i] / s.zoom).max(0.0) as f32; (a.min(max), (((s.room[i] - c[i]) / s.zoom) as f32).min(max)) };
+        let ((x, r), (y, b)) = (cut(0, p.w), cut(1, p.h));
+        [x, y, (r - x).max(0.0), (b - y).max(0.0)]
+    }
+
     /// 엔진에 든 그림 파일을 SVG 안에 옮겨 적는다. 화면 밖에서 그리려면 주소로는 읽지 못한다.
     pub fn svg(&self, i: u32) -> String {
         let (mut o, mut s) = (String::new(), self.pics[i as usize].as_str());
@@ -206,8 +218,10 @@ pub fn paint(d: &Doc, s: Sight, t: Theme, sel: [u32; 2], hits: &[(u32, u32)], on
             rects(false, window);
             for p in k.pics[s.pics.start as usize..s.pics.end as usize].iter().filter(|p| s.has(p.y + p.h / 2.0)) {
                 let Some(i) = shots.get(&p.src).and_then(|i| i.image.clone()) else { continue };
-                let at = area(sx + p.x * z, sy + p.y * z, p.w * z, p.h * z);
-                let _ = window.paint_image(at, at, Default::default(), i, 0, false);
+                // 화면의 점에 딱 맞춰야 글자가 번지지 않는다.
+                let mut put = |x: f32, y: f32, w: f32, h: f32, i| { let at = area(snap(sx + x * z), snap(sy + y * z), snap(w * z), snap(h * z)); let _ = window.paint_image(at, at, Default::default(), i, 0, false); };
+                put(p.x, p.y, p.w, p.h, i);
+                if let Some((t, i)) = shots.get(&(p.src | SHARP)).and_then(|t| Some((t, t.image.clone()?))) { put(t.at[0], t.at[1], t.at[2], t.at[3], i) }
             }
             rects(true, window);
             for l in d.lines(s) {
@@ -219,7 +233,7 @@ pub fn paint(d: &Doc, s: Sight, t: Theme, sel: [u32; 2], hits: &[(u32, u32)], on
                         window.paint_quad(fill(area(x + a * z, y, ((e - a) * z).max(if l.text.is_empty() { 5.0 } else { 0.0 }), l.h * z), rgba(color)));
                     };
                     let from = hits.partition_point(|h| h.1 <= l.text.start);
-                    for (i, h) in hits.iter().enumerate().skip(from).take_while(|h| h.1.0 < l.text.end) { band(h.0, h.1, if i == on { 0xffa726cc } else { 0xffe27acc }) }
+                    for (i, h) in hits.iter().enumerate().skip(from).take_while(|h| h.1.0 < l.text.end) { band(h.0, h.1, match (d.pdf.is_some(), i == on) { (true, true) => 0xff8f0073, (true, _) => 0xffd23366, (_, true) => 0xffa726cc, _ => 0xffe27acc }) }
                     if sel[0] < sel[1] && sel[0] <= l.text.start.max(l.text.end.saturating_sub(1)) && sel[1] > l.text.start { band(sel[0], sel[1], t.accent & !0xff | 0x40) }
                 }
                 let base = snap(y + l.base * z);

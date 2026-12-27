@@ -28,6 +28,10 @@ pub const WORD_DARK: Theme = Theme { desk: 0x1e2534ff, bar: 0x0f141dff, line: 0x
 pub const SHOW_LIGHT: Theme = Theme { desk: 0xf5e5dbff, bar: 0xecd0beff, line: 0xddc7b9ff, mark: 0xc4461dff, pick: 0xfee6d4ff, accent: 0xc4461dff, ..LIGHT };
 pub const SHOW_DARK: Theme = Theme { desk: 0x2d2725ff, bar: 0x1a1513ff, line: 0x534b4bff, mark: 0xe9a996ff, pick: 0x544238ff, accent: 0xc4461dff, ..DARK };
 
+/// PDF를 열었을 때
+pub const PDF_LIGHT: Theme = Theme { desk: 0xf3e3e5ff, bar: 0xe9cacfff, line: 0xdcc3c7ff, mark: 0xb0213bff, pick: 0xfcdfe3ff, accent: 0xb0213bff, ..LIGHT };
+pub const PDF_DARK: Theme = Theme { desk: 0x2c2627ff, bar: 0x191314ff, line: 0x524a4cff, mark: 0xeba5afff, pick: 0x53373cff, accent: 0xb0213bff, ..DARK };
+
 /// 한 화면을 그리는 데 필요한 것
 #[derive(Clone, Copy)]
 pub struct Frame {

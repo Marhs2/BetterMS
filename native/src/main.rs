@@ -1,4 +1,4 @@
-//! WebView2 없이 엑셀·CSV·Word·한글·PowerPoint를 보여 주는 시제품. 문서는 BetterMS 엔진이 읽고, 화면은 GPUI가 GPU로 그린다.
+//! WebView2 없이 엑셀·CSV·Word·한글·PowerPoint·PDF를 보여 주는 시제품. 문서는 BetterMS 엔진이 읽고, 화면은 GPUI가 GPU로 그린다.
 #![windows_subsystem = "windows"]
 
 mod art;
@@ -11,8 +11,8 @@ mod sheet;
 
 use field::Field;
 use gpui::{canvas, div, prelude::*, px, rgba, size, AnimationExt, App, Bounds, ClipboardItem, Context, Div, Entity, ExternalPaths, FocusHandle, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, PathPromptOptions, Pixels, Point, ScrollDelta, ScrollEvent, SharedString, Stateful, Task, TitlebarOptions, Window, WindowAppearance, WindowBounds, WindowControlArea, WindowOptions};
-use grid::{Frame, Theme, DARK, FONT, HEAD, LIGHT, SHOW_DARK, SHOW_LIGHT, WORD_DARK, WORD_LIGHT};
-use page::{Doc, Maker};
+use grid::{Frame, Theme, DARK, FONT, HEAD, LIGHT, PDF_DARK, PDF_LIGHT, SHOW_DARK, SHOW_LIGHT, WORD_DARK, WORD_LIGHT};
+use page::{pdf, Doc, Maker};
 use paper::{Shot, Sight};
 use sheet::{col_name, Meta, Sheet};
 use std::cell::RefCell;
@@ -24,6 +24,9 @@ use std::time::{Duration, Instant};
 /// 끌고 있는 것
 #[derive(Clone, Copy, PartialEq)]
 enum Drag { None, Cells, Cols, Rows, Text, Bar(usize, f64) }
+
+/// 통째로 그리는 PDF 쪽의 긴 변(점)
+const BIG: f32 = 3000.0;
 
 /// 연 문서
 enum Opened { Book(Meta, Sheet), Pages(Doc) }
@@ -37,7 +40,7 @@ fn load(path: &str, maker: Maker) -> Result<Opened, String> {
         ("book", _) => { let m = sheet::meta(&body)?; let first = Sheet::load(&m, m.active)?; Ok(Opened::Book(m, first)) }
         ("pages", _) => maker.open(body).map(Opened::Pages),
         ("slides", _) => maker.slides(body).map(Opened::Pages),
-        _ => { let _ = sheet::ask("/api/close", serde_json::json!({ "id": h.id })); Err("이 시제품은 엑셀, CSV, Word, 한글, PowerPoint만 엽니다.".into()) }
+        (kind, _) => { let _ = sheet::ask("/api/close", serde_json::json!({ "id": h.id })); if kind == "pdf" { pdf::open(path).map(Opened::Pages) } else { Err("이 시제품은 엑셀, CSV, Word, 한글, PowerPoint, PDF만 엽니다.".into()) } }
     }
 }
 
@@ -104,7 +107,7 @@ impl Shell {
     }
 
     fn theme(&self) -> Theme {
-        match (self.pages.is_some(), self.dark) { _ if self.pages.as_ref().is_some_and(|d| d.deck) => if self.dark { SHOW_DARK } else { SHOW_LIGHT }, (true, true) => WORD_DARK, (true, _) => WORD_LIGHT, (_, true) => DARK, _ => LIGHT }
+        match (self.pages.is_some(), self.dark) { _ if self.pages.as_ref().is_some_and(|d| d.deck) => if self.dark { SHOW_DARK } else { SHOW_LIGHT }, _ if self.pages.as_ref().is_some_and(|d| d.pdf.is_some()) => if self.dark { PDF_DARK } else { PDF_LIGHT }, (true, true) => WORD_DARK, (true, _) => WORD_LIGHT, (_, true) => DARK, _ => LIGHT }
     }
     /// 내용 앞에 놓인 머리글의 크기
     fn head(&self) -> [f64; 2] { if self.pages.is_some() { [0.0; 2] } else { HEAD } }
@@ -145,6 +148,20 @@ impl Shell {
                     }
                     Err(e) => { s.note = Some(e); cx.notify() }
                 }
+            });
+            // PDF는 쪽부터 보여 주고 글은 뒤에서 읽는다. 다른 문서를 열면 쪽 사이에서 멈춘다.
+            let Ok(Some((d, pdf))) = me.update(cx, |s, _| s.pages.clone().and_then(|d| { let p = d.pdf.clone()?; Some((d, p)) })) else { return };
+            let mut words = pdf::Words::default();
+            for (i, p) in d.pages.iter().enumerate() {
+                let (pdf, size) = (pdf.clone(), [p.w, p.h]);
+                words = cx.background_spawn(async move { words.read(&pdf, i, size); words }).await;
+            }
+            let _ = me.update(cx, |s, cx| {
+                s.pages = Some(Arc::new(words.onto(&d)));
+                // 글을 읽기 전에 찾던 말이 있으면 다시 찾는다.
+                s.asked.clear();
+                s.look_up(cx);
+                cx.notify();
             });
         });
     }
@@ -605,28 +622,41 @@ impl Shell {
     /// 보이는 그림을 화면에 놓일 크기로 뒤에서 그려 둔다.
     fn want_shots(&mut self, d: &Arc<Doc>, window: &mut Window, cx: &mut Context<Self>) {
         let seen = d.seen(self.sight());
-        let near = seen.start.saturating_sub(1)..(seen.end + 1).min(d.pages.len());
-        let want: HashMap<u32, [f32; 2]> = d.pics(near).collect();
-        self.clear_shots(|k| want.contains_key(&k), window);
         let scale = self.zoom as f32 * window.scale_factor();
-        for (k, [w, h]) in want {
+        let near = seen.start.saturating_sub(1)..(seen.end + 1).min(d.pages.len());
+        let mut want: HashMap<u32, [f32; 4]> = d.pics(near).map(|(k, [w, h])| (k, [0.0, 0.0, w, h])).collect();
+        // 크게 키운 PDF 쪽은 통째로 그리면 너무 커서, 흐린 것을 깔고 보이는 부분만 또렷하게 그린다.
+        for i in seen.filter(|i| d.pdf.is_some() && d.pages[*i].w.max(d.pages[*i].h) * scale > BIG) {
+            let [x, y, w, h] = d.window(i, self.sight());
+            let k = i as u32 | paper::SHARP;
+            let old = self.shots.borrow().get(&k).filter(|s| s.scale == scale && s.area[0] <= x && s.area[1] <= y && s.area[0] + s.area[2] >= x + w && s.area[1] + s.area[3] >= y + h).map(|s| s.area);
+            // 조금 밀어도 다시 그리지 않게 둘레를 넉넉히 잡고, 점에 맞춘다.
+            let grid = |n: f32| (n * scale).floor() / scale;
+            let (l, t) = (grid((x - w * 0.25).max(0.0)), grid((y - h * 0.25).max(0.0)));
+            want.insert(k, old.unwrap_or([l, t, grid(x + w * 1.25).min(d.pages[i].w) - l, grid(y + h * 1.25).min(d.pages[i].h) - t]));
+        }
+        self.clear_shots(|k| want.contains_key(&k), window);
+        for (k, area) in want {
+            let [_, _, w, h] = area;
             let mut shots = self.shots.borrow_mut();
-            let shot = shots.entry(k).or_insert(Shot { scale: 0.0, image: None, job: Task::ready(()) });
-            if shot.scale == scale || w < 0.5 || h < 0.5 { continue }
-            shot.scale = scale;
+            let shot = shots.entry(k).or_insert(Shot { scale: 0.0, area, at: area, image: None, job: Task::ready(()) });
+            if shot.scale == scale && shot.area == area || w < 0.5 || h < 0.5 { continue }
+            (shot.scale, shot.area) = (scale, area);
             let (d, svg) = (d.clone(), cx.svg_renderer());
-            let n = [w, h].map(|n| gpui::DevicePixels((n * scale).round().clamp(1.0, 4096.0) as i32));
+            // 두 변을 같은 비율로 줄여야 하는 것은 PDF뿐이다. SVG는 늘려서 맞춘다.
+            let less = if d.pdf.is_some() && k & paper::SHARP == 0 { (BIG / (w.max(h) * scale)).min(1.0) } else { 1.0 };
+            let n = [w, h].map(|n| gpui::DevicePixels((n * scale * less).round().clamp(1.0, if d.pdf.is_some() { 8192.0 } else { 4096.0 }) as i32));
             let work = cx.background_spawn(async move {
+                if let Some(p) = &d.pdf { return pdf::paint(p, (k & !paper::SHARP) as usize, area, n.map(|n| n.0 as u16)).map(Arc::new) }
                 let tree = svg.parse_svg(d.svg(k).as_bytes()).ok()?;
                 svg.render_parsed(&tree, gpui::SvgSize::ExactSize(size(n[0], n[1]))).ok()
             });
-            let same = Arc::downgrade(self.pages.as_ref().unwrap());
             shot.job = cx.spawn_in(window, async move |me, cx| {
                 let image = work.await;
                 let _ = me.update_in(cx, |s, window, cx| {
-                    // 그 사이에 다른 문서를 열었거나 배율이 바뀌었으면 버린다.
-                    if !s.pages.as_ref().is_some_and(|d| std::ptr::eq(Arc::as_ptr(d), same.as_ptr())) { return }
-                    if let Some(t) = s.shots.borrow_mut().get_mut(&k).filter(|t| t.scale == scale && image.is_some()) {
+                    // 그 사이에 다른 문서를 열었거나 배율이 바뀌었으면 이 일은 버려져 여기 오지 않는다.
+                    if let Some(t) = s.shots.borrow_mut().get_mut(&k).filter(|_| image.is_some()) {
+                        t.at = t.area;
                         if let Some(old) = std::mem::replace(&mut t.image, image) { let _ = window.drop_image(old); }
                     }
                     cx.notify();
@@ -681,7 +711,7 @@ impl Shell {
         let t = self.theme();
         let busy = self.note.as_deref().is_some_and(|n| n.ends_with("여는 중"));
         div().flex().flex_1().flex_col().items_center().justify_center().gap(px(14.0))
-            .child(div().text_size(px(20.0)).font_weight(FontWeight::BOLD).child(self.note.clone().unwrap_or("엑셀, CSV, Word, 한글, PowerPoint 파일을 여기에 놓으세요".into())))
+            .child(div().text_size(px(20.0)).font_weight(FontWeight::BOLD).child(self.note.clone().unwrap_or("엑셀, CSV, Word, 한글, PowerPoint, PDF 파일을 여기에 놓으세요".into())))
             .children((!busy).then(|| self.button("open", "파일 열기").h(px(36.0)).px(px(18.0)).bg(rgba(t.accent)).text_color(rgba(0xffffffff)).hover(|s| s.bg(rgba(0x0b6039ff)).text_color(rgba(0xffffffff))).on_click(cx.listener(|s, _, w, cx| s.pick_file(w, cx)))))
     }
 }

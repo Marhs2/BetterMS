@@ -14,6 +14,7 @@ use unicode_bidi::Level;
 use unicode_linebreak::linebreaks;
 
 mod deck;
+pub mod pdf;
 
 /// 그리지 않는 글자 (빈칸, 탭, 그림 자리)
 pub const GAP: u16 = u16::MAX;
@@ -69,10 +70,12 @@ pub struct Doc {
     pub pics: Vec<String>,
     /// 슬라이드라 한 장씩 넘겨 본다.
     pub deck: bool,
+    /// PDF라 쪽을 통째로 그림으로 그린다. 그림 번호가 쪽 번호다.
+    pub pdf: Option<Arc<hayro::hayro_syntax::Pdf>>,
 }
 
 impl Drop for Doc {
-    fn drop(&mut self) { betterms::handle("/api/close", format!("{{\"id\":{}}}", self.id).as_bytes()); }
+    fn drop(&mut self) { if self.pdf.is_none() { betterms::handle("/api/close", format!("{{\"id\":{}}}", self.id).as_bytes()); } }
 }
 
 // ───────────── 글 모양 ─────────────
