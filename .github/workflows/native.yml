@@ -64,6 +64,16 @@ jobs:
           Get-WindowsFeature Server-Media-Foundation | Format-Table Name, InstallState
           Set-Service AudioSrv -StartupType Manual; Start-Service AudioSrv
           python native/play.py native/target/release/betterms-native.exe
+      - name: 설치 프로그램 만들기
+        shell: pwsh
+        run: |
+          $nsis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+          if (-not (Test-Path $nsis)) { choco install nsis -y --no-progress }
+          $v = (Select-String -Path native/Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          & $nsis -V2 -INPUTCHARSET UTF8 "-DVERSION=$v" native/installer.nsi
+      - name: 설치와 제거 확인
+        shell: pwsh
+        run: python native/setup.py (Get-Item native/target/release/BetterMS-native_*_x64-setup.exe).FullName
       - run: bunx --bun @tauri-apps/cli@2 build --no-bundle
       - name: 지금 앱과 견주기
         run: |
@@ -74,6 +84,7 @@ jobs:
           name: BetterMS-native
           path: |
             native/target/release/betterms-native.exe
+            native/target/release/BetterMS-native_*_x64-setup.exe
             shots/*
 
   release:
@@ -96,4 +107,4 @@ jobs:
           grep -qx "version = \"$v\"" native/Cargo.toml
           zip=BetterMS-native_${v}_x64-portable.zip
           zip -j "$zip" "$(find out -name betterms-native.exe)" THIRD_PARTY.md
-          gh release upload "$GITHUB_REF_NAME" "$zip" --clobber
+          gh release upload "$GITHUB_REF_NAME" "$zip" "$(find out -name "BetterMS-native_${v}_x64-setup.exe")" --clobber

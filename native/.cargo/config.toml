@@ -1,0 +1,3 @@
+# 막 설치한 Windows에는 VC++ 런타임이 없다. 실행 파일에 넣어 따로 설치하지 않게 한다.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

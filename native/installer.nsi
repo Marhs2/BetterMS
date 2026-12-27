@@ -1,0 +1,139 @@
+; 설치 프로그램. 관리자 권한 없이 이 사용자에게만 설치하고, 지금 앱(BetterMS)과 나란히 둘 수 있다.
+; cargo build --release 뒤에: makensis -INPUTCHARSET UTF8 -DVERSION=0.1.0 installer.nsi
+Unicode true
+ManifestDPIAware true
+SetCompressor /SOLID lzma
+RequestExecutionLevel user
+
+!include MUI2.nsh
+!include LogicLib.nsh
+!include WinVer.nsh
+!include x64.nsh
+!include FileFunc.nsh
+; "연결 프로그램"에 올릴 확장자 목록(EachExt)을 지금 앱과 함께 쓴다.
+!include "..\installer.nsh"
+
+!define NAME "BetterMS Native"
+!define EXE "betterms-native.exe"
+!define PROGID "BetterMS.Native"
+!define UNINST "Software\Microsoft\Windows\CurrentVersion\Uninstall\${NAME}"
+
+Name "${NAME}"
+OutFile "target\release\BetterMS-native_${VERSION}_x64-setup.exe"
+InstallDir "$LOCALAPPDATA\${NAME}"
+InstallDirRegKey HKCU "${UNINST}" "InstallLocation"
+VIProductVersion "${VERSION}.0"
+VIAddVersionKey "FileDescription" "${NAME} Setup"
+VIAddVersionKey "ProductName" "${NAME}"
+VIAddVersionKey "FileVersion" "${VERSION}"
+VIAddVersionKey "LegalCopyright" ""
+
+!define MUI_ICON "..\icons\icon.ico"
+!define MUI_UNICON "..\icons\icon.ico"
+!define MUI_ABORTWARNING
+!insertmacro MUI_PAGE_DIRECTORY
+!insertmacro MUI_PAGE_INSTFILES
+!define MUI_FINISHPAGE_RUN "$INSTDIR\${EXE}"
+; 바탕 화면 바로 가기는 MUI의 "읽어 보기" 칸을 빌려 묻는다.
+!define MUI_FINISHPAGE_SHOWREADME
+!define MUI_FINISHPAGE_SHOWREADME_TEXT "$(DESKTOP)"
+!define MUI_FINISHPAGE_SHOWREADME_FUNCTION Desktop
+!define MUI_FINISHPAGE_NOREBOOTSUPPORT
+!insertmacro MUI_PAGE_FINISH
+!insertmacro MUI_UNPAGE_CONFIRM
+!insertmacro MUI_UNPAGE_INSTFILES
+!insertmacro MUI_LANGUAGE "Korean"
+!insertmacro MUI_LANGUAGE "English"
+
+LangString DESKTOP ${LANG_KOREAN} "바탕 화면에 바로 가기 만들기"
+LangString DESKTOP ${LANG_ENGLISH} "Create a desktop shortcut"
+LangString BUSY ${LANG_KOREAN} "${NAME}가 열려 있습니다. 창을 닫은 뒤 [다시 시도]를 누르세요."
+LangString BUSY ${LANG_ENGLISH} "${NAME} is open. Close its window, then choose Retry."
+LangString OLD ${LANG_KOREAN} "${NAME}는 64비트 Windows 10 이상에서 쓸 수 있습니다."
+LangString OLD ${LANG_ENGLISH} "${NAME} needs 64-bit Windows 10 or later."
+
+; 실행 중인 파일은 쓰기로 열리지 않는다.
+!macro WaitClosed
+  ${If} ${FileExists} "$INSTDIR\${EXE}"
+    ${Do}
+      ClearErrors
+      FileOpen $0 "$INSTDIR\${EXE}" a
+      ${IfNot} ${Errors}
+        FileClose $0
+        ${Break}
+      ${EndIf}
+      ${If} ${Cmd} `MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(BUSY)" /SD IDCANCEL IDCANCEL`
+        SetErrorLevel 2
+        Quit
+      ${EndIf}
+    ${Loop}
+  ${EndIf}
+!macroend
+
+!macro AddNative EXT
+  WriteRegStr HKCU "Software\Classes\.${EXT}\OpenWithProgids" "${PROGID}" ""
+!macroend
+!macro DelNative EXT
+  DeleteRegValue HKCU "Software\Classes\.${EXT}\OpenWithProgids" "${PROGID}"
+!macroend
+; 탐색기에 연결이 바뀌었다고 알린다. (SHCNE_ASSOCCHANGED)
+!macro Refresh
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
+!macroend
+
+Function .onInit
+  ${IfNot} ${RunningX64}
+  ${OrIfNot} ${AtLeastWin10}
+    MessageBox MB_OK|MB_ICONSTOP "$(OLD)" /SD IDOK
+    SetErrorLevel 2
+    Quit
+  ${EndIf}
+FunctionEnd
+
+Function Desktop
+  CreateShortcut "$DESKTOP\${NAME}.lnk" "$INSTDIR\${EXE}"
+FunctionEnd
+
+Section
+  !insertmacro WaitClosed
+  SetOutPath "$INSTDIR"
+  File "target\release\${EXE}"
+  File "..\THIRD_PARTY.md"
+  File "..\assets\PRETENDARD-LICENSE.txt"
+  WriteUninstaller "$INSTDIR\uninstall.exe"
+  CreateShortcut "$SMPROGRAMS\${NAME}.lnk" "$INSTDIR\${EXE}"
+
+  WriteRegStr HKCU "Software\Classes\${PROGID}" "" "${NAME}"
+  WriteRegStr HKCU "Software\Classes\${PROGID}\DefaultIcon" "" "$INSTDIR\${EXE},0"
+  WriteRegStr HKCU "Software\Classes\${PROGID}\shell\open\command" "" '"$INSTDIR\${EXE}" "%1"'
+  !insertmacro EachExt AddNative
+  !insertmacro Refresh
+
+  WriteRegStr HKCU "${UNINST}" "DisplayName" "${NAME}"
+  WriteRegStr HKCU "${UNINST}" "DisplayIcon" "$INSTDIR\${EXE},0"
+  WriteRegStr HKCU "${UNINST}" "DisplayVersion" "${VERSION}"
+  WriteRegStr HKCU "${UNINST}" "Publisher" "BetterMS"
+  WriteRegStr HKCU "${UNINST}" "InstallLocation" "$INSTDIR"
+  WriteRegStr HKCU "${UNINST}" "UninstallString" '"$INSTDIR\uninstall.exe"'
+  WriteRegStr HKCU "${UNINST}" "QuietUninstallString" '"$INSTDIR\uninstall.exe" /S'
+  WriteRegDWORD HKCU "${UNINST}" "NoModify" 1
+  WriteRegDWORD HKCU "${UNINST}" "NoRepair" 1
+  ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
+  WriteRegDWORD HKCU "${UNINST}" "EstimatedSize" $0
+SectionEnd
+
+; 넣은 파일만 지운다. 최근 문서와 설정은 지금 앱과 같은 폴더에 있어 남긴다.
+Section Uninstall
+  !insertmacro WaitClosed
+  Delete "$INSTDIR\${EXE}"
+  Delete "$INSTDIR\THIRD_PARTY.md"
+  Delete "$INSTDIR\PRETENDARD-LICENSE.txt"
+  Delete "$INSTDIR\uninstall.exe"
+  RMDir "$INSTDIR"
+  Delete "$SMPROGRAMS\${NAME}.lnk"
+  Delete "$DESKTOP\${NAME}.lnk"
+  !insertmacro EachExt DelNative
+  DeleteRegKey HKCU "Software\Classes\${PROGID}"
+  !insertmacro Refresh
+  DeleteRegKey HKCU "${UNINST}"
+SectionEnd

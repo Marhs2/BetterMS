@@ -1,0 +1,49 @@
+"""설치 프로그램으로 설치하고, 연결된 명령으로 문서를 열고, 지운 뒤 남은 것이 없는지 본다. Windows CI에서만 돌린다: python setup.py 설치프로그램.exe
+준비: pip install psutil pillow pypdf"""
+import os, subprocess, sys, time, winreg
+from bench import OUT, SAMPLES, run
+
+NAME = "BetterMS Native"
+HOME = os.path.join(os.environ["LOCALAPPDATA"], NAME)
+EXE = os.path.join(HOME, "betterms-native.exe")
+LINK = os.path.join(os.environ["APPDATA"], r"Microsoft\Windows\Start Menu\Programs", NAME + ".lnk")
+KEYS = [r"Software\Microsoft\Windows\CurrentVersion\Uninstall" + "\\" + NAME, r"Software\Classes\BetterMS.Native"]
+
+
+def value(key, name=""):
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key) as k:
+            return winreg.QueryValueEx(k, name)[0]
+    except OSError:
+        return None
+
+
+def listed():
+    return [e for e in ("docx", "xlsx", "pptx", "hwp", "hwpx", "pdf") if value(rf"Software\Classes\.{e}\OpenWithProgids", "BetterMS.Native") is not None]
+
+
+if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
+    os.makedirs(OUT, exist_ok=True)
+    setup = os.path.abspath(sys.argv[1])
+    code = subprocess.run([setup, "/S"], timeout=120).returncode
+    command = value(KEYS[1] + r"\shell\open\command")
+    print(f"설치: 끝값 {code}, 크기 {os.path.getsize(setup) / 2**20:.1f}MB, 파일 {sorted(os.listdir(HOME))}, 바로 가기 {os.path.exists(LINK)}, 연결 {listed()}, 명령 {command}, 버전 {value(KEYS[0], 'DisplayVersion')}", flush=True)
+    assert code == 0 and command == f'"{EXE}" "%1"' and len(listed()) == 6 and os.path.exists(LINK)
+    info = subprocess.run(["powershell", "-NoProfile", "-Command", f"(Get-Item '{EXE}').VersionInfo.FileDescription; Add-Type -AssemblyName System.Drawing; $b = [Drawing.Icon]::ExtractAssociatedIcon('{EXE}').ToBitmap(); $b.Save('{os.path.abspath(OUT)}\\icon.png')"], capture_output=True, text=True).stdout.strip()
+    runtime = b"vcruntime140" in open(EXE, "rb").read().lower()
+    print(f"설치: 이름 {info}, VC++ 런타임이 따로 필요함 {runtime}", flush=True)
+
+    def busy(_):
+        """열려 있을 때는 덮어쓰지 않고 멈춰야 한다."""
+        print(f"설치: 열려 있을 때 끝값 {subprocess.run([setup, '/S'], timeout=60).returncode}", flush=True)
+
+    run(EXE, os.path.join(SAMPLES, "매출.xlsx"), "setup", busy)
+    subprocess.run([os.path.join(HOME, "uninstall.exe"), "/S"], timeout=60)
+    # 지우는 프로그램은 자기를 임시 폴더로 옮겨 다시 실행하고 바로 끝난다.
+    until = time.time() + 30
+    while time.time() < until and (os.path.exists(HOME) or value(KEYS[0], "DisplayName")):
+        time.sleep(0.5)
+    left = [p for p in (HOME, LINK) if os.path.exists(p)] + [k for k in KEYS if value(k) is not None or value(k, "DisplayName")] + listed()
+    print(f"설치: 지운 뒤 남은 것 {left}", flush=True)
+    sys.exit(bool(left) or runtime or info != NAME)

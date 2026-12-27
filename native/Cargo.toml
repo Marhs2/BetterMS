@@ -30,6 +30,10 @@ windows = { version = "0.62", features = ["Win32_Graphics_Gdi", "Win32_Graphics_
 # windows의 implement 매크로가 이 이름으로 찾는다.
 windows-core = "0.62"
 
+# GPUI가 이미 쓰는 것. 아이콘과 버전을 실행 파일에 넣는다.
+[build-dependencies]
+embed-resource = "3"
+
 [dev-dependencies]
 gpui_platform = { version = "0.3.0", features = ["bench-support"] }
 gpui = { version = "0.3.0", features = ["test-support"] }
