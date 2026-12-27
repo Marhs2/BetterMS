@@ -64,6 +64,8 @@ pub struct Page { pub w: f32, pub h: f32, /** 문서 맨 위에서의 거리 */ 
 pub struct Doc {
     pub id: u64,
     pub text: String,
+    /// 머리글과 바닥글의 글. 찾거나 고를 수 없고 인쇄할 때만 쓴다.
+    pub side: String,
     pub canvases: Vec<Canvas>,
     pub pages: Vec<Page>,
     /// 그림마다 하나씩, 그 자체로 온전한 SVG
@@ -1288,13 +1290,14 @@ impl Maker {
 
     fn head(&mut self, html: &str, w: f32) -> Flow {
         // 머리글의 글은 본문을 찾을 때 끼지 않는다.
-        let text = std::mem::take(&mut self.doc.text);
+        let side = std::mem::take(&mut self.doc.side);
+        let text = std::mem::replace(&mut self.doc.text, side);
         let mut n = parse(html);
         settle(&mut n, false);
         let mut f = self.flow(&n, w);
         // 본문 끝의 여백은 쪽을 넘기지 않지만, 머리글의 여백은 본문을 민다.
         f.y += f.gap;
-        self.doc.text = text;
+        self.doc.side = std::mem::replace(&mut self.doc.text, text);
         f
     }
 
@@ -1335,10 +1338,11 @@ impl Maker {
         for s in &r.sections {
             let w = (s.w - s.ml - s.mr).max(20.0);
             let mut tall = [0.0_f32; 2];
-            let old = (self.doc.canvases.len(), self.doc.pics.len());
+            let old = (self.doc.canvases.len(), self.doc.pics.len(), self.doc.side.len());
             for (k, html) in &s.hf { let h = self.head(html, w).y; let i = k.starts_with("footer") as usize; tall[i] = tall[i].max(h) }
             self.doc.canvases.truncate(old.0);
             self.doc.pics.truncate(old.1);
+            self.doc.side.truncate(old.2);
             let top = s.mt.max((s.h * 0.4).min(s.hd + tall[0]));
             let foot = s.mb.max((s.h * 0.4).min(s.ft + tall[1]));
             let height = (s.h - top - foot).floor().max(40.0);

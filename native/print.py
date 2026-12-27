@@ -22,7 +22,7 @@ if __name__ == "__main__":
     os.makedirs(OUT, exist_ok=True)
     exe, ok = os.path.abspath(sys.argv[1]), True
     # 창 없이 찍을 때는 프린터의 기본 방향(세로)을 그대로 쓴다. PDF 문서는 쪽을 그림으로 찍어 글이 없다.
-    for name, pages, words in (("매출.xlsx", 0, ["지점"]), ("보고서.docx", 5, ["하반기", "운영"]), ("공문.hwpx", 0, ["제목"]), ("발표.pptx", 5, []), ("보고서.pdf", 5, [])):
+    for name, pages, words in (("매출.xlsx", 0, ["지점"]), ("보고서.docx", 5, ["2026년하반기운영보고", "2/5"]), ("공문.hwpx", 0, ["가람시도서관운영안내"]), ("발표.pptx", 5, []), ("보고서.pdf", 5, [])):
         out = os.path.abspath(f"{OUT}/인쇄-{name}.pdf")
         t = time.time()
         r = subprocess.run([exe, "--print", out, os.path.join(SAMPLES, name)], timeout=120, capture_output=True)

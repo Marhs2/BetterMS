@@ -105,12 +105,14 @@ impl Job {
 
     fn page(&self, d: &Doc, i: usize, out: &mut Vec<Mark>) {
         let mut fonts: HashMap<FontId, Font> = HashMap::new();
-        for s in &d.pages[i].slices {
+        // 슬라이드에서 본문이 아닌 것은 "숨긴 슬라이드" 표시뿐이라 찍지 않는다.
+        for s in d.pages[i].slices.iter().filter(|s| s.body || !d.deck) {
             let k = &d.canvases[s.canvas as usize];
             let (sx, sy) = (s.x, s.y - s.zero());
             paper::rects(k, s, false, [sx, sy], 1.0, 4.0, |q, c| out.push(Mark::Fill(q, c)));
             for p in k.pics[s.pics.start as usize..s.pics.end as usize].iter().filter(|p| s.has(p.y + p.h / 2.0)) { out.push(Mark::Pic([sx + p.x, sy + p.y, p.w, p.h], p.src)) }
             paper::rects(k, s, true, [sx, sy], 1.0, 4.0, |q, c| out.push(Mark::Fill(q, c)));
+            let all_text = if s.body { &d.text } else { &d.side };
             for l in d.lines(s) {
                 let runs = &k.runs[l.runs.start as usize..l.runs.end as usize];
                 let all = &k.glyphs[runs.first().map_or(0, |r| r.glyphs.start as usize)..runs.last().map_or(0, |r| r.glyphs.end as usize)];
@@ -123,7 +125,7 @@ impl Job {
                         let last = g.iter().map(|g| g.at).max().unwrap();
                         let end = all.iter().map(|n| n.x).filter(|x| *x > g[g.len() - 1].x).fold(l.w, f32::min);
                         let part: Vec<_> = g.iter().map(|n| (n.at as usize, n.x - g[0].x)).collect();
-                        let (text, at) = spell(&part, &d.text[l.text.start as usize..], after(last), end - g[0].x);
+                        let (text, at) = spell(&part, &all_text[l.text.start as usize..], after(last), end - g[0].x);
                         out.push(Mark::Text(Text { x: sx + l.x + g[0].x, y: sy + l.y + l.base + r.drop, size: r.size, color: r.color, font: fonts.entry(r.font).or_insert_with(|| font_of(&self.ts, r.font)).clone(), text, at }));
                     }
                 }
@@ -206,6 +208,10 @@ mod tests {
             assert!(j.count() == 5 && paper_no(j.size(0)) == Some(9));
             let all: Vec<String> = (0..5).map(|i| words(&j.marks(i))).collect();
             assert!(all[0].contains("하반기") && all[0].contains("운영") && all[4].len() > 5, "{all:?}");
+            // 머리글과 쪽 번호는 본문의 글이 아니어도 찍는다.
+            assert!(all[1].contains("운영 보고") && all[1].contains("2 / 5"), "{}", all[1]);
+            let head = words(&job("공문.hwpx", cx).marks(1));
+            assert!(head.contains("가람시 도서관 운영 안내"), "{head}");
             let (s, m) = { let j = job("매출.xlsx", cx); (j.size(0), (0..j.count()).map(|i| words(&j.marks(i))).collect::<Vec<_>>()) };
             assert!(s[0] > 500.0 && m[0].contains("지점"), "{s:?} {m:?}");
             let j = job("발표.pptx", cx);
