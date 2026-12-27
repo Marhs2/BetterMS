@@ -109,7 +109,7 @@ impl Body {
 
 impl Sheet {
     /// (행, 열)을 덮은 합친 칸
-    fn joint(&self, r: u32, c: u32) -> Option<&[u32; 4]> {
+    pub fn joint(&self, r: u32, c: u32) -> Option<&[u32; 4]> {
         let (l, span) = &*self.joined;
         let a = l.partition_point(|m| m[0] < r.saturating_sub(*span));
         l[a..].iter().take_while(|m| m[0] <= r).find(|m| inside(**m, r, c))
@@ -428,7 +428,7 @@ mod tests {
         s.arrange();
         assert_eq!((col(&s, 1), s.left(t), s.shown(2), s.near(2)), (vec!["", "금액", "1,200", "5", "1,235"], 2, None, 2));
         assert_eq!(s.copy([2, 0, 3, 1], Some(1)), "지점\t금액\n가\t1,200\n가\t5");
-        assert_eq!(s.find("가"), [(2, 0), (3, 0)]);
+        assert_eq!(s.find(&crate::find::Finder::new(&crate::find::Need { q: "가".into(), ..Default::default() }).unwrap()).0, [(2, 0), (3, 0)]);
         let more = s.term("100", false);
         s.tables[t].rules.insert(1, Rule { op: Some((Op::Gt, more, Term::default())), ..Rule::default() });
         s.arrange();

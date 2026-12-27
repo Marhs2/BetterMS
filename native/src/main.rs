@@ -5,6 +5,7 @@ mod art;
 mod cmd;
 mod desk;
 mod field;
+mod find;
 mod folder;
 mod grid;
 mod home;

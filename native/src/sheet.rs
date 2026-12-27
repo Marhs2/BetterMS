@@ -563,12 +563,23 @@ impl Sheet {
         o
     }
 
-    /// 찾는 글이 있는 자리들. 영문 대소문자는 가리지 않고, 숨은 열은 뺀다.
-    pub fn find(&self, q: &str) -> Vec<(u32, u32)> {
-        if q.is_empty() { return vec![] }
-        let (q, fold) = (q.to_ascii_lowercase(), q.bytes().any(|b| b.is_ascii_alphabetic()));
-        let has = |t: &str| if fold { t.len() >= q.len() && t.as_bytes().windows(q.len()).any(|w| w.eq_ignore_ascii_case(q.as_bytes())) } else { t.contains(&q) };
-        self.within([0, 0, u32::MAX - 1, COL as u32]).filter(|(_, v)| has(v.text) && self.cols.size(v.c) > 0.0).map(|(r, v)| (r, v.c)).collect()
+    /// 찾는 글이 있는 (줄, 열)과, 숨거나 걸러져서 뺀 칸의 수. 합친 칸은 한 자리라도 보이면 보이는 것이다.
+    pub fn find(&self, f: &crate::find::Finder) -> (Vec<(u32, u32)>, usize) {
+        let (mut out, mut lost) = (vec![], 0);
+        for w in self.rows.windows(2) {
+            for i in w[0].1..w[1].1 {
+                let (r, v) = (w[0].0, self.view(i as usize));
+                // 줄어 보이는 수는 모두 적은 값으로도 찾는다.
+                if f.first(v.text).is_none() && (v.num.is_none() || f.first(&self.said(&v)).is_none()) { continue }
+                let m = self.joint(r, v.c).filter(|m| [m[0], m[1]] == [r, v.c]).copied().unwrap_or([r, v.c, r, v.c]);
+                match (m[0]..=m[2]).find_map(|r| self.shown(r).filter(|i| self.lines.size(*i) > 0.0)) {
+                    Some(i) if (m[1]..=m[3]).any(|c| self.cols.size(c) > 0.0) => out.push((i, v.c)),
+                    _ => lost += 1,
+                }
+            }
+        }
+        if self.order.is_some() { out.sort_unstable() }
+        (out, lost)
     }
 }
 
@@ -649,8 +660,9 @@ mod tests {
         assert_eq!((s.cell(1, 1).unwrap().num, s.cell(2, 0).is_none(), s.cell(9, 0).is_none()), (Some(1200.0), true, true));
         let t = s.tally([0, 0, 9, 9]);
         assert_eq!((t.all, t.n, t.sum, t.lo, t.hi), (8, 2, 1230.0, 30.0, 1200.0));
-        assert_eq!(s.find("hEL"), [(1, 2)]);
-        assert_eq!(s.find("나"), [(1, 0)]);
+        let find = |q: &str| s.find(&crate::find::Finder::new(&crate::find::Need { q: q.into(), ..Default::default() }).unwrap()).0;
+        assert_eq!(find("hEL"), [(1, 2)]);
+        assert_eq!(find("나"), [(1, 0)]);
         assert_eq!(s.copy([1, 0, 2, 2], None), "가나다\t1,200\tHello\n\t30\t\"둘째\n줄\"");
     }
 

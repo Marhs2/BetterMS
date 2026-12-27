@@ -55,6 +55,8 @@ pub struct Prefs {
     pub by_date: bool,
     /// 검색 상자에서 최근에 쓴 기능
     pub ran: Vec<String>,
+    /// 문서에서 찾은 말. 새것부터
+    pub finds: Vec<String>,
     /// 창의 [왼쪽, 위, 너비, 높이]와 최대화
     pub place: Option<[f32; 4]>,
     pub max: bool,
@@ -70,7 +72,7 @@ pub struct Prefs {
 }
 
 impl Default for Prefs {
-    fn default() -> Prefs { Prefs { dark: None, tone: Tone::White, restore: false, reload: true, folder: false, by_date: false, ran: vec![], place: None, max: false, prose: [true, false, false], code: [true, true, true], side: 212.0, stepped: true, notes: [170.0, 15.0, 26.0] } }
+    fn default() -> Prefs { Prefs { dark: None, tone: Tone::White, restore: false, reload: true, folder: false, by_date: false, ran: vec![], finds: vec![], place: None, max: false, prose: [true, false, false], code: [true, true, true], side: 212.0, stepped: true, notes: [170.0, 15.0, 26.0] } }
 }
 impl Global for Prefs {}
 

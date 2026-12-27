@@ -1,6 +1,7 @@
 //! 문서 하나를 보여 주는 화면. 탭마다 하나씩 있다.
 
 mod book;
+mod hunt;
 mod notes;
 mod read;
 pub mod show;
@@ -146,7 +147,7 @@ pub struct View {
     book: book::Book,
     read: read::Read,
     find: Option<Entity<Field>>,
-    asked: String,
+    hunt: hunt::Hunt,
     hits: Arc<Vec<(u32, u32)>>,
     hit: usize,
     /// 인쇄하는 중이거나 실패했을 때 아래에 띄우는 말
@@ -229,7 +230,7 @@ impl View {
     pub fn new(path: String, back: Option<Place>, dark: bool, window: &mut Window, cx: &mut Context<Self>) -> View {
         let (name, kind) = name_of(&path);
         let book = back.as_ref().map_or_else(Default::default, |b| book::Book::with(b));
-        let mut v = View { dark, tone: cx.try_global::<Prefs>().map_or(Tone::White, |p| p.tone), focus: cx.focus_handle(), path, name, kind, peek: false, lost: false, told: false, share: 1.0, went: None, meta: None, sheet: None, pages: None, text: [0; 2], shots: Default::default(), tab: 0, wait: false, fail: None, about: About::default(), pass: None, ask: Ask::default(), fit: false, leap: false, reel: None, laying: (Look::default(), Task::ready(())), back, still: false, print: None, zoom: 1.0, scroll: [0.0; 2], goal: [0.0; 2], sel: [0; 4], ring: [0.0; 4], slide: 0.0, last: Instant::now(), drag: Drag::None, area: Bounds::default(), tally: vec![], book, read: Default::default(), find: None, asked: String::new(), hits: Default::default(), hit: 0, job: Task::ready(()), search: Task::ready(()) };
+        let mut v = View { dark, tone: cx.try_global::<Prefs>().map_or(Tone::White, |p| p.tone), focus: cx.focus_handle(), path, name, kind, peek: false, lost: false, told: false, share: 1.0, went: None, meta: None, sheet: None, pages: None, text: [0; 2], shots: Default::default(), tab: 0, wait: false, fail: None, about: About::default(), pass: None, ask: Ask::default(), fit: false, leap: false, reel: None, laying: (Look::default(), Task::ready(())), back, still: false, print: None, zoom: 1.0, scroll: [0.0; 2], goal: [0.0; 2], sel: [0; 4], ring: [0.0; 4], slide: 0.0, last: Instant::now(), drag: Drag::None, area: Bounds::default(), tally: vec![], book, read: Default::default(), find: None, hunt: Default::default(), hits: Default::default(), hit: 0, job: Task::ready(()), search: Task::ready(()) };
         v.open(window, cx);
         v
     }
@@ -357,7 +358,7 @@ impl View {
                 }));
                 if !done { return s.open(window, cx) }
                 if end { s.scroll_to([s.goal[0], f64::MAX]) }
-                if !s.asked.is_empty() { s.asked.clear(); s.still = true; s.look_up(cx) }
+                if !s.hunt.asked.q.is_empty() { s.hunt.asked = Default::default(); s.still = true; s.look_up(cx) }
                 cx.notify();
             });
         });
@@ -454,6 +455,7 @@ impl View {
                         let mut back = s.back.take();
                         match doc {
                             Opened::Book(meta, first) => {
+                                s.hunt.others.clear();
                                 (s.tab, s.meta, s.pages) = (meta.active, Some(Arc::new(meta)), None);
                                 s.show(first, cx);
                             }
@@ -472,8 +474,7 @@ impl View {
                                 if s.fit { s.zoom = s.whole().unwrap_or(s.zoom.min(1.0)) }
                                 (s.scroll, s.goal) = ([0.0; 2], [0.0; 2]);
                                 if !again { s.slide = 0.3 }
-                                (s.hits, s.hit) = Default::default();
-                                s.asked.clear();
+                                s.forget_hits();
                                 s.look_up(cx);
                                 cx.notify();
                             }
@@ -509,7 +510,7 @@ impl View {
             let _ = me.update(cx, |s, cx| {
                 s.pages = Some(Arc::new(words.onto(&d)));
                 // 글을 읽기 전에 찾던 말이 있으면 다시 찾는다.
-                s.asked.clear();
+                s.hunt.asked = Default::default();
                 s.look_up(cx);
                 cx.notify();
             });
@@ -528,8 +529,10 @@ impl View {
         self.fail = None;
         self.scroll_to(at);
         self.scroll = self.goal;
-        (self.hits, self.hit) = Default::default();
-        self.asked.clear();
+        // 목록에 보이던 결과는 새로 셀 때까지 그대로 둔다. 사용자가 고른 시트에 머물도록 옮겨 가지 않는다.
+        self.hits = Default::default();
+        self.hunt.asked = Default::default();
+        self.still = true;
         self.sel = sel;
         self.ring = self.target();
         self.picked(false, cx);
@@ -839,6 +842,7 @@ impl View {
             "enter" if self.enter(window, cx) => {}
             "enter" if self.find.is_some() => self.go_hit(if e.keystroke.modifiers.shift { -1 } else { 1 }, cx),
             "enter" => match self.fail.as_ref().map(|f| f.lock.is_some()) { Some(true) => self.unlock(window, cx), Some(false) => self.open(window, cx), None => return },
+            k @ ("up" | "down") if self.recall(k == "up", window, cx) => {}
             "escape" if self.popped_up() && self.escape(window, cx) => {}
             "escape" if self.find.is_some() => self.close_find(window, cx),
             "escape" if self.escape(window, cx) => {}
@@ -993,70 +997,6 @@ impl View {
 
     // ── 찾기 ──
 
-    fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sheet.is_none() && self.pages.is_none() || self.photo().is_some() { return }
-        if self.find.is_none() {
-            let f = cx.new(Field::new);
-            cx.observe(&f, |s, _, cx| s.look_up(cx)).detach();
-            self.find = Some(f);
-        }
-        let f = self.find.clone().unwrap();
-        f.update(cx, |f, _| f.select_all());
-        f.read(cx).focus.clone().focus(window, cx);
-        cx.notify();
-    }
-
-    fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.find = None;
-        self.asked.clear();
-        (self.hits, self.hit) = Default::default();
-        self.focus.focus(window, cx);
-        cx.notify();
-    }
-
-    fn look_up(&mut self, cx: &mut Context<Self>) {
-        let Some(f) = &self.find else { self.still = false; return };
-        let (sheet, pages) = (self.sheet.clone(), self.pages.clone());
-        let q = f.read(cx).text.clone();
-        if q == self.asked { return }
-        self.asked = q.clone();
-        let work = cx.background_spawn(async move { pages.map(|d| d.find(&q)).or(sheet.map(|s| s.find(&q))).unwrap_or_default() });
-        self.search = cx.spawn(async move |me, cx| {
-            let found = work.await;
-            let _ = me.update(cx, |s, cx| {
-                // 지금 보는 곳 다음부터 찾는다.
-                let here = if s.pages.is_some() { (s.text[0].min(s.text[1]), 0) } else { (s.sel[0], s.sel[1]) };
-                let at = found.partition_point(|h| *h < here);
-                s.hits = Arc::new(found);
-                s.hit = at;
-                if std::mem::take(&mut s.still) { cx.notify() } else { s.go_hit(0, cx) }
-            });
-        });
-    }
-
-    fn go_hit(&mut self, d: i64, cx: &mut Context<Self>) {
-        let n = self.hits.len() as i64;
-        if n > 0 {
-            self.hit = (self.hit as i64 + d).rem_euclid(n) as usize;
-            let (r, c) = self.hits[self.hit];
-            if let Some(d) = self.pages.clone() {
-                self.text = [r, r];
-                if let Some(p) = &d.plain {
-                    let (x, wide) = (p.across(&d.text, r) as f64 * self.zoom, self.room()[0]);
-                    if self.limit()[0] > 0.0 && (x < self.goal[0] + 40.0 || x > self.goal[0] + wide - 80.0) { self.scroll_to([x - wide / 2.0, self.goal[1]]) }
-                }
-                if let Some((y, h)) = d.spot(r) {
-                    let (top, room) = (y as f64 * self.zoom, self.room()[1]);
-                    // 이미 보이면 움직이지 않는다.
-                    if top < self.goal[1] + 60.0 || top + h as f64 * self.zoom > self.goal[1] + room - 40.0 { self.scroll_to([self.goal[0], top - room * 0.35]) }
-                }
-                return cx.notify();
-            }
-            self.select(r, c, false, cx);
-        }
-        cx.notify();
-    }
-
     /// 움직이는 것들을 한 장면만큼 옮긴다. 아직 움직이면 참.
     fn tick(&mut self) -> bool {
         // 오래 쉬다 움직이기 시작하면 첫 장면이 건너뛰지 않게 한다.
@@ -1100,20 +1040,6 @@ impl View {
         let t = self.theme();
         div().flex().flex_none().items_center().gap(px(10.0)).min_h(px(36.0)).px(px(16.0)).py(px(4.0)).bg(rgba(t.surface)).border_b_1().border_color(rgba(t.line)).text_size(px(13.0)).text_color(rgba(t.ink2)).child(div().min_w_0().child(say))
             .children(run.map(|(name, run)| self.button(("tell", i), name).h(px(26.0)).text_color(rgba(t.mark)).font_weight(FontWeight::SEMIBOLD).on_click(move |_, w, cx| run(w, cx))))
-    }
-
-    fn find_box(&self, f: &Entity<Field>, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = self.theme();
-        f.update(cx, |f, _| f.ink = t.ink);
-        let empty = f.read(cx).text.is_empty();
-        let count = if empty { String::new() } else if self.hits.is_empty() { "없음".into() } else { format!("{} / {}", number(self.hit as f64 + 1.0), number(self.hits.len() as f64)) };
-        div().absolute().top(px(34.0)).right(px(26.0)).flex().items_center().gap(px(4.0)).p(px(7.0)).rounded(px(12.0)).bg(rgba(t.surface)).border_1().border_color(rgba(t.line)).shadow_lg().occlude()
-            .child(div().relative().w(px(220.0)).h(px(26.0)).mx(px(6.0)).py(px(2.0)).children(empty.then(|| div().absolute().left(px(3.0)).top(px(3.0)).text_color(rgba(t.ink2)).child("문서에서 찾기"))).child(f.clone()))
-            .child(div().min_w(px(64.0)).text_size(px(13.0)).text_color(rgba(t.ink2)).child(count))
-            .child(self.button("prev", "이전").on_click(cx.listener(|s, _, _, cx| s.go_hit(-1, cx))))
-            .child(self.button("next", "다음").on_click(cx.listener(|s, _, _, cx| s.go_hit(1, cx))))
-            .child(self.button("shut", "닫기").on_click(cx.listener(|s, _, w, cx| s.close_find(w, cx))))
-            .with_animation("find-in", gpui::Animation::new(Duration::from_millis(180)).with_easing(gpui::ease_out_quint()), |d, k| d.opacity(k).top(px(34.0 - 8.0 * (1.0 - k))))
     }
 
     fn page_no(&self, d: &Doc) -> String {
@@ -1276,7 +1202,7 @@ impl View {
             .child(div().id("grid").size_full().track_focus(&self.focus).opacity(1.0 - self.slide.abs() as f32).when_some(self.book.cursor, |d, c| d.cursor(c)).child(draw.size_full())
                 .on_key_down(cx.listener(Self::grid_key)).on_scroll(cx.listener(Self::wheel))
                 .on_mouse_down(MouseButton::Left, cx.listener(Self::down)).on_mouse_down(MouseButton::Right, cx.listener(Self::menu)))
-            .children(bar(0)).children(bar(1))
+            .children(self.ticks()).children(bar(0)).children(bar(1))
             .children(line).children(self.note_card()).children(self.tip()).children(self.popped(cx))
             .children(self.find.as_ref().map(|f| self.find_box(f, cx)))
     }
@@ -1284,6 +1210,7 @@ impl View {
 
 impl Render for View {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(i) = self.hunt.go.take() { self.go_tab(i, window, cx) }
         if self.tick() { window.request_animation_frame() }
         let root = div().id("view").size_full().flex().flex_col()
             .on_key_down(cx.listener(Self::key))

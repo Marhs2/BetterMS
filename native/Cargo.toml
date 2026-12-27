@@ -16,6 +16,8 @@ fontdb = "0.24"
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "webp"] }
 # GPUI가 이미 쓰는 것. 최근 문서를 이 컴퓨터의 날짜로 묶는다.
 jiff = "0.2"
+# GPUI가 이미 쓰는 것. 풀어 쓴 한글과 부호를 모아 견준다.
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 unicode-bidi = "0.3.18"

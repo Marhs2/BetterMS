@@ -183,11 +183,20 @@ impl Doc {
 
     pub fn copy(&self, a: u32, b: u32) -> String { self.text[a as usize..b as usize].replace('\u{fffc}', "") }
 
-    pub fn find(&self, q: &str) -> Vec<(u32, u32)> {
-        if q.is_empty() { return vec![] }
-        // 길이가 바뀌지 않게 로마자만 크기를 가리지 않는다.
-        let (t, q) = (self.text.to_ascii_lowercase(), q.to_ascii_lowercase());
-        t.match_indices(&q).map(|(i, _)| (i as u32, (i + q.len()) as u32)).collect()
+    #[cfg(test)]
+    pub fn find(&self, q: &str) -> Vec<(u32, u32)> { crate::find::Finder::new(&crate::find::Need { q: q.into(), ..Default::default() }).map_or(vec![], |f| f.all(&self.text)) }
+
+    /// 줄마다 (글의 처음, 쪽, 문서 위에서의 거리). 글의 차례로 늘어놓는다.
+    pub fn starts(&self) -> Vec<(u32, usize, f32)> {
+        let mut l: Vec<_> = self.pages.iter().enumerate().flat_map(|(i, p)| p.slices.iter().filter(|s| s.body).flat_map(move |s| self.lines(s).map(move |l| (l.text.start, i, p.y + s.y + l.y - s.zero())))).collect();
+        l.sort_by_key(|x| x.0);
+        l
+    }
+    /// 글의 `a`부터 `e` 앞까지가 화면의 어디부터 어디까지인지
+    pub fn along(&self, s: Sight, a: u32, e: u32) -> [f64; 2] {
+        if let Some(t) = &self.plain { let x = t.across(&self.text, a) as f64 * s.zoom - s.scroll[0]; return [x, x + 40.0] }
+        let wide = self.size()[0];
+        self.pages.iter().flat_map(|p| p.slices.iter().filter(|c| c.body).map(move |c| (p, c))).find_map(|(p, c)| self.lines(c).find(|l| l.text.contains(&a)).map(|l| self.reach(c, l, a, e.min(l.text.end)).map(|x| self.corner(p, s, wide)[0] + (c.x + l.x + x) as f64 * s.zoom))).unwrap_or([0.0; 2])
     }
 
     /// 조각들을 두르는 네모: 왼쪽, 위, 오른쪽, 아래

@@ -202,7 +202,7 @@ impl Shell {
 
     pub fn settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let p = self.panel(Kind::Settings, "설정", "", window, cx);
-        let forget = act(&cx.entity(), |s: &mut Shell, _, cx| { s.closed.clear(); s.home.update(cx, |h, cx| h.forget(cx)) });
+        let forget = act(&cx.entity(), |s: &mut Shell, _, cx| { s.closed.clear(); prefs::change(cx, |p| p.finds.clear()); s.home.update(cx, |h, cx| h.forget(cx)) });
         p.update(cx, |p, _| p.forget = Some(forget));
     }
 

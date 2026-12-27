@@ -360,7 +360,9 @@ impl Pane<'_> {
         });
         let found = |r: u32| { let a = self.hits.partition_point(|h| *h < (r, cols.start)); self.hits[a..].iter().take_while(move |h| h.0 == r && h.1 < cols.end) };
         pen.layer(|pen| {
-            for h in rows.clone().flat_map(found) { pen.fill(paper(self.spot([h.0, h.1, h.0, h.1])), if self.v.theme.tone == Tone::Dark { 0x7a5a00ff } else { 0xffe07aff }) }
+            // 합친 칸은 첫 칸이 화면 밖이어도 통째로 칠한다.
+            let whole = merges.iter().filter(|m| self.hits.binary_search(&(m[0], m[1])).is_ok()).copied();
+            for at in rows.clone().flat_map(found).filter(|h| merged(h.0, h.1).is_none()).map(|h| [h.0, h.1, h.0, h.1]).chain(whole) { pen.fill(paper(self.spot(at)), if self.v.theme.tone == Tone::Dark { 0x7a5a00ff } else { 0xffe07aff }) }
         });
         pen.layer(|pen| {
             for (at, k) in boxes.iter().filter(|b| b.1 != usize::MAX) {

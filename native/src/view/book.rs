@@ -64,7 +64,7 @@ pub struct Book {
     /// 누른 자리. 움직이지 않고 떼면 링크를 연다.
     pub press: Option<[f64; 2]>,
     /// 시트를 바꾼 뒤 갈 칸
-    goto: Option<(u32, u32)>,
+    pub(super) goto: Option<(u32, u32)>,
     /// 아래에 보이는 알림: 말과 눌렀을 때 하는 일
     chips: Vec<(String, crate::cmd::Act)>,
 }
@@ -82,7 +82,13 @@ impl View {
         let b = &mut self.book;
         if let (Some(s), Some(f)) = (&self.sheet, &b.first) { b.left.insert(b.name.clone(), (s.keep(f), self.goal, self.sel)); }
         (b.pop, b.over, b.cursor) = (None, None, None);
+        // 찾는 동안에는 떠난 시트의 결과도 목록에 남는다.
+        if let Some(s) = self.sheet.clone().filter(|_| self.find.is_some()) { self.hunt.others.insert(self.tab, s); }
     }
+    /// 떠나온 시트의 정렬과 필터
+    pub(super) fn kept(&self, name: &str) -> Option<sheet::Kept> { self.book.left.get(name).map(|l| l.0.clone()) }
+    /// 숨긴 것과 거른 것을 모두 보이고 다시 찾는다.
+    pub(super) fn bare(&mut self, cx: &mut Context<Self>) { self.clear(cx); self.show_all(true, true, cx) }
     /// 읽은 시트에 정렬, 필터, 너비, 고정을 다시 입힌다. 있던 자리를 돌려준다.
     pub(super) fn dress(&mut self, s: &mut Sheet) -> Option<([f64; 2], [u32; 4])> {
         let b = &mut self.book;
@@ -124,7 +130,7 @@ impl View {
         for i in [0, 2] { if !whole[0] { self.sel[i] = s.near(old.file(self.sel[i])) } }
         for i in 0..4 { self.sel[i] = if i > 1 && whole[i % 2] { s.count[i % 2] - 1 } else { self.sel[i].min(s.count[i % 2] - 1) } }
         self.sheet = Some(Arc::new(s));
-        if self.find.as_ref().is_some_and(|f| !f.read(cx).text.is_empty()) { self.asked.clear(); self.still = true; self.look_up(cx) }
+        if self.find.as_ref().is_some_and(|f| !f.read(cx).text.is_empty()) { self.hunt.asked = Default::default(); self.still = true; self.look_up(cx) }
         self.scroll_to(self.goal);
         self.review(cx);
         self.picked(false, cx);
