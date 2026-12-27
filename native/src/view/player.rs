@@ -16,6 +16,7 @@ pub enum Do { Play, Stop, Toggle }
 pub struct Fail(pub bool);
 impl EventEmitter<Fail> for Player {}
 
+// shortcut: 영상은 늘 슬라이드 맨 위에 놓는다. 영상 위에 얹은 글이나 돌린 영상까지 맞추려면 슬라이드를 그리는 차례에 끼워야 한다.
 /// 화면에 놓이는 자리: 재생기 안의 자리, 슬라이드의 자리, 짙기
 #[derive(Clone, Copy)]
 pub struct Place { pub at: Area, pub page: Area, pub ink: f32 }
@@ -159,7 +160,7 @@ impl Render for Player {
                 .when(self.hands, |d| d.cursor_pointer().aria_label(if still { "이어서 재생" } else { "멈춤" })
                     .on_hover(cx.listener(move |s, on: &bool, _, cx| { if *on { s.over = Some(key) } else if s.over == Some(key) { s.over = None } cx.notify() }))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_click(toggle));
-            let on = self.hands && p.at[2] >= 120.0 && (r.sound || still || self.over == Some(key) || self.drag == Some(key));
+            let on = self.hands && (r.sound || p.at[2] >= 120.0 && (still || self.over == Some(key) || self.drag == Some(key)));
             let bar = on.then(|| {
                 let b = bar(&p, r.sound);
                 let ([left, wide], [now, end]) = (track(b[2]), r.clip.time());
