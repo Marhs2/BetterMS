@@ -24,6 +24,10 @@ pub const DARK: Theme = Theme { desk: 0x1e2828ff, bar: 0x0f1615ff, line: 0x3c4d4
 pub const WORD_LIGHT: Theme = Theme { desk: 0xd8e3f7ff, bar: 0xb9cdf0ff, line: 0xb0c4e5ff, mark: 0x1f5fd0ff, pick: 0xd4e4ffff, accent: 0x1f5fd0ff, ..LIGHT };
 pub const WORD_DARK: Theme = Theme { desk: 0x1e2534ff, bar: 0x0f141dff, line: 0x3d4960ff, mark: 0x93b4edff, pick: 0x2f3f5cff, accent: 0x1f5fd0ff, ..DARK };
 
+/// PowerPoint 문서를 열었을 때
+pub const SHOW_LIGHT: Theme = Theme { desk: 0xf5e5dbff, bar: 0xecd0beff, line: 0xddc7b9ff, mark: 0xc4461dff, pick: 0xfee6d4ff, accent: 0xc4461dff, ..LIGHT };
+pub const SHOW_DARK: Theme = Theme { desk: 0x2d2725ff, bar: 0x1a1513ff, line: 0x534b4bff, mark: 0xe9a996ff, pick: 0x544238ff, accent: 0xc4461dff, ..DARK };
+
 /// 한 화면을 그리는 데 필요한 것
 #[derive(Clone, Copy)]
 pub struct Frame {

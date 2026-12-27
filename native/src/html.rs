@@ -91,6 +91,11 @@ impl<'a> Tag<'a> {
         }
         None
     }
+    /// 통째로 둔 svg의 여닫는 표시를 뺀 속
+    pub fn inner(&self) -> &'a str {
+        let s = self.raw.get(self.name.len() + self.attrs.len() + 2..).unwrap_or("");
+        s.strip_suffix("</svg>").unwrap_or(s)
+    }
     pub fn is(&self, class: &str) -> bool { self.a("class").is_some_and(|c| c.split(' ').any(|c| c == class)) }
     pub fn css(&self) -> impl Iterator<Item = (&'a str, &'a str)> {
         self.a("style").unwrap_or("").split(';').filter_map(|d| d.split_once(':')).map(|(k, v)| (k.trim(), v.trim()))

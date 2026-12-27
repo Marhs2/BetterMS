@@ -632,6 +632,7 @@ dependencies = [
  "image",
  "serde",
  "serde_json",
+ "unicode-bidi",
  "unicode-linebreak",
 ]
 

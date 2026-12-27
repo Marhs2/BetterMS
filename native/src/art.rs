@@ -76,7 +76,10 @@ pub fn paint(css: &str, [x, y, w, h]: Area, round: [f32; 2], clip: Option<&str>,
             // shortcut: 원뿔형 번짐은 첫 색으로만 칠한다. SVG에는 원뿔형이 없다.
             "conic-gradient" => *o += &form(args.get(1).and_then(|v| v.split(' ').next()).unwrap_or("none")),
             // shortcut: 바둑판식으로 깔거나 한쪽에 둔 바탕 그림도 상자에 맞춰 늘린다. 그런 문서가 나오면 그림의 크기를 읽어 pattern으로 깐다.
-            "url" => { let _ = write!(o, "<clipPath id=\"{id}\">{}</clipPath><image clip-path=\"url(#{id})\" x=\"{x}\" y=\"{y}\" width=\"{w}\" height=\"{h}\" preserveAspectRatio=\"none\" href=\"{}\"/>", form("#000"), body.trim_matches('\'')); }
+            "url" | "center/cover url" => {
+                let fit = if name == "url" { "none" } else { "xMidYMid slice" };
+                let _ = write!(o, "<clipPath id=\"{id}\">{}</clipPath><image clip-path=\"url(#{id})\" x=\"{x}\" y=\"{y}\" width=\"{w}\" height=\"{h}\" preserveAspectRatio=\"{fit}\" href=\"{}\"/>", form("#000"), body.trim_matches('\''));
+            }
             _ => *o += &form(layer),
         }
     }

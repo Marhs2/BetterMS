@@ -35,16 +35,27 @@ impl Doc {
         self.pages.partition_point(|p| ((p.y + p.h) as f64) < a)..self.pages.partition_point(|p| (p.y as f64) < b)
     }
 
+    /// 화면 가운데에 놓인 쪽
+    pub fn at(&self, s: Sight) -> usize {
+        let y = ((s.scroll[1] + s.room[1] / 2.0) / s.zoom) as f32;
+        self.pages.partition_point(|p| p.y <= y).max(1) - 1
+    }
+
     fn lines<'a>(&'a self, s: &'a Slice) -> impl Iterator<Item = &'a Line> {
         self.canvases[s.canvas as usize].lines[s.lines.start as usize..s.lines.end as usize].iter().filter(|l| s.has(l.y + l.base))
     }
 
-    /// 글의 `at`번째 바이트가 줄의 어디인지
-    fn x(&self, s: &Slice, l: &Line, at: u32) -> f32 {
-        if at >= l.text.end { return l.w }
+    fn glyphs<'a>(&'a self, s: &Slice, l: &Line) -> impl Iterator<Item = &'a super::page::Glyph> + Clone {
         let c = &self.canvases[s.canvas as usize];
-        let g = c.runs[l.runs.start as usize..l.runs.end as usize].iter().flat_map(|r| &c.glyphs[r.glyphs.start as usize..r.glyphs.end as usize]);
-        g.filter(|g| l.text.start + g.at as u32 >= at).map(|g| g.x).next().unwrap_or(l.w)
+        c.runs[l.runs.start as usize..l.runs.end as usize].iter().flat_map(|r| &c.glyphs[r.glyphs.start as usize..r.glyphs.end as usize])
+    }
+
+    /// 글의 `a`부터 `e` 앞까지가 줄의 어디인지
+    fn reach(&self, s: &Slice, l: &Line, a: u32, e: u32) -> [f32; 2] {
+        let g = self.glyphs(s, l);
+        let next = g.clone().skip(1).map(|g| g.x).chain([l.w]);
+        // shortcut: 두 방향이 섞인 줄에서 일부만 고르면 그 사이까지 칠한다. 정확히 하려면 조각마다 칠해야 한다.
+        g.zip(next).filter(|(g, _)| (a..e).contains(&(l.text.start + g.at as u32))).map(|(g, n)| [g.x, n]).reduce(|p, q| [p[0].min(q[0]), p[1].max(q[1])]).unwrap_or_default()
     }
 
     /// 화면 자리에서 가장 가까운 글자의 앞
@@ -60,11 +71,14 @@ impl Doc {
         })?;
         let (slice, l) = near;
         let x = q[0] - slice.x - l.x;
-        let c = &self.canvases[slice.canvas as usize];
-        let g: Vec<_> = c.runs[l.runs.start as usize..l.runs.end as usize].iter().flat_map(|r| &c.glyphs[r.glyphs.start as usize..r.glyphs.end as usize]).collect();
+        let g: Vec<_> = self.glyphs(slice, l).collect();
         let next = |i: usize| g.get(i + 1).map_or(l.w, |g| g.x);
-        let i = (0..g.len()).find(|i| x < (g[*i].x + next(*i)) / 2.0);
-        Some(i.map_or(l.text.start + g.last().filter(|g| self.text.as_bytes().get((l.text.start + g.at as u32) as usize) == Some(&b'\n')).map_or(l.text.end - l.text.start, |g| g.at as u32), |i| l.text.start + g[i].at as u32))
+        let Some(i) = (0..g.len()).find(|i| x < next(*i)).or(g.len().checked_sub(1)) else { return Some(l.text.start) };
+        let at = |g: u16| l.text.start + g as u32;
+        // 오른쪽에서 왼쪽으로 읽는 글자는 왼쪽 절반이 글자의 뒤다.
+        let back = g.get(i + 1).map_or(i > 0 && g[i - 1].at > g[i].at, |n| n.at < g[i].at);
+        if (x < (g[i].x + next(i)) / 2.0) != back || self.text.as_bytes().get(at(g[i].at) as usize) == Some(&b'\n') { return Some(at(g[i].at)) }
+        Some(g.iter().map(|k| k.at).filter(|k| *k > g[i].at).min().map_or(l.text.end, at))
     }
 
     /// 글이 놓인 곳: 문서 위에서의 거리와 높이
@@ -150,7 +164,8 @@ pub fn paint(d: &Doc, s: Sight, t: Theme, sel: [u32; 2], hits: &[(u32, u32)], on
         let sheet = area(left, top, p.w * z, p.h * z);
         window.paint_quad(fill(sheet, rgba(0xffffffff)));
         window.paint_quad(outline(sheet, rgba(t.ink & !0xff | 0x26), BorderStyle::Solid));
-        for s in &p.slices {
+        // 종이 밖으로 나간 것은 보이지 않는다.
+        window.with_content_mask(Some(gpui::ContentMask { bounds: sheet }), |window| for s in &p.slices {
             let k = &d.canvases[s.canvas as usize];
             let (sx, sy) = (left + s.x * z, top + (s.y - s.zero()) * z);
             let rects = |over: bool, window: &mut Window| for r in k.rects[s.rects.start as usize..s.rects.end as usize].iter().filter(|r| r.over == over) {
@@ -200,7 +215,7 @@ pub fn paint(d: &Doc, s: Sight, t: Theme, sel: [u32; 2], hits: &[(u32, u32)], on
                 if f32::from(b.origin.y) > y + l.h * z || y > oy + f32::from(b.size.height) { continue }
                 if s.body {
                     let mut band = |a: u32, e: u32, color: u32| {
-                        let (a, e) = (d.x(s, l, a), d.x(s, l, e));
+                        let [a, e] = d.reach(s, l, a, e);
                         window.paint_quad(fill(area(x + a * z, y, ((e - a) * z).max(if l.text.is_empty() { 5.0 } else { 0.0 }), l.h * z), rgba(color)));
                     };
                     let from = hits.partition_point(|h| h.1 <= l.text.start);
@@ -216,7 +231,7 @@ pub fn paint(d: &Doc, s: Sight, t: Theme, sel: [u32; 2], hits: &[(u32, u32)], on
                     }
                 }
             }
-        }
+        });
     }
 }
 

@@ -42,7 +42,16 @@ def make(d):
                 i, j = body.index(b"<hp:p"), body.rindex(b"</hs:sec>")
                 body = body[:i] + body[i:j] * 60 + body[j:]
             z.writestr(n, body)
-    return [os.path.join(SAMPLES, "매출.xlsx"), xlsx, csv, report, long, gong, longer]
+    # 발표의 슬라이드 다섯 장을 30번 되풀이해 150장으로 늘린다.
+    show, shows = os.path.join(SAMPLES, "발표.pptx"), os.path.join(d, "긴 발표.pptx")
+    with zipfile.ZipFile(show) as a, zipfile.ZipFile(shows, "w", zipfile.ZIP_DEFLATED) as z:
+        for n in a.namelist():
+            body = a.read(n)
+            if n == "ppt/presentation.xml":
+                i, j = body.index(b"<p:sldId "), body.index(b"</p:sldIdLst>")
+                body = body[:i] + body[i:j] * 30 + body[j:]
+            z.writestr(n, body)
+    return [os.path.join(SAMPLES, "매출.xlsx"), xlsx, csv, report, long, gong, longer, show, shows]
 
 
 def tree(p):
@@ -153,11 +162,11 @@ if __name__ == "__main__":
                 got = sorted(run(exe, f, f"{i}-{name}") for _ in range(3))
                 s, mb, peak, cpu, _ = got[1]
                 print(f"측정: {os.path.basename(f)} {name}: 열기 {s:.2f}초, 메모리 {mb}MB (여는 동안 {peak}MB), CPU {cpu:.2f}초", flush=True)
-        for i in (2, 4, 6):
+        for i in (2, 4, 6, 8):
             for name, exe in (("webview2", old), ("native", new)):
                 print(f"측정: {os.path.basename(files[i])} {name}: 3초 스크롤에 CPU {run(exe, files[i], f'{i}-scroll-{name}', scroll)[4]:.2f}초", flush=True)
-        run(new, files[0], "5-search", search)
+        run(new, files[0], "search", search)
         subprocess.run(["reg", "add", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "/v", "AppsUseLightTheme", "/t", "REG_DWORD", "/d", "0", "/f"], check=True, capture_output=True)
-        run(new, files[0], "6-dark", search)
-        run(new, files[3], "7-dark", lambda _: (keys(0x22), keys(0x22)))
+        run(new, files[0], "dark-sheet", search)
+        run(new, files[3], "dark-word", lambda _: (keys(0x22), keys(0x22)))
     print(f"측정: exe 지금 앱 {os.path.getsize(old) / 2**20:.1f}MB, 시제품 {os.path.getsize(new) / 2**20:.1f}MB")

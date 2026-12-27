@@ -1,4 +1,4 @@
-//! WebView2 없이 엑셀·CSV·Word를 보여 주는 시제품. 문서는 BetterMS 엔진이 읽고, 화면은 GPUI가 GPU로 그린다.
+//! WebView2 없이 엑셀·CSV·Word·한글·PowerPoint를 보여 주는 시제품. 문서는 BetterMS 엔진이 읽고, 화면은 GPUI가 GPU로 그린다.
 #![windows_subsystem = "windows"]
 
 mod art;
@@ -11,7 +11,7 @@ mod sheet;
 
 use field::Field;
 use gpui::{canvas, div, prelude::*, px, rgba, size, AnimationExt, App, Bounds, ClipboardItem, Context, Div, Entity, ExternalPaths, FocusHandle, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, PathPromptOptions, Pixels, Point, ScrollDelta, ScrollEvent, SharedString, Stateful, Task, TitlebarOptions, Window, WindowAppearance, WindowBounds, WindowControlArea, WindowOptions};
-use grid::{Frame, Theme, DARK, FONT, HEAD, LIGHT, WORD_DARK, WORD_LIGHT};
+use grid::{Frame, Theme, DARK, FONT, HEAD, LIGHT, SHOW_DARK, SHOW_LIGHT, WORD_DARK, WORD_LIGHT};
 use page::{Doc, Maker};
 use paper::{Shot, Sight};
 use sheet::{col_name, Meta, Sheet};
@@ -36,7 +36,8 @@ fn load(path: &str, maker: Maker) -> Result<Opened, String> {
     match (h.r#type.as_str(), h.kind.as_deref()) {
         ("book", _) => { let m = sheet::meta(&body)?; let first = Sheet::load(&m, m.active)?; Ok(Opened::Book(m, first)) }
         ("pages", _) => maker.open(body).map(Opened::Pages),
-        _ => { let _ = sheet::ask("/api/close", serde_json::json!({ "id": h.id })); Err("이 시제품은 엑셀, CSV, Word, 한글만 엽니다.".into()) }
+        ("slides", _) => maker.slides(body).map(Opened::Pages),
+        _ => { let _ = sheet::ask("/api/close", serde_json::json!({ "id": h.id })); Err("이 시제품은 엑셀, CSV, Word, 한글, PowerPoint만 엽니다.".into()) }
     }
 }
 
@@ -103,7 +104,7 @@ impl Shell {
     }
 
     fn theme(&self) -> Theme {
-        match (self.pages.is_some(), self.dark) { (true, true) => WORD_DARK, (true, _) => WORD_LIGHT, (_, true) => DARK, _ => LIGHT }
+        match (self.pages.is_some(), self.dark) { _ if self.pages.as_ref().is_some_and(|d| d.deck) => if self.dark { SHOW_DARK } else { SHOW_LIGHT }, (true, true) => WORD_DARK, (true, _) => WORD_LIGHT, (_, true) => DARK, _ => LIGHT }
     }
     /// 내용 앞에 놓인 머리글의 크기
     fn head(&self) -> [f64; 2] { if self.pages.is_some() { [0.0; 2] } else { HEAD } }
@@ -131,8 +132,10 @@ impl Shell {
                                 s.show(first, cx);
                             }
                             Opened::Pages(d) => {
-                                // 창에 맞추되 너무 키우지 않는다. 지금 앱과 같다.
-                                s.zoom = (f32::from(window.viewport_size().width) as f64 / d.size()[0]).clamp(0.25, 1.15);
+                                // 창에 맞추되 너무 키우지 않는다. 슬라이드는 한 장이 다 보이게 한다. 지금 앱과 같다.
+                                let [w, h] = [window.viewport_size().width, window.viewport_size().height].map(|n| f32::from(n) as f64);
+                                // 84는 제목 줄과 아래 줄의 높이
+                                s.zoom = if d.deck { (w / d.size()[0]).min((h - 84.0) / (d.pages[0].h + paper::TOP * 2.0) as f64).clamp(0.1, 4.0) } else { (w / d.size()[0]).clamp(0.25, 1.15) };
                                 (s.meta, s.sheet, s.pages, s.note, s.text) = (None, None, Some(Arc::new(d)), None, [0; 2]);
                                 (s.scroll, s.goal) = ([0.0; 2], [0.0; 2]);
                                 s.slide = 0.3;
@@ -249,7 +252,7 @@ impl Shell {
     }
 
     fn set_zoom(&mut self, z: f64, about: [f64; 2], cx: &mut Context<Self>) {
-        let z = z.clamp(0.25, 4.0);
+        let z = z.clamp(0.1, 4.0);
         let k = z / self.zoom;
         let g = [0, 1].map(|i| (self.scroll[i] + about[i]) * k - about[i]);
         self.zoom = z;
@@ -389,6 +392,24 @@ impl Shell {
 
     fn page_key(&mut self, d: &Doc, e: &KeyDownEvent, cx: &mut Context<Self>) {
         let (k, m, [x, y], page) = (e.keystroke.key.as_str(), e.keystroke.modifiers, self.goal, self.room()[1] - 60.0);
+        if d.deck && !m.control {
+            // 슬라이드가 통째로 보이는 크기에서는 화살표와 스페이스도 한 장씩 넘긴다. 지금 앱과 같다.
+            let (at, whole) = (d.at(Sight { scroll: self.goal, ..self.sight() }), d.pages[0].h as f64 * self.zoom <= self.room()[1]);
+            let to = match k {
+                "pagedown" | "right" => Some(at + 1),
+                "pageup" | "left" => Some(at.saturating_sub(1)),
+                "down" if whole => Some(at + 1),
+                "up" if whole => Some(at.saturating_sub(1)),
+                "space" if whole => Some(if m.shift { at.saturating_sub(1) } else { at + 1 }),
+                _ => None,
+            };
+            if let Some(i) = to {
+                let p = &d.pages[i.min(d.pages.len() - 1)];
+                self.scroll_to([x, p.y as f64 * self.zoom - ((self.room()[1] - p.h as f64 * self.zoom) / 2.0).max(8.0)]);
+                cx.notify();
+                return cx.stop_propagation();
+            }
+        }
         match k {
             "c" if m.control => { let [a, b] = self.picked_text(); if a < b { cx.write_to_clipboard(ClipboardItem::new_string(d.copy(a, b))) } }
             "a" if m.control => self.text = [0, d.text.len() as u32],
@@ -568,9 +589,8 @@ impl Shell {
     }
 
     fn page_no(&self, d: &Doc) -> String {
-        let s = self.sight();
-        let at = ((s.scroll[1] + s.room[1] / 2.0) / s.zoom) as f32;
-        format!("{} / {}쪽", number(d.pages.partition_point(|p| p.y <= at).max(1) as f64), number(d.pages.len() as f64))
+        let n = format!("{} / {}", number(d.at(self.sight()) as f64 + 1.0), number(d.pages.len() as f64));
+        if d.deck { format!("슬라이드 {n}") } else { n + "쪽" }
     }
 
     /// 남길 그림만 두고 나머지는 그래픽 메모리에서도 치운다.
@@ -661,7 +681,7 @@ impl Shell {
         let t = self.theme();
         let busy = self.note.as_deref().is_some_and(|n| n.ends_with("여는 중"));
         div().flex().flex_1().flex_col().items_center().justify_center().gap(px(14.0))
-            .child(div().text_size(px(20.0)).font_weight(FontWeight::BOLD).child(self.note.clone().unwrap_or("엑셀, CSV, Word, 한글 파일을 여기에 놓으세요".into())))
+            .child(div().text_size(px(20.0)).font_weight(FontWeight::BOLD).child(self.note.clone().unwrap_or("엑셀, CSV, Word, 한글, PowerPoint 파일을 여기에 놓으세요".into())))
             .children((!busy).then(|| self.button("open", "파일 열기").h(px(36.0)).px(px(18.0)).bg(rgba(t.accent)).text_color(rgba(0xffffffff)).hover(|s| s.bg(rgba(0x0b6039ff)).text_color(rgba(0xffffffff))).on_click(cx.listener(|s, _, w, cx| s.pick_file(w, cx)))))
     }
 }

@@ -10,7 +10,10 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
+use unicode_bidi::Level;
 use unicode_linebreak::linebreaks;
+
+mod deck;
 
 /// 그리지 않는 글자 (빈칸, 탭, 그림 자리)
 pub const GAP: u16 = u16::MAX;
@@ -64,6 +67,8 @@ pub struct Doc {
     pub pages: Vec<Page>,
     /// 그림마다 하나씩, 그 자체로 온전한 SVG
     pub pics: Vec<String>,
+    /// 슬라이드라 한 장씩 넘겨 본다.
+    pub deck: bool,
 }
 
 impl Drop for Doc {
@@ -89,9 +94,14 @@ struct Ink<'a> {
     over: bool,
     /// 밑줄의 모양과 색
     deco: Option<(Kind, u32)>,
+    caps: Caps,
 }
 
-const PLAIN: Ink = Ink { family: crate::grid::FONT, size: 16.0, bold: false, italic: false, color: 0x000000ff, back: 0, under: false, strike: false, space: 0.0, word: 0.0, tall: (1.2, false), drop: 0.0, rise: 0.0, over: false, deco: None };
+/// 소문자를 대문자로 바꾸어 보이는 방식
+#[derive(Clone, Copy, PartialEq)]
+enum Caps { No, All, Small }
+
+const PLAIN: Ink = Ink { family: crate::grid::FONT, size: 16.0, bold: false, italic: false, color: 0x000000ff, back: 0, under: false, strike: false, space: 0.0, word: 0.0, tall: (1.2, false), drop: 0.0, rise: 0.0, over: false, deco: None, caps: Caps::No };
 
 fn named(v: &str) -> Option<u32> {
     color(v).or_else(|| Some(match v {
@@ -102,13 +112,16 @@ fn named(v: &str) -> Option<u32> {
     }))
 }
 
+/// 오른쪽에서 왼쪽으로 쓰는 글자나 방향을 바꾸는 표시가 있는지
+fn turns(s: &str) -> bool { s.contains(|c| matches!(c, '\u{590}'..='\u{8ff}' | '\u{200f}' | '\u{202b}' | '\u{202e}' | '\u{2067}' | '\u{fb1d}'..='\u{fefc}' | '\u{10800}'..='\u{10fff}' | '\u{1e800}'..='\u{1efff}')) }
+
 impl<'a> Ink<'a> {
     fn over(&self, t: &Tag<'a>) -> Ink<'a> {
         let mut o = self.clone();
         if t.name == "sup" { (o.drop, o.size) = (o.drop - self.size / 3.0 - 1.0, self.size * 0.833); if !self.family.starts_with("hwp") { o.tall = (0.0, false) } }
         if t.name == "a" { o.under = true }
         if t.name == "s" { o.strike = true }
-        let em = |v: &str, size: f32| v.strip_suffix("em").map_or_else(|| len(v), |n| len(n).map(|n| n * size));
+        let em = |v: &str, size: f32| match (v.strip_suffix("em"), v.strip_suffix('%')) { (Some(n), _) => len(n).map(|n| n * size), (_, Some(n)) => len(n).map(|n| n * size / 100.0), _ => len(v) };
         let (mut space, mut word, mut rise) = (None, None, None);
         for (k, v) in t.css() {
             match k {
@@ -125,6 +138,8 @@ impl<'a> Ink<'a> {
                     let kind = if v.contains("dashed") { Kind::Dashed } else if v.contains("dotted") { Kind::Dotted } else if v.contains("double") { Kind::Double } else { Kind::Fill };
                     if let Some(c) = color(v) { o.deco = Some((kind, c)) }
                 }
+                "text-transform" => o.caps = if v == "uppercase" { Caps::All } else { Caps::No },
+                "font-variant-caps" => o.caps = if v == "small-caps" { Caps::Small } else { Caps::No },
                 "letter-spacing" => space = Some(v),
                 "word-spacing" => word = Some(v),
                 "top" if t.get("position") == Some("relative") => rise = Some(v),
@@ -150,7 +165,7 @@ impl<'a> Ink<'a> {
 enum What { Glyph, Space, Tab, Break, Box(u32) }
 
 #[derive(Clone, Copy)]
-struct Unit { what: What, font: FontId, id: u16, emoji: bool, wide: bool, at: u32, adv: f32, ink: u16, /** 이 앞에서 줄을 바꿀 수 있다 */ cut: bool }
+struct Unit { what: What, font: FontId, id: u16, emoji: bool, wide: bool, at: u32, adv: f32, ink: u16, /** 이 앞에서 줄을 바꿀 수 있다 */ cut: bool, /** 홀수이면 오른쪽에서 왼쪽으로 읽는다 */ level: Level }
 
 #[derive(Default)]
 struct Para<'a, 'b> { units: Vec<Unit>, inks: Vec<(Ink<'a>, Face)>, boxes: Vec<&'b Tag<'a>>,
@@ -311,7 +326,7 @@ impl Maker {
     fn gather<'a, 'b>(&mut self, n: &'b [Node<'a>], ink: &Ink<'a>, p: &mut Para<'a, 'b>) {
         for n in n {
             let t = match n {
-                Node::Text(t) => { self.shape(t, ink, p, false); continue }
+                Node::Text(t) => { self.say_in(t, ink, p); continue }
                 Node::Tag(t) => t,
             };
             let i = ink.over(t);
@@ -319,7 +334,13 @@ impl Maker {
             if t.name == "i" && t.kids.is_empty() { if t.get("font-size").is_some() { self.put(What::Space, "", &i, p) } }
             // shortcut: 덧말은 괄호에 넣어 뒤에 적는다. 줄 위에 얹으려면 줄마다 높이를 따로 재야 한다.
             else if t.name == "rt" { self.shape("(", &i, p, false); self.gather(&t.kids, &i, p); self.shape(")", &i, p, false) }
-            else if t.name == "math" { self.math(t, &i, p) }
+            else if t.name == "math" {
+                // 따로 떨어진 수식은 제 줄을 갖는다.
+                let own = t.a("display") == Some("block");
+                if own && p.units.last().is_some_and(|u| u.what != What::Break) { self.put(What::Break, "\n", &i, p) }
+                self.math(t, &i, p);
+                if own { self.put(What::Break, "\n", &i, p) }
+            }
             else if t.name == "br" { self.put(What::Break, "\n", &i, p) }
             else if t.is("ts") { self.put(What::Tab, "\t", &i, p) }
             else if t.is("im") || t.name == "table" {
@@ -372,6 +393,20 @@ impl Maker {
         }
     }
 
+    fn say_in<'a>(&mut self, t: &str, ink: &Ink<'a>, p: &mut Para<'a, '_>) {
+        match ink.caps {
+            Caps::No => self.shape(t, ink, p, false),
+            Caps::All => self.shape(&t.to_uppercase(), ink, p, false),
+            Caps::Small => {
+                let small = Ink { size: ink.size * 0.8, ..ink.clone() };
+                for k in t.as_bytes().chunk_by(|a, b| a.is_ascii_lowercase() == b.is_ascii_lowercase()) {
+                    let k = std::str::from_utf8(k).unwrap_or("");
+                    if k.starts_with(|c: char| c.is_ascii_lowercase()) { self.shape(&k.to_uppercase(), &small, p, false) } else { self.shape(k, ink, p, false) }
+                }
+            }
+        }
+    }
+
     fn ink<'a>(&mut self, i: &Ink<'a>, p: &mut Para<'a, '_>) -> u16 {
         if p.inks.last().is_none_or(|k| k.0 != *i) { let f = self.face(i); p.inks.push((i.clone(), f)) }
         p.inks.len() as u16 - 1
@@ -379,7 +414,7 @@ impl Maker {
 
     fn put<'a>(&mut self, what: What, s: &str, i: &Ink<'a>, p: &mut Para<'a, '_>) {
         let ink = self.ink(i, p);
-        p.units.push(Unit { what, font: p.inks[ink as usize].1.id, id: GAP, emoji: false, wide: false, at: self.doc.text.len() as u32, adv: 0.0, ink, cut: false });
+        p.units.push(Unit { what, font: p.inks[ink as usize].1.id, id: GAP, emoji: false, wide: false, at: self.doc.text.len() as u32, adv: 0.0, ink, cut: false, level: Level::ltr() });
         self.doc.text += s;
     }
 
@@ -401,10 +436,13 @@ impl Maker {
                         let blank = c == ' ' || c == '\u{a0}' || c == '\u{3000}';
                         p.units.push(Unit {
                             what: if c == ' ' { What::Space } else { What::Glyph }, font: r.font_id, id: if blank { GAP } else { g.id.0 as u16 }, emoji: g.is_emoji,
-                            wide: blank || matches!(c, '\u{3041}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}'), at: (start + g.index) as u32, adv: g.position.x.into(), ink, cut: false,
+                            wide: blank || matches!(c, '\u{3041}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}'), at: (start + g.index) as u32, adv: g.position.x.into(), ink, cut: false, level: Level::ltr(),
                         });
                     }
                 }
+                // 글꼴 엔진은 오른쪽에서 왼쪽으로 놓은 글자를 읽는 차례로 줄 수도 있다.
+                let turned = turns(word);
+                if turned { p.units[from..].sort_by(|a, b| a.adv.total_cmp(&b.adv)) }
                 // 놓인 자리를 나아간 폭으로 바꾼다.
                 for k in from..p.units.len() {
                     let next = p.units.get(k + 1).map_or(line.width.into(), |u| u.adv);
@@ -412,6 +450,8 @@ impl Maker {
                     p.units[k].adv = next - p.units[k].adv + if more { i.space } else { 0.0 };
                     if matches!(self.doc.text.as_bytes()[p.units[k].at as usize], b' ' | 0xc2) && p.units[k].id == GAP { p.units[k].adv = i.word + if half { i.size / 2.0 + i.space } else { p.units[k].adv } }
                 }
+                // 오른쪽에서 왼쪽으로 놓인 글도 읽는 차례로 둔다. 줄을 나눈 뒤에 다시 뒤집는다.
+                if turned { p.units[from..].sort_by_key(|u| u.at) }
             }
             match part.as_bytes().last() {
                 Some(b'\n') => self.put(What::Break, "\n", i, p),
@@ -441,6 +481,11 @@ impl Maker {
         for u in &mut p.units {
             while c.peek().is_some_and(|c| **c < u.at) { c.next(); }
             u.cut = c.peek().is_some_and(|c| **c == u.at);
+        }
+        let rtl = t.get("direction") == Some("rtl");
+        if rtl || turns(&self.doc.text[from..]) {
+            let b = unicode_bidi::BidiInfo::new(&self.doc.text[from..], Some(if rtl { Level::rtl() } else { Level::ltr() }));
+            for u in &mut p.units { u.level = b.levels[u.at as usize - from] }
         }
         if ink.whole(t) {
             // 낱말 안에서는 줄을 바꾸지 않는다.
@@ -516,6 +561,7 @@ impl Maker {
 
     fn lines<'a>(&mut self, t: &Tag<'a>, p: &mut Para<'a, '_>, base: &Ink<'a>, x0: f32, inner: f32) {
         let align = t.get("text-align").unwrap_or("");
+        let rtl = t.get("direction") == Some("rtl");
         let all = t.get("text-align-last") == Some("justify");
         let each = t.get("text-justify") == Some("inter-character");
         let indent = if t.rest { 0.0 } else { t.px("text-indent").unwrap_or(0.0) };
@@ -601,7 +647,7 @@ impl Maker {
             let slots = if align == "justify" && (!hard || all) && spare > 0.0 { u[loose..seen].iter().take(seen.saturating_sub(loose + 1)).filter(|k| k.wide || each).count() } else { 0 };
             let more = if slots > 0 { spare / slots as f32 } else { 0.0 };
             let whole = u[from..end].iter().any(|k| matches!(k.what, What::Box(b) if p.boxes[b as usize].is("tb")));
-            let shift = match align { _ if whole => spare / 2.0, "center" => spare / 2.0, "right" | "end" => spare, _ => 0.0 };
+            let shift = match align { _ if whole => spare / 2.0, "center" => spare / 2.0, "right" => spare, "left" => 0.0, _ if slots == 0 && rtl != (align == "end") => spare, _ => 0.0 };
 
             // 줄 높이: 글자마다의 줄 높이와 그림을 모두 품는다.
             let mut ext = if whole { [0.0; 2] } else { extent(base.height(), base.size, &strut) };
@@ -614,14 +660,23 @@ impl Maker {
             }
             let h = (ext[0] + ext[1]).max(tall);
             let (y, base_y) = (self.f.y, h - ext[1]);
-            let left = l + start + shift;
+            let mut left = l + if rtl { 0.0 } else { start } + shift;
+            // 보이는 차례: 줄 끝의 빈칸은 문단의 방향을 따르고, 한 글자를 이루는 여러 모양은 그대로 둔다.
+            let mut order: Vec<usize> = (from..end).collect();
+            if rtl || u[from..end].iter().any(|k| k.level.is_rtl()) {
+                let base = if rtl { Level::rtl() } else { Level::ltr() };
+                let levels: Vec<Level> = (from..end).map(|k| if k < seen { u[k].level } else { base }).collect();
+                order = unicode_bidi::BidiInfo::reorder_visual(&levels).into_iter().map(|k| from + k).collect();
+                for s in order.chunk_by_mut(|a, b| u[*a].at == u[*b].at) { s.sort_unstable() }
+                if rtl { left -= (seen..end).filter(|k| u[*k].what == What::Space).map(width).sum::<f32>() }
+            }
 
             // 글자와 그림을 놓는다.
             let text = u.get(from).map_or(p.end - 1, |k| k.at);
             let runs = self.f.c.runs.len() as u32;
             let mut x = 0.0;
             let mut key = None;
-            for k in from..end {
+            for k in order {
                 let (g, (ink, _)) = (u[k], &p.inks[u[k].ink as usize]);
                 let shown = k < seen;
                 let mut w = if shown || g.what == What::Space { width(k) } else { 0.0 };
@@ -886,7 +941,7 @@ impl Maker {
                 let (cx, cw) = (xs[c.c], xs[c.c + c.cs] - xs[c.c]);
                 let b = [half(0, c.r, c.c), half(1, c.c + c.cs, c.r), half(0, c.r + c.rs, c.c), half(1, c.c, c.r)];
                 // 번지는 색, 무늬, 대각선은 높이를 안 뒤에 그림으로 채운다.
-                let wash = c.t.get("background").filter(|v| self.hwp && v.contains('('));
+                let wash = c.t.get("background").filter(|v| ["gradient(", "url("].iter().any(|k| v.contains(k)));
                 if wash.is_some() { self.svg(String::new(), cx, y, cw, 0.0) }
                 let back = if wash.is_some() { Some((self.f.c.pics.len() - 1, true)) } else { c.t.get("background").and_then(named).map(|color| {
                     self.f.c.rects.push(Rect { x: cx, y, w: cw, h: 0.0, color, kind: Kind::Fill, over: self.f.over });
@@ -1322,6 +1377,11 @@ impl Maker {
                 }
             }
         }
+        self.finish()
+    }
+
+    /// 쪽을 위에서부터 늘어놓는다.
+    fn finish(mut self) -> Result<Doc, String> {
         if self.doc.pages.is_empty() { return Err("보여 줄 쪽이 없습니다.".into()) }
         let mut y = crate::paper::TOP;
         for p in &mut self.doc.pages { p.y = y; y += p.h + crate::paper::GAP }
@@ -1367,6 +1427,21 @@ mod tests {
         let (_, pages) = set(&(four + &p("", "e<br>f<br>g")));
         assert_eq!([words(&pages[0]), words(&pages[1])], [vec!["a", "b", "c", "d"], vec!["e", "f", "g"]]);
         assert_eq!(pages[1][0].1, 20.0);
+    }
+
+    #[test]
+    fn reads_right_to_left() {
+        let (d, pages) = set(&p("direction:rtl;", "<span>אבג 12 </span><b>דה</b>"));
+        let c = &d.canvases[0];
+        let l = &c.lines[0];
+        // 오른쪽 끝에 붙고, 뒤에 읽을 글자가 왼쪽에 오며, 숫자는 그대로 읽는다.
+        assert!((pages[0][0].0 + l.w - 220.0).abs() < 0.1);
+        let g: Vec<_> = c.glyphs.iter().map(|g| g.at as usize).collect();
+        let at = |s: &str| g.iter().position(|a| *a == d.text.find(s).unwrap()).unwrap();
+        assert!(at("ה") < at("ד") && at("ד") < at("1") && at("1") < at("2") && at("2") < at("ג") && at("ג") < at("א"), "{g:?}");
+        assert!(c.glyphs.is_sorted_by(|a, b| a.x <= b.x));
+        // 방향만 뒤집는 표시가 있어도 읽는 차례를 지킨다.
+        assert_eq!(set(&p("", "a \u{202e}bc de")).0.find("bc de").len(), 1);
     }
 
     #[test]
