@@ -1,8 +1,11 @@
-# WebView2 없는 시제품(native/)을 Windows에서 빌드하고 지금 앱과 견준다. 릴리즈에는 들어가지 않는다.
+# WebView2 없는 시제품(native/)을 Windows에서 빌드하고 지금 앱과 견준다.
+# 웹에서 native-v0.1.0 꼴의 태그로 릴리즈를 만들면, 확인을 통과한 실행 파일을 거기에 붙인다.
 name: Native prototype
 
 on:
   push:
+    branches: ["**"]
+    tags: ["native-v*"]
     paths: ["native/**", ".github/workflows/native.yml"]
   workflow_dispatch:
 
@@ -64,3 +67,25 @@ jobs:
           path: |
             native/target/release/betterms-native.exe
             shots/*
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/native-v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: BetterMS-native
+          path: out
+      # 태그와 native/Cargo.toml의 버전이 다르면 여기서 멈춘다.
+      - run: |
+          v=${GITHUB_REF_NAME#native-v}
+          grep -qx "version = \"$v\"" native/Cargo.toml
+          zip=BetterMS-native_${v}_x64-portable.zip
+          zip -j "$zip" "$(find out -name betterms-native.exe)" THIRD_PARTY.md
+          gh release upload "$GITHUB_REF_NAME" "$zip" --clobber

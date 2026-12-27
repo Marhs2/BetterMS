@@ -645,7 +645,7 @@ dependencies = [
 
 [[package]]
 name = "betterms-native"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "betterms",
  "fontdb 0.24.0",
