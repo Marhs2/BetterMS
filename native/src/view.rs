@@ -51,7 +51,7 @@ fn read(path: &str, pass: Option<String>, tab: &str, ask: &Ask, csv: &[String; 2
     let h: Head = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
     let about = serde_json::from_slice(&body).unwrap_or_default();
     let doc = match (h.r#type.as_str(), h.kind.as_deref()) {
-        ("book", _) => { let mut m = sheet::meta(&body)?; m.active = m.names.iter().position(|n| n == tab).unwrap_or(m.active); let first = Sheet::load(&m, m.active, csv)?; Ok(Opened::Book(m, first)) }
+        ("book", _) => { let mut m = sheet::meta(&body)?; m.active = m.names.iter().position(|n| n == tab).unwrap_or(m.active); let mut first = Sheet::load(&m, m.active, csv)?; first.draw(maker); Ok(Opened::Book(m, first)) }
         ("pages", _) => maker.open(body).map(Opened::Pages),
         ("text", _) => maker.text(body, path, ask.raw).map(Opened::Pages),
         ("slides", _) => maker.slides(body).map(Opened::Pages),
@@ -479,12 +479,12 @@ impl View {
         let from = if i > self.tab { 1.0 } else { -1.0 };
         self.leave();
         self.tab = i;
-        let csv = self.book.read.clone();
-        let work = cx.background_spawn(async move { Sheet::load(&meta, i, &csv) });
+        let (csv, maker) = (self.book.read.clone(), Maker::new(cx.text_system().clone()));
+        let work = cx.background_spawn(async move { let mut s = Sheet::load(&meta, i, &csv)?; s.draw(maker); Ok::<_, String>(s) });
         self.job = cx.spawn_in(window, async move |me, cx| {
             let done = work.await;
-            let _ = me.update(cx, |s, cx| match done {
-                Ok(sheet) => { s.slide = from; s.show(sheet, cx) }
+            let _ = me.update_in(cx, |s, window, cx| match done {
+                Ok(sheet) => { s.clear_shots(|_| false, window); s.slide = from; s.show(sheet, cx) }
                 Err(e) => { s.sheet = None; s.fail = Some(Fail { text: e, lock: None }); cx.notify() }
             });
         });
@@ -1061,15 +1061,13 @@ impl View {
     }
 
     /// 보이는 그림을 화면에 놓일 크기로 뒤에서 그려 둔다.
-    fn want_shots(&mut self, d: &Arc<Doc>, window: &mut Window, cx: &mut Context<Self>) {
-        let seen = d.seen(self.sight());
+    fn want_shots(&mut self, d: &Arc<Doc>, near: Vec<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let scale = self.zoom as f32 * window.scale_factor();
-        let near = seen.start.saturating_sub(1)..(seen.end + 1).min(d.pages.len());
         let mut want: HashMap<u32, [f32; 4]> = d.pics(near).map(|(k, [w, h])| (k, [0.0, 0.0, w, h])).collect();
         // 크게 키운 PDF 쪽은 통째로 그리면 너무 커서, 흐린 것을 깔고 보이는 부분만 또렷하게 그린다.
         // 큰 사진도 그렇게 하고, 4배가 넘으면 점이 보이게 그 부분만 키운다.
         let photo = d.photo.as_ref().filter(|p| !p.svg && !p.film);
-        for i in seen.filter(|i| (d.pdf.is_some() || photo.is_some()) && (d.pages[*i].w.max(d.pages[*i].h) * if photo.is_some() { scale.min(1.0) } else { scale } > BIG || photo.is_some() && scale >= 4.0)) {
+        for i in Some(d.seen(self.sight())).filter(|_| d.pdf.is_some() || photo.is_some()).into_iter().flatten().filter(|i| d.pages[*i].w.max(d.pages[*i].h) * if photo.is_some() { scale.min(1.0) } else { scale } > BIG || photo.is_some() && scale >= 4.0) {
             let [x, y, w, h] = d.window(i, self.sight());
             let k = i as u32 | paper::SHARP;
             let old = self.shots.borrow().get(&k).filter(|s| s.scale == scale && s.area[0] <= x && s.area[1] <= y && s.area[0] + s.area[2] >= x + w && s.area[1] + s.area[3] >= y + h).map(|s| s.area);
@@ -1174,7 +1172,8 @@ impl View {
 
     fn page_view(&mut self, d: &Arc<Doc>, window: &mut Window, cx: &mut Context<Self>) -> Div {
         self.lay(cx);
-        self.want_shots(d, window, cx);
+        let seen = d.seen(self.sight());
+        self.want_shots(d, (seen.start.saturating_sub(1)..(seen.end + 1).min(d.pages.len())).collect(), window, cx);
         let (me, doc, sight, t, sel, hits, on, shots) = (cx.entity(), d.clone(), self.sight(), self.theme(), self.picked_text(), self.hits.clone(), self.hit, self.shots.clone());
         let slide = self.slide;
         let draw = canvas(move |b, _, cx| me.update(cx, |s, cx| s.laid(b, cx)), move |mut b, _, window, cx| {
@@ -1186,13 +1185,23 @@ impl View {
         self.stage(draw, cx).bg(rgba(self.theme().desk))
     }
 
-    fn sheet_view(&self, s: &Arc<Sheet>, cx: &mut Context<Self>) -> Div {
-        let (me, sheet, f, hits) = (cx.entity(), s.clone(), self.frame(), self.hits.clone());
+    fn sheet_view(&mut self, s: &Arc<Sheet>, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        if let Some(d) = &s.art {
+            let (f, [w, h]) = (self.frame(), self.room());
+            // 고정한 쪽과 밀리는 쪽에 보이는 것을 모은다.
+            let pane = |x: f64, y: f64| grid::Pane { s, v: f, hits: &[], x, y, cols: 0..0, rows: 0..0, lines: false };
+            let mut near: Vec<usize> = [(0.0, 0.0), (f.scroll[0], 0.0), (0.0, f.scroll[1]), (f.scroll[0], f.scroll[1])].iter().enumerate().filter(|(i, _)| [s.freeze != [0, 0], s.freeze[0] > 0, s.freeze[1] > 0, true][*i])
+                .flat_map(|(_, (x, y))| pane(-x, -y).seen([0.0, 0.0, w, h]).map(|p| p.0).collect::<Vec<_>>()).collect();
+            near.sort_unstable();
+            near.dedup();
+            self.want_shots(d, near, window, cx);
+        }
+        let (me, sheet, f, hits, shots) = (cx.entity(), s.clone(), self.frame(), self.hits.clone(), self.shots.clone());
         let slide = self.slide;
         let draw = canvas(move |b, _, cx| me.update(cx, |s, cx| s.laid(b, cx)), move |mut b, _, window, cx| {
             window.with_content_mask(Some(gpui::ContentMask { bounds: b }), |window| {
                 b.origin.x += px((slide * 34.0) as f32);
-                grid::paint(&sheet, f, &hits, b, window, cx);
+                grid::paint(&sheet, f, &hits, &shots.borrow(), b, window, cx);
             });
         });
         self.stage(draw, cx).bg(rgba(self.theme().tone.paper()))
@@ -1234,7 +1243,7 @@ impl Render for View {
                 cx.notify();
             }));
         match (self.sheet.clone(), self.pages.clone()) {
-            (Some(s), _) => root.child(self.formula(&s, cx)).child(div().flex().flex_1().min_h_0().child(self.sheet_view(&s, cx)).children(self.beside(cx))).child(self.foot(cx)),
+            (Some(s), _) => root.child(self.formula(&s, cx)).child(div().flex().flex_1().min_h_0().child(self.sheet_view(&s, window, cx)).children(self.beside(cx))).child(self.foot(cx)),
             (_, Some(d)) => root.children(self.tells(cx).into_iter().enumerate().map(|(i, (say, run))| self.tell(i, say, run))).child(self.page_view(&d, window, cx)).child(self.foot(cx)),
             _ => root.child(self.blank(cx)).children(self.meta.is_some().then(|| self.foot(cx))),
         }

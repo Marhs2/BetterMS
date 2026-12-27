@@ -203,6 +203,8 @@ impl Sheet {
         self.used = [rank(self.ends[0] + 1).saturating_sub(1), self.ends[1]];
         // 표보다 조금 넓게 빈 칸을 보인다. 끝에 놓인 메모도 볼 수 있어야 한다.
         let (r, c) = self.notes.keys().fold((0, 0), |m, n| (m.0.max(self.shown(n.0).unwrap_or(0)), m.1.max(n.1)));
+        self.fig_rows = self.figs.iter().map(|f| if f.at.0 < len as u32 && f.at.1 + f.h <= self.high.size(f.at.0) + 3.0 { self.shown(f.at.0) } else { Some(self.rank(f.at.0)) }).collect();
+        let (r, c) = self.figs.iter().zip(&self.fig_rows).fold((r, c), |m, (f, r)| (m.0.max(r.map_or(0, |r| r + (f.h / self.high.size.max(1.0)) as u32 + 3)), m.1.max(f.at.2 + (f.w / self.cols.size.max(1.0)) as u32 + 2)));
         self.count = [(self.used[0].max(r) + 41).clamp(80, 1 << 20), (self.used[1].max(c) + 11).clamp(40, 1 << 14)];
         self.lines = Axis::new(self.high.size, if some { self.high.odd.iter().filter_map(|o| Some((self.shown(o.0)?, o.1))).collect() } else { self.high.odd.iter().map(|o| (o.0, o.1)).collect() });
         // 합친 칸은 보이는 줄만큼만 차지한다. 위쪽 줄이 숨어도 값은 남는다.
@@ -217,8 +219,10 @@ impl Sheet {
         [if self.lines.pos(want[0]) + 3.0 * self.lines.size <= room[1] { want[0] } else { 0 }, if self.cols.pos(want[1]) + self.cols.size <= room[0] { want[1] } else { 0 }]
     }
     /// 고정하기로 한 줄의 수. 정렬하기 전의 차례로 센다.
-    pub fn fixed_rows(&self) -> u32 {
-        match &self.order { None => self.fixed[0], Some(o) => { let n = (self.fixed[0] as usize).min(o.inv.len()); o.inv[..n].iter().filter(|i| **i != u32::MAX).count() as u32 + self.fixed[0] - n as u32 } }
+    pub fn fixed_rows(&self) -> u32 { self.rank(self.fixed[0]) }
+    /// 파일의 행 r보다 앞에 있는 보이는 행의 수
+    fn rank(&self, r: u32) -> u32 {
+        match &self.order { None => r, Some(o) => { let n = (r as usize).min(o.inv.len()); o.inv[..n].iter().filter(|i| **i != u32::MAX).count() as u32 + r - n as u32 } }
     }
     /// 고른 줄보다 위에 있는 줄들을 고정한다. 정렬했더라도 화면에서 위에 있는 수만큼이다.
     pub fn freeze_at(&self, i: u32, c: u32) -> [u32; 2] {

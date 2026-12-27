@@ -167,11 +167,13 @@ impl Board {
         for y in Self::span(y, h.max(1.0), self.h) { for x in Self::span(x, w.max(1.0), self.w) { self.mix(x, y, [c >> 8, c >> 16, c >> 24].map(|n| n as u8), c & 0xff) } }
     }
     /// 이미 놓일 크기로 그린 그림을 옮긴다.
-    pub fn put(&mut self, x: f32, y: f32, [w, h]: [usize; 2], px: &[u8]) {
+    pub fn put(&mut self, x: f32, y: f32, [w, h]: [usize; 2], px: &[u8], clip: Option<[f32; 4]>) {
+        let [l, t, r, b] = clip.map_or([0.0, 0.0, self.w as f32, self.h as f32], |[x, y, w, h]| [x, y, x + w, y + h]).map(|n| n.round() as i64);
+        let (across, down) = (l.max(0)..r.min(self.w as i64), t.max(0)..b.min(self.h as i64));
         let (x, y) = (x.round() as i64, y.round() as i64);
         for v in 0..h as i64 { for u in 0..w as i64 {
             let (at, to) = ((v as usize * w + u as usize) * 4, (x + u, y + v));
-            if (0..self.w as i64).contains(&to.0) && (0..self.h as i64).contains(&to.1) { self.mix(to.0 as usize, to.1 as usize, [px[at], px[at + 1], px[at + 2]], px[at + 3] as u32) }
+            if across.contains(&to.0) && down.contains(&to.1) { self.mix(to.0 as usize, to.1 as usize, [px[at], px[at + 1], px[at + 2]], px[at + 3] as u32) }
         } }
     }
 }
@@ -194,9 +196,11 @@ mod tests {
     fn board_blends_over_what_is_there() {
         let mut b = Board::new(4, 2);
         b.fill([0.0, 0.0, 2.0, 2.0], 0xff0000ff);
-        b.put(1.0, 0.0, [2, 1], &[0, 0, 0, 0, 0, 255, 0, 128]);
+        b.put(1.0, 0.0, [2, 1], &[0, 0, 0, 0, 0, 255, 0, 128], None);
         assert_eq!((&b.px[..3], &b.px[4..7], &b.px[8..11], &b.px[12..15]), (&[0, 0, 255][..], &[0, 0, 255][..], &[127, 255, 127][..], &[255, 255, 255][..]));
         assert_eq!((on_white(0x00000080), on_white(0x123456ff)), ([127, 127, 127], [0x12, 0x34, 0x56]));
-        b.put(-3.0, 9.0, [2, 1], &[0; 8]);
+        b.put(-3.0, 9.0, [2, 1], &[0; 8], None);
+        b.put(0.0, 1.0, [2, 1], &[255; 8], Some([1.0, 0.0, 3.0, 2.0]));
+        assert_eq!((&b.px[16..19], &b.px[20..23]), (&[0, 0, 255][..], &[255; 3][..]));
     }
 }

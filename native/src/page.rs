@@ -308,6 +308,9 @@ impl Maker {
         Maker { ts: WindowTextSystem::new(ts.clone()), raw: ts, faces: HashMap::new(), doc: Doc::default(), f: Flow::default(), numbers: Numbers::default(), jobs: 0, hwp: false }
     }
 
+    /// 시트의 글 가운데 가장 긴 줄의 폭
+    pub fn width(&self, text: &str, l: &crate::sheet::Look) -> f32 { text.split('\n').map(|t| f32::from(crate::grid::shape(&self.ts, t, l).width())).fold(0.0, f32::max) }
+
     /// CSS의 글꼴 목록에서 이 컴퓨터에 있는 첫 글꼴. 나머지는 없는 글자를 채운다.
     fn face(&mut self, k: &Ink) -> Face {
         if let Some(f) = self.faces.get(&(k.family.to_string(), k.bold, k.italic)) { return f.clone() }

@@ -43,7 +43,9 @@ fn fit([w, h]: [f32; 2], paper: [f32; 2], grow: bool) -> (f32, [f32; 2]) {
 
 /// 시트를 쪽으로 나눈다. 폭은 한 쪽에 맞추고, 높이는 행 사이에서 자른다.
 fn split(s: &Sheet) -> Result<(Vec<Part>, [f32; 2]), String> {
-    let used = s.inked().ok_or("인쇄할 내용이 없습니다.")?;
+    // 표 옆이나 아래에 놓인 그림까지 찍는다.
+    let ends = (0..s.figs.len()).filter_map(|i| s.place(i)).map(|p| [s.lines.at(p[3] - 0.5, s.count[0]), s.cols.at(p[2] - 0.5, s.count[1])]);
+    let used = s.inked().into_iter().chain(ends).reduce(|a, b| [a[0].max(b[0]), a[1].max(b[1])]).ok_or("인쇄할 내용이 없습니다.")?;
     // 합친 칸이 마지막 칸에서 시작하면 끝까지 넣는다.
     let used = s.merges.iter().filter(|m| m[0] <= used[0] && m[1] <= used[1]).fold(used, |u, m| [u[0].max(m[2]), u[1].max(m[3])]);
     let areas: Vec<[u32; 4]> = if s.page.area.is_empty() { vec![[0, 0, used[0], used[1]]] } else { s.page.area.iter().filter_map(|a| { let [r, e] = s.span(a[0], a[2].min(s.ends[0].max(a[0])))?; Some([r, a[1], e.min(used[0].max(r)), a[3].min(used[1].max(a[1]))]) }).collect() };
@@ -135,7 +137,22 @@ impl Job {
                     let (w, h) = ((s.cols.pos(p.cols.end) - s.cols.pos(p.cols.start)) * p.zoom, (s.lines.pos(rows.end) - s.lines.pos(rows.start)) * p.zoom);
                     let pane = Pane { s, v, hits: &[], x: left - s.cols.pos(p.cols.start) * p.zoom, y: y - s.lines.pos(rows.start) * p.zoom, cols: p.cols.clone(), rows, lines: s.page.grid };
                     // 왼쪽과 위의 테두리는 칸 밖에 1px 걸쳐 있다.
-                    Pen::paper(&mut out, self.ts.clone()).clip(rect(left - 1.0, y - 1.0, w + 1.0, h + 1.0), |pen| pane.paint(pen));
+                    Pen::paper(&mut out, self.ts.clone()).clip(rect(left - 1.0, y - 1.0, w + 1.0, h + 1.0), |pen| {
+                        pane.paint(pen);
+                        let (Some(d), Pen::Paper(out, ..)) = (&s.art, pen) else { return };
+                        for (i, at) in pane.seen([left, y, left + w, y + h]) {
+                            let mut m = vec![];
+                            self.page(d, i, &mut m);
+                            let (k, [x, y]) = (p.zoom as f32, [at[0] as f32, at[1] as f32]);
+                            let four = |q: [f32; 4]| [x + q[0] * k, y + q[1] * k, q[2] * k, q[3] * k];
+                            out.extend(m.into_iter().map(|m| match m {
+                                Mark::Fill(q, c) => Mark::Fill(four(q), c),
+                                Mark::Pic(q, n) => Mark::Pic(four(q), n),
+                                Mark::Text(t) => Mark::Text(Text { x: x + t.x * k, y: y + t.y * k, size: t.size * k, at: t.at.iter().map(|a| a * k).collect(), ..t }),
+                                m => m,
+                            }));
+                        }
+                    });
                     y += h;
                 }
             }
@@ -175,7 +192,7 @@ impl Job {
 
     /// 그림을 `scale`배로 그린다.
     fn pic(&self, src: u32, size: [f32; 2], scale: f32) -> Option<([usize; 2], Arc<gpui::RenderImage>)> {
-        let What::Pages(d) = &self.what else { return None };
+        let d = match &self.what { What::Pages(d) => d, What::Book(s) => s.art.as_ref()? };
         let n = size.map(|n| (n * scale).round().clamp(1.0, 16000.0) as i32);
         let image = if let Some(p) = &d.pdf { pdf::paint(p, src as usize, [0.0, 0.0, size[0], size[1]], n.map(|n| n as u16), Default::default()).map(Arc::new)? } else if let Some(p) = d.photo.as_ref().filter(|p| !p.svg) {
             let [w, h] = p.size();
@@ -194,11 +211,15 @@ impl Job {
         let Some(last) = marks.iter().rposition(|m| matches!(m, Mark::Pic(..))) else { return (None, marks) };
         let [w, h] = self.size(i).map(|n| (n * scale).round().max(1.0) as usize);
         let mut b = Board::new(w, h);
-        let mut keep = vec![];
+        let (mut keep, mut clip) = (vec![], None);
         for m in marks.drain(..=last) {
             match m {
-                Mark::Fill(q, c) => b.fill(q.map(|n| n * scale), c),
-                Mark::Pic([x, y, w, h], src) => if let Some((n, i)) = self.pic(src, [w, h], scale) { b.put(x * scale, y * scale, n, i.as_bytes(0).unwrap_or(&[])) },
+                Mark::Fill([x, y, w, h], c) => {
+                    let [l, t, r, e] = clip.map_or([x, y, x + w, y + h], |[a, b, c, d]: [f32; 4]| [x.max(a), y.max(b), (x + w).min(a + c), (y + h).min(b + d)]);
+                    if r > l && e > t { b.fill([l, t, r - l, e - t].map(|n| n * scale), c) }
+                }
+                Mark::Pic([x, y, w, h], src) => if let Some((n, i)) = self.pic(src, [w, h], scale) { b.put(x * scale, y * scale, n, i.as_bytes(0).unwrap_or(&[]), clip.map(|c| c.map(|n| n * scale))) },
+                m @ Mark::Clip(c) => { clip = c; keep.push(m) }
                 // 글은 늘 그림 위에 놓인다.
                 m => keep.push(m),
             }
@@ -269,6 +290,16 @@ mod tests {
             assert!(head.contains("가람시 도서관 운영 안내"), "{head}");
             let (s, m) = { let j = job("매출.xlsx", cx); (j.size(0), (0..j.count()).map(|i| words(&j.marks(i))).collect::<Vec<_>>()) };
             assert!(s[0] > 500.0 && m[0].contains("지점"), "{s:?} {m:?}");
+            // 표 옆의 차트도 찍고, 종이의 여백 밖으로는 나가지 않는다.
+            let m = crate::sheet::meta(&crate::sheet::ask("/api/open", serde_json::json!({ "path": format!("{}/../tests/samples/매출.xlsx", env!("CARGO_MANIFEST_DIR")) })).unwrap()).unwrap();
+            let ts = Arc::new(TextSystem::new(gpui_platform::bench_text_system()));
+            let mut s = Sheet::load(&m, 1, &Default::default()).unwrap();
+            s.draw(crate::page::Maker::new(ts.clone()));
+            let j = Job::with("분기".into(), What::Book(Arc::new(s)), ts, cx.svg_renderer()).unwrap();
+            let (b, _) = j.board(0, 0.5);
+            let b = b.unwrap();
+            let blue = b.px.chunks(4).filter(|p| p[0] > 150 && p[2] < 110).count();
+            assert!(j.marks(0).iter().filter(|m| matches!(m, Mark::Pic(..))).count() == 3 && blue > 200 && b.px[..b.w * 4 * 10].iter().all(|n| *n == 255), "{blue}");
             let j = job("발표.pptx", cx);
             let (b, rest) = j.board(0, 0.5);
             let b = b.unwrap();

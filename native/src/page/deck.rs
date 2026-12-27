@@ -5,7 +5,9 @@ use super::*;
 use std::fmt::Write;
 
 #[derive(Deserialize)]
-struct Slide { html: String, #[serde(default)] hidden: bool }
+struct Slide { html: String, /** 저마다 크기가 다를 때만 있다 */ #[serde(default)] w: Option<f32>, #[serde(default)] h: Option<f32>, #[serde(default)] hidden: bool }
+
+struct Size { w: f32, h: f32 }
 
 #[derive(Deserialize)]
 struct Reply { id: u64, w: f32, h: f32, slides: Vec<Slide> }
@@ -88,6 +90,7 @@ impl Maker {
         self.doc.id = r.id;
         self.doc.deck = true;
         for s in &r.slides {
+            let r = Size { w: s.w.unwrap_or(r.w), h: s.h.unwrap_or(r.h) };
             let mut d = Deck { layers: vec![Layer::default()], count: 0 };
             self.shapes(&mut d, &Tag::of("", parse(&s.html)), STILL, [r.w, r.h]);
             let mut slices = vec![];
@@ -200,7 +203,7 @@ impl Maker {
         let (bw, bh) = ((bw - pad[1] - pad[3]).max(0.0), (bh - pad[0] - pad[2]).max(0.0));
         // 세로쓰기는 가로로 놓은 뒤 통째로 돌린다.
         let mode = t.get("writing-mode").unwrap_or("");
-        let (m, w, h) = if mode.starts_with("vertical") { (mul(m, [0.0, 1.0, -1.0, 0.0, bw, 0.0]), bh, bw) } else if mode.starts_with("sideways") { (mul(m, [0.0, -1.0, 1.0, 0.0, 0.0, bh]), bh, bw) } else { (m, bw, bh) };
+        let (m, w, h) = if mode.starts_with("vertical") || mode == "sideways-rl" { (mul(m, [0.0, 1.0, -1.0, 0.0, bw, 0.0]), bh, bw) } else if mode.starts_with("sideways") { (mul(m, [0.0, -1.0, 1.0, 0.0, 0.0, bh]), bh, bw) } else { (m, bw, bh) };
         let stand = mode.starts_with("vertical") && t.get("text-orientation").is_none();
         let w = w.max(8.0);
         let Some(body) = t.tags().next() else { return };

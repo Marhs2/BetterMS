@@ -148,8 +148,8 @@ impl Doc {
     }
 
     /// 보이는 그림: (그림, 화면에서의 배율까지 넣은 크기)
-    pub fn pics(&self, pages: Range<usize>) -> impl Iterator<Item = (u32, [f32; 2])> + '_ {
-        self.pages[pages].iter().flat_map(|p| &p.slices).flat_map(|s| {
+    pub fn pics(&self, pages: Vec<usize>) -> impl Iterator<Item = (u32, [f32; 2])> + '_ {
+        pages.into_iter().flat_map(|i| &self.pages[i].slices).flat_map(|s| {
             self.canvases[s.canvas as usize].pics[s.pics.start as usize..s.pics.end as usize].iter().filter(|p| s.has(p.y + p.h / 2.0)).map(|p| (p.src, [p.w, p.h]))
         })
     }
@@ -247,12 +247,65 @@ fn check(b: Bounds<Pixels>, dark: bool, window: &mut Window) {
     } });
 }
 
+/// 쪽 하나를 (left, top)에 그린다. `b` 밖의 글은 건너뛴다.
+#[allow(clippy::too_many_arguments)]
+pub fn page(d: &Doc, p: &Page, [left, top]: [f32; 2], z: f32, t: Theme, (sel, hits, on): ([u32; 2], &[(u32, u32)], usize), shots: &HashMap<u32, Shot>, b: Bounds<Pixels>, window: &mut Window) {
+    let (sf, night) = (window.scale_factor(), t.tone == Tone::Dark);
+    let snap = |v: f32| (v * sf).round() / sf;
+    let area = |x: f32, y: f32, w: f32, h: f32| Bounds { origin: point(px(x), px(y)), size: size(px(w), px(h)) };
+    for s in &p.slices {
+        let k = &d.canvases[s.canvas as usize];
+        let (sx, sy) = (left + s.x * z, top + (s.y - s.zero()) * z);
+        let rects = |over: bool, window: &mut Window| rects(k, s, over, [sx, sy], z, sf, |q, c| window.paint_quad(fill(area(q[0], q[1], q[2], q[3]), rgba(t.tone.turn(c)))));
+        rects(false, window);
+        for p in k.pics[s.pics.start as usize..s.pics.end as usize].iter().filter(|p| s.has(p.y + p.h / 2.0)) {
+            let mut put = |[x, y, w, h]: [f32; 4], shot: &Shot| {
+                let Some(i) = &shot.image else { return };
+                // 화면의 점에 딱 맞춰야 글자가 번지지 않는다.
+                let [x, y, w, h] = [snap(sx + x * z), snap(sy + y * z), snap(w * z), snap(h * z)];
+                let (at, n) = (area(x, y, w, h), i.size(0));
+                // 배율을 바꾸는 동안에는 점이 맞지 않아 조각 사이에 틈이 보일 수 있다.
+                let same = n.width.0 == (w * sf).round() as i32 && n.height.0 == (h * sf).round() as i32;
+                if !same || shot.parts.is_empty() { let _ = window.paint_image(at, at, Default::default(), i.clone(), shot.frame, false); return }
+                for (q, color) in &shot.parts {
+                    let [l, t, r, b] = q.map(|n| n as f32 / sf);
+                    let q = area(x + l, y + t, r - l, b - t);
+                    match color { Some(c) => window.paint_quad(fill(q, rgba(*c))), None => { let _ = window.paint_image(q, at, Default::default(), i.clone(), 0, false); } }
+                }
+            };
+            if let Some(s) = shots.get(&p.src) { put([p.x, p.y, p.w, p.h], s) }
+            if let Some(s) = shots.get(&(p.src | SHARP)) { put(s.at, s) }
+        }
+        rects(true, window);
+        for l in d.lines(s) {
+            let (x, y) = (sx + l.x * z, sy + l.y * z);
+            if f32::from(b.origin.y) > y + l.h * z || y > f32::from(b.origin.y + b.size.height) { continue }
+            if s.body {
+                let mut band = |a: u32, e: u32, color: u32| {
+                    let [a, e] = d.reach(s, l, a, e);
+                    window.paint_quad(fill(area(x + a * z, y, ((e - a) * z).max(if l.text.is_empty() { 5.0 } else { 0.0 }), l.h * z), rgba(color)));
+                };
+                let from = hits.partition_point(|h| h.1 <= l.text.start);
+                for (i, h) in hits.iter().enumerate().skip(from).take_while(|h| h.1.0 < l.text.end) { band(h.0, h.1, match (d.pdf.is_some(), i == on) { (true, true) => 0xff8f0073, (true, _) => 0xffd23366, (_, true) if night => 0xb86e00cc, _ if night => 0x7a5a00cc, (_, true) => 0xffa726cc, _ => 0xffe27acc }) }
+                if sel[0] < sel[1] && sel[0] <= l.text.start.max(l.text.end.saturating_sub(1)) && sel[1] > l.text.start { band(sel[0], sel[1], t.accent & !0xff | 0x40) }
+            }
+            let base = snap(y + l.base * z);
+            for r in &k.runs[l.runs.start as usize..l.runs.end as usize] {
+                let (color, at) = (rgba(t.tone.turn(r.color)).into(), base + snap(r.drop * z));
+                for g in k.glyphs[r.glyphs.start as usize..r.glyphs.end as usize].iter().filter(|g| g.id != BLANK) {
+                    let (o, id, n) = (point(px(x + g.x * z), px(at)), gpui::GlyphId(g.id as u32), px(r.size * z));
+                    let _ = if r.emoji { window.paint_emoji(o, r.font, id, n) } else { window.paint_glyph(o, r.font, id, n, color) };
+                }
+            }
+        }
+    }
+}
+
 /// `sel`은 고른 글, `hits`는 찾은 글(지금 것은 `on`)
 #[allow(clippy::too_many_arguments)]
 pub fn paint(d: &Doc, s: Sight, t: Theme, sel: [u32; 2], hits: &[(u32, u32)], on: usize, shots: &HashMap<u32, Shot>, b: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
     if let Some(p) = &d.plain { return p.paint(&d.text, s, t, sel, hits, on, b, window, cx) }
     let (z, sf, wide) = (s.zoom as f32, window.scale_factor(), d.size()[0]);
-    let night = t.tone == Tone::Dark;
     let snap = |v: f32| (v * sf).round() / sf;
     let (ox, oy) = (f32::from(b.origin.x), f32::from(b.origin.y));
     let area = |x: f32, y: f32, w: f32, h: f32| Bounds { origin: point(px(x), px(y)), size: size(px(w), px(h)) };
@@ -267,52 +320,7 @@ pub fn paint(d: &Doc, s: Sight, t: Theme, sel: [u32; 2], hits: &[(u32, u32)], on
         for q in [area(left, top, w, n), area(left, top + h - n, w, n), area(left, top, n, h), area(left + w - n, top, n, h)] { window.paint_quad(fill(q, ink)) }
         }
         // 종이 밖으로 나간 것은 보이지 않는다.
-        window.with_content_mask(Some(gpui::ContentMask { bounds: sheet }), |window| for s in &p.slices {
-            let k = &d.canvases[s.canvas as usize];
-            let (sx, sy) = (left + s.x * z, top + (s.y - s.zero()) * z);
-            let rects = |over: bool, window: &mut Window| rects(k, s, over, [sx, sy], z, sf, |q, c| window.paint_quad(fill(area(q[0], q[1], q[2], q[3]), rgba(t.tone.turn(c)))));
-            rects(false, window);
-            for p in k.pics[s.pics.start as usize..s.pics.end as usize].iter().filter(|p| s.has(p.y + p.h / 2.0)) {
-                let mut put = |[x, y, w, h]: [f32; 4], shot: &Shot| {
-                    let Some(i) = &shot.image else { return };
-                    // 화면의 점에 딱 맞춰야 글자가 번지지 않는다.
-                    let [x, y, w, h] = [snap(sx + x * z), snap(sy + y * z), snap(w * z), snap(h * z)];
-                    let (at, n) = (area(x, y, w, h), i.size(0));
-                    // 배율을 바꾸는 동안에는 점이 맞지 않아 조각 사이에 틈이 보일 수 있다.
-                    let same = n.width.0 == (w * sf).round() as i32 && n.height.0 == (h * sf).round() as i32;
-                    if !same || shot.parts.is_empty() { let _ = window.paint_image(at, at, Default::default(), i.clone(), shot.frame, false); return }
-                    for (q, color) in &shot.parts {
-                        let [l, t, r, b] = q.map(|n| n as f32 / sf);
-                        let q = area(x + l, y + t, r - l, b - t);
-                        match color { Some(c) => window.paint_quad(fill(q, rgba(*c))), None => { let _ = window.paint_image(q, at, Default::default(), i.clone(), 0, false); } }
-                    }
-                };
-                if let Some(s) = shots.get(&p.src) { put([p.x, p.y, p.w, p.h], s) }
-                if let Some(s) = shots.get(&(p.src | SHARP)) { put(s.at, s) }
-            }
-            rects(true, window);
-            for l in d.lines(s) {
-                let (x, y) = (sx + l.x * z, sy + l.y * z);
-                if f32::from(b.origin.y) > y + l.h * z || y > oy + f32::from(b.size.height) { continue }
-                if s.body {
-                    let mut band = |a: u32, e: u32, color: u32| {
-                        let [a, e] = d.reach(s, l, a, e);
-                        window.paint_quad(fill(area(x + a * z, y, ((e - a) * z).max(if l.text.is_empty() { 5.0 } else { 0.0 }), l.h * z), rgba(color)));
-                    };
-                    let from = hits.partition_point(|h| h.1 <= l.text.start);
-                    for (i, h) in hits.iter().enumerate().skip(from).take_while(|h| h.1.0 < l.text.end) { band(h.0, h.1, match (d.pdf.is_some(), i == on) { (true, true) => 0xff8f0073, (true, _) => 0xffd23366, (_, true) if night => 0xb86e00cc, _ if night => 0x7a5a00cc, (_, true) => 0xffa726cc, _ => 0xffe27acc }) }
-                    if sel[0] < sel[1] && sel[0] <= l.text.start.max(l.text.end.saturating_sub(1)) && sel[1] > l.text.start { band(sel[0], sel[1], t.accent & !0xff | 0x40) }
-                }
-                let base = snap(y + l.base * z);
-                for r in &k.runs[l.runs.start as usize..l.runs.end as usize] {
-                    let (color, at) = (rgba(t.tone.turn(r.color)).into(), base + snap(r.drop * z));
-                    for g in k.glyphs[r.glyphs.start as usize..r.glyphs.end as usize].iter().filter(|g| g.id != BLANK) {
-                        let (o, id, n) = (point(px(x + g.x * z), px(at)), gpui::GlyphId(g.id as u32), px(r.size * z));
-                        let _ = if r.emoji { window.paint_emoji(o, r.font, id, n) } else { window.paint_glyph(o, r.font, id, n, color) };
-                    }
-                }
-            }
-        });
+        window.with_content_mask(Some(gpui::ContentMask { bounds: sheet }), |window| page(d, p, [left, top], z, t, (sel, hits, on), shots, b, window));
     }
 }
 

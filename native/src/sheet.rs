@@ -100,13 +100,22 @@ pub struct Look {
     pub line: [Option<(f32, bool, u32)>; 4],
     /// 데이터 막대: (색, 너비 비율)
     pub bar: Option<(u32, f32)>,
+    /// 돌린 글: (시계 방향 각도, 돌릴 때 붙드는 곳의 비율)
+    pub turn: Option<(f32, f32)>,
 }
 
 impl Default for Look {
     fn default() -> Look {
-        Look { bg: None, fg: None, font: None, size: 14.67, bold: false, italic: false, under: false, strike: false, h: Side::Auto, v: Side::End, wrap: false, pad: [3.0; 2], line: [None; 4], bar: None }
+        Look { bg: None, fg: None, font: None, size: 14.67, bold: false, italic: false, under: false, strike: false, h: Side::Auto, v: Side::End, wrap: false, pad: [3.0; 2], line: [None; 4], bar: None, turn: None }
     }
 }
+
+/// 돌리지 않고 위에서 아래로 쓴 글
+const UPRIGHT: f32 = 360.0;
+
+/// 시트 위에 놓인 그림이나 차트: (시작하는 행, 행 안의 자리, 열, 열 안의 자리)와 크기
+#[derive(Clone, Deserialize)]
+pub struct Fig { pub at: (u32, f64, u32, f64), pub w: f64, pub h: f64, #[serde(default)] html: String }
 
 /// 글 안의 첫 색. `#rrggbb`나 `rgba(r,g,b,a)`
 pub fn color(s: &str) -> Option<u32> {
@@ -139,6 +148,9 @@ impl Look {
                 "--fill" => l.h = Side::Fill,
                 "align-items" => l.v = if v == "center" { Side::Mid } else { Side::Start },
                 "--wrap" => l.wrap = true,
+                "writing-mode" => l.turn = Some((match v { "sideways-lr" => -90.0, "sideways-rl" => 90.0, _ => UPRIGHT }, 0.0)),
+                "--rot" => l.turn = v.trim_end_matches("deg").parse().ok().map(|d| (d, 0.0)),
+                "--pin" => if let (Some(t), Some(y)) = (&mut l.turn, v.rsplit(' ').next().and_then(|y| y.trim_end_matches('%').parse::<f32>().ok())) { t.1 = y / 100.0 },
                 "padding-left" => l.pad[0] = px(v).unwrap_or(3.0),
                 "padding-right" => l.pad[1] = px(v).unwrap_or(3.0),
                 k => if let Some(i) = k.strip_prefix("border-").and_then(|s| ["left", "right", "top", "bottom"].iter().position(|n| *n == s)) {
@@ -178,6 +190,8 @@ pub struct Body {
     rows: Vec<(u32, u32)>,
     /// 조건부 서식처럼 그 칸에만 있는 모양: (칸, `looks`의 번호)
     own: Vec<(u32, u32)>,
+    /// 글자마다 모양이 다른 칸: (칸, [(바이트 수, 모양)])
+    rich: Vec<(u32, Vec<(usize, Look)>)>,
     looks: Vec<Look>,
 }
 
@@ -217,6 +231,11 @@ pub struct Sheet {
     pub notes: Arc<BTreeMap<(u32, u32), Vec<Said>>>,
     /// CSV를 읽은 방법: 인코딩과 구분자
     pub csv: Option<[String; 2]>,
+    /// 그림과 차트, 돌린 글. `art`의 쪽 하나가 `figs` 하나다.
+    pub figs: Arc<Vec<Fig>>,
+    pub art: Option<Arc<crate::page::Doc>>,
+    /// `figs`마다 시작하는 줄. 숨었으면 없다.
+    fig_rows: Vec<Option<u32>>,
     fmts: Arc<Vec<i64>>,
     d1904: bool,
     /// 엑셀 한도를 넘어 다 보이지 못한 CSV일 때 알릴 말
@@ -274,10 +293,11 @@ pub struct View<'a> {
     pub raw: Option<&'a str>,
     pub num: Option<f64>,
     pub mid: bool,
+    pub rich: Option<&'a [(usize, Look)]>,
 }
 
 /// `[열, 스타일, 글, 종류, 숫자?, 원래 값?, CSS?, HTML?]`
-struct Item<'a>(u32, u32, Cow<'a, str>, u8, Option<f64>, Option<Cow<'a, str>>, Option<Cow<'a, str>>);
+struct Item<'a>(u32, u32, Cow<'a, str>, u8, Option<f64>, Option<Cow<'a, str>>, Option<Cow<'a, str>>, Option<Cow<'a, str>>);
 
 impl<'de: 'a, 'a> Deserialize<'de> for Item<'a> {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -292,9 +312,9 @@ impl<'de: 'a, 'a> Deserialize<'de> for Item<'a> {
                 let need = || serde::de::Error::custom("칸에 빠진 값이 있다");
                 let (c, s) = (a.next_element()?.ok_or_else(need)?, a.next_element()?.ok_or_else(need)?);
                 let (t, k): (S, _) = (a.next_element()?.ok_or_else(need)?, a.next_element()?.ok_or_else(need)?);
-                let (n, raw, css) = (a.next_element()?.flatten(), a.next_element::<Option<S>>()?.flatten(), a.next_element::<Option<S>>()?.flatten());
+                let (n, raw, css, html) = (a.next_element()?.flatten(), a.next_element::<Option<S>>()?.flatten(), a.next_element::<Option<S>>()?.flatten(), a.next_element::<Option<S>>()?.flatten());
                 while a.next_element::<IgnoredAny>()?.is_some() {}
-                Ok(Item(c, s, t.0, k, n, raw.map(|r| r.0), css.map(|c| c.0).filter(|c| !c.is_empty())))
+                Ok(Item(c, s, t.0, k, n, raw.map(|r| r.0), css.map(|c| c.0).filter(|c| !c.is_empty()), html.map(|h| h.0)))
             }
         }
         d.deserialize_seq(V)
@@ -339,7 +359,7 @@ impl Body {
         let l = &self.looks[st];
         // 위아래 여백까지. 기본 글자(11pt)는 엑셀처럼 20px에 들어간다.
         let (line, pad) = (l.size as f64 * 1.25, l.size as f64 * 0.1);
-        if !l.wrap { return (line + pad).ceil() }
+        if !l.wrap || l.turn.is_some() { return (line + pad).ceil() }
         // shortcut: 글자 폭을 어림한다. 글꼴마다 한 줄쯤 틀릴 수 있어, 정확해야 하면 화면에서 재야 한다.
         let room = (wide - 6.0).max(8.0);
         let rows: f64 = text.split('\n').map(|t| (t.chars().map(|c| if c as u32 > 0x1100 { 0.95 } else { 0.55 }).sum::<f64>() * l.size as f64 / room).ceil().max(1.0)).sum();
@@ -369,7 +389,7 @@ impl Body {
         let all = &self.text[c.at as usize..self.cells.get(i + 1).map_or(self.text.len(), |n| n.at as usize)];
         // 보이는 글에 \0이 섞인 칸이 있어도 원래 값은 마지막 \0 뒤에 있다.
         let (text, raw) = if c.c & RAW != 0 { all.rsplit_once('\0').map_or((all, None), |(t, r)| (t, Some(r))) } else { (all, None) };
-        View { c: (c.c & COL) as u32, s: self.own.binary_search_by_key(&(i as u32), |o| o.0).map_or(c.s as usize, |k| self.own[k].1 as usize), st: c.s as usize, text, raw, num: Some(c.num).filter(|n| !n.is_nan()), mid: c.c & MID != 0 }
+        View { c: (c.c & COL) as u32, s: self.own.binary_search_by_key(&(i as u32), |o| o.0).map_or(c.s as usize, |k| self.own[k].1 as usize), st: c.s as usize, text, raw, num: Some(c.num).filter(|n| !n.is_nan()), mid: c.c & MID != 0, rich: self.rich.binary_search_by_key(&(i as u32), |o| o.0).ok().map(|k| &self.rich[k].1[..]) }
     }
 
     pub fn look(&self, s: usize) -> &Look { &self.looks[s.min(self.looks.len() - 1)] }
@@ -406,7 +426,7 @@ impl Sheet {
             for (r, row) in serde_json::from_slice::<Vec<(u32, Vec<Item>)>>(p).map_err(bad)? {
                 b.rows.push((r, b.cells.len() as u32));
                 let mut tall = 0.0f64;
-                for Item(c, st, text, kind, num, raw, css) in row {
+                for Item(c, st, text, kind, num, raw, css, html) in row {
                     let (i, st) = (b.cells.len() as u32, (st as usize).min(base.len().saturating_sub(1)));
                     // shortcut: 글이 4GB를 넘는 시트는 자리를 u32로 적을 수 없어 열지 않는다.
                     let at = u32::try_from(b.text.len()).map_err(|_| "시트의 글이 너무 많아 열 수 없습니다.")?;
@@ -417,6 +437,7 @@ impl Sheet {
                     }
                     if !text.is_empty() { tall = tall.max(b.height(cols.size(c), st, &text)) }
                     b.cells.push(Cell { at, c: c as u16 & COL | if raw.is_some() { RAW } else { 0 } | if kind == 2 { MID } else { 0 }, s: st as u16, num: num.filter(|_| kind == 1).unwrap_or(f64::NAN) });
+                    if let Some(l) = html.and_then(|h| spans(&h, &text, &b.looks[st])) { b.rich.push((i, l)) }
                     if let Some(css) = css {
                         let look = Look::over(&b.looks[st], &css);
                         // 조건부 서식은 같은 모양이 이어지는 일이 많다.
@@ -448,10 +469,40 @@ impl Sheet {
             grid: v["grid"] == true, count: [0; 2], used, ends: used, cut: cut(n(&v["csv"]["rows"]) as u64, n(&v["csv"]["cols"]) as u64), page: setup(&v["page"]),
             tables: list("tables").iter().map(|t| Table::new(four(&t["at"]), t["on"].as_array().map_or(vec![], |a| a.iter().map(|c| n(c) as u32).collect()), used[0])).collect(),
             rows_off: off.into_keys().collect(), cols_off: list("cols").iter().filter(|c| c[4].is_number()).flat_map(|c| (n(&c[0]) as u32..=n(&c[1]) as u32).map(|i| (i, n(&c[4])))).collect(),
-            links: Arc::new(links), notes: Default::default(), csv, fmts: Default::default(), d1904: false, cols,
+            links: Arc::new(links), notes: Default::default(), csv, figs: Arc::new(list("drawings").iter().filter_map(|d| Fig::deserialize(d).ok()).collect()), art: None, fig_rows: vec![], fmts: Default::default(), d1904: false, cols,
         };
         s.arrange();
         Ok(s)
+    }
+
+    /// 그림과 차트, 돌린 글을 그릴 수 있게 놓는다.
+    // shortcut: 돌린 글은 처음 읽은 칸 크기에 맞춰 놓는다. 너비를 바꾼 뒤에도 맞추려면 바뀔 때마다 다시 놓아야 한다.
+    pub fn draw(&mut self, maker: crate::page::Maker) {
+        let mut figs = (*self.figs).clone();
+        for f in figs.iter_mut().filter(|f| f.html.contains("class=\"chart\"")) {
+            let (w, h) = (f.w, f.h);
+            let back = |r: &str| format!("<svg class=\"bg\" viewBox=\"0 0 {w} {h}\"><defs></defs><rect width=\"100%\" height=\"100%\" {r}/></svg>");
+            f.html = format!("{}{}{}", back("fill=\"#ffffff\""), f.html, back("fill=\"none\" stroke=\"#d9d9d9\" stroke-width=\"2\""));
+        }
+        if self.looks.iter().any(|l| l.turn.is_some()) {
+            let turned = self.within([0, 0, self.used[0], self.used[1]]).filter(|(_, v)| !v.text.is_empty() && self.look(v.s).turn.is_some()).take(5000);
+            figs.extend(turned.map(|(i, v)| {
+                let m = self.merges.iter().find(|m| m[0] == i && m[1] == v.c).copied().unwrap_or([i, v.c, i, v.c]);
+                let (w, h) = (self.cols.pos(m[3] + 1) - self.cols.pos(v.c), self.lines.pos(m[2] + 1) - self.lines.pos(i));
+                Fig { at: (self.file(i), 0.0, v.c, 0.0), w, h, html: turned_html(self.look(v.s), v.text, v.num.is_some(), [w, h], &maker) }
+            }));
+        }
+        if figs.is_empty() { return }
+        let list: Vec<Value> = figs.iter_mut().map(|f| serde_json::json!({ "html": std::mem::take(&mut f.html), "w": f.w.max(1.0), "h": f.h.max(1.0) })).collect();
+        self.art = maker.slides(serde_json::json!({ "id": 0, "w": 1, "h": 1, "slides": list }).to_string().into_bytes()).ok().map(Arc::new);
+        self.figs = Arc::new(if self.art.is_some() { figs } else { vec![] });
+        self.arrange();
+    }
+    /// 그림이 놓이는 자리: [왼쪽, 위, 오른쪽, 아래]. 한 행 안에 든 그림(상품 사진 등)은 정렬하거나 거를 때 그 행을 따라간다.
+    pub fn place(&self, i: usize) -> Option<[f64; 4]> {
+        let (f, r) = (&self.figs[i], (*self.fig_rows.get(i)?)?);
+        let (x, y) = (self.cols.pos(f.at.2) + f.at.3, self.lines.pos(r) + f.at.1);
+        Some([x, y, x + f.w, y + f.h])
     }
 
     /// 화면의 줄 i에 놓인 파일의 행
@@ -541,6 +592,45 @@ pub fn fit_number(text: &str, num: f64, fits: impl Fn(&str) -> bool) -> Cow<'_, 
     "#".repeat(n).into()
 }
 
+/// 모양이 다른 글자들의 HTML을 (바이트 수, 모양)으로 나눈다. 이으면 `text`가 되어야 한다.
+fn spans(html: &str, text: &str, base: &Look) -> Option<Vec<(usize, Look)>> {
+    let mut at = 0;
+    let l = html.split("<span style=\"").skip(1).filter_map(|p| {
+        let (css, s) = p.split_once("\">")?;
+        let plain = |s: &str| s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&");
+        let n = plain(s.strip_suffix("</span>")?);
+        text[at..].starts_with(&n).then(|| { at += n.len(); (n.len(), Look::over(base, &plain(css))) })
+    }).collect();
+    (at == text.len()).then_some(l)
+}
+
+/// 돌린 글을 슬라이드의 글상자처럼 적는다.
+fn turned_html(l: &Look, text: &str, num: bool, [w, h]: [f64; 2], maker: &crate::page::Maker) -> String {
+    let (deg, pin) = l.turn.unwrap_or_default();
+    let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;");
+    let c = l.fg.unwrap_or(0xff);
+    let mut css = format!("font-size:{}px;line-height:{}px;color:#{:06x};", l.size, l.size * 1.25, c >> 8);
+    if let Some(f) = &l.font { css += &format!("font-family:'{}';", esc(f)) }
+    if l.bold { css += "font-weight:700;" }
+    if l.italic { css += "font-style:italic;" }
+    let side = match l.h { Side::Auto if num => Side::End, Side::Auto | Side::Fill => Side::Start, s => s };
+    let body = |mode: &str, along: Side, across: Side, more: &str| format!("<div class=\"tx\" style=\"left:0px;top:0px;right:0px;bottom:0px;padding:2px 2px 2px 2px;{mode}justify-content:{};\"><div{more}>{}</div></div>",
+        match across { Side::Mid => "center", Side::End => "flex-end", _ => "flex-start" },
+        text.split('\n').map(|t| format!("<p style=\"margin:0;text-align:{};{css}\"><span style=\"{css}\">{}</span></p>", match along { Side::Mid => "center", Side::End => "right", _ => "left" }, esc(t))).collect::<String>());
+    let back = |s: Side| match s { Side::Start => Side::End, Side::End => Side::Start, s => s };
+    if deg == -90.0 { return body("writing-mode:sideways-lr;", back(l.v), side, "") }
+    if deg == 90.0 { return body("writing-mode:sideways-rl;", l.v, back(side), "") }
+    if deg == UPRIGHT { return body("writing-mode:vertical-rl;", l.v, back(side), "") }
+    let (tw, th) = (maker.width(text, l) as f64 + 4.0, l.size as f64 * 1.25 * text.split('\n').count() as f64 + 4.0);
+    let put = |s: Side, room: f64| match s { Side::Mid => room / 2.0, Side::End => room, _ => 0.0 };
+    let (x, y) = (put(side, w - tw), put(l.v, h - th));
+    // 붙드는 곳을 돌린 뒤에도 제자리에 두려면 가운데를 그만큼 옮긴다.
+    let (px, py) = (if deg > 0.0 { 1.0 - pin } else { pin } as f64 * tw, pin as f64 * th);
+    let ((s, c), dx, dy) = ((deg as f64).to_radians().sin_cos(), tw / 2.0 - px, th / 2.0 - py);
+    let (x, y) = (x + px + dx * c - dy * s - tw / 2.0, y + py + dx * s + dy * c - th / 2.0);
+    format!("<div class=\"sp\" style=\"left:{x:.1}px;top:{y:.1}px;width:{tw:.1}px;height:{th:.1}px;transform:rotate({deg}deg);\">{}</div>", body("", side, Side::Start, " class=\"nw\""))
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -562,6 +652,16 @@ mod tests {
         assert_eq!(s.find("hEL"), [(1, 2)]);
         assert_eq!(s.find("나"), [(1, 0)]);
         assert_eq!(s.copy([1, 0, 2, 2], None), "가나다\t1,200\tHello\n\t30\t\"둘째\n줄\"");
+    }
+
+    #[test]
+    fn letters_of_their_own_and_turned_text() {
+        let base = Look::default();
+        let l = spans("<span style=\"\">가&lt;</span><span style=\"font-weight:700;color:#ff0000;\">나</span>", "가<나", &base).unwrap();
+        assert_eq!(l.iter().map(|l| (l.0, l.1.bold, l.1.fg)).collect::<Vec<_>>(), [(4, false, None), (3, true, Some(0xff0000ff))]);
+        assert!(spans("<span style=\"\">가</span>", "가나", &base).is_none());
+        let turn = |css: &str| Look::over(&base, css).turn;
+        assert_eq!([turn("--rot:-45deg;--pin:0% 100%;"), turn("writing-mode:sideways-rl;"), turn("--wrap:1;")], [Some((-45.0, 1.0)), Some((90.0, 0.0)), None]);
     }
 
     #[test]
