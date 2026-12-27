@@ -14,6 +14,7 @@ mod md;
 mod os;
 mod over;
 mod page;
+mod pair;
 mod paper;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod pen;
@@ -61,6 +62,13 @@ struct Shell {
     watch: HashMap<String, Watch>,
     going: Task<()>,
     play: Option<Play>,
+    /// 옆에 놓은 문서와 왼쪽이 차지하는 몫
+    pair: Option<pair::Pair>,
+    cut: f32,
+    /// 두 문서를 같이 스크롤한다.
+    together: bool,
+    /// 바로 전에 보던 탭
+    prior: Option<EntityId>,
 }
 
 /// 발표하는 중
@@ -96,7 +104,7 @@ impl Shell {
         Shell::watch(window, cx);
         let home = cx.new(|cx| Home::new(dark, cx));
         cx.subscribe_in(&home, window, |s, _, e, w, cx| match e { Go::Open(p) => s.open(p.clone(), w, cx), Go::Pick => s.pick(w, cx) }).detach();
-        let mut s = Shell { dark, tabs: vec![], at: None, closed: vec![], home, bar: ScrollHandle::new(), glide: 0.0, last: Instant::now(), over: false, veil: Veil::None, note: None, turn: 0, side: None, watch: HashMap::new(), going: Task::ready(()), play: None };
+        let mut s = Shell { dark, tabs: vec![], at: None, closed: vec![], home, bar: ScrollHandle::new(), glide: 0.0, last: Instant::now(), over: false, veil: Veil::None, note: None, turn: 0, side: None, watch: HashMap::new(), going: Task::ready(()), play: None, pair: None, cut: 0.5, together: false, prior: None };
         let paths = if paths.is_empty() && cx.global::<Prefs>().restore { s.home.read(cx).again().to_vec() } else { paths };
         if paths.is_empty() { s.show(None, window, cx) } else { s.open(paths, window, cx) }
         if cx.global::<Prefs>().folder && s.at.is_some() { s.folder(window, cx) }
@@ -133,6 +141,8 @@ impl Shell {
             Say::Show(at, aside) => s.play(v, *at, *aside, w, cx),
             Say::Close => if let Some(i) = s.tabs.iter().position(|x| x == v) { s.close(i, w, cx) },
         }).detach();
+        cx.observe(&v, |s, v, cx| s.moved(&v, cx)).detach();
+        if self.two() { v.update(cx, |v, _| v.share = 0.5) }
         v
     }
 
@@ -160,8 +170,9 @@ impl Shell {
         let at = at.filter(|i| *i < self.tabs.len());
         // 처음 화면에서 올 때는 바탕이 멀리서 미끄러져 오지 않는다.
         if let (None, Some(i)) = (self.at, at) { self.glide = i as f32 }
+        self.turn(at);
         self.at = at;
-        for (i, v) in self.tabs.iter().enumerate() { if Some(i) != at { v.read(cx).rest(window) } }
+        for (i, v) in self.tabs.iter().enumerate() { if Some(i) != at && self.pair.as_ref().is_none_or(|p| p.other != *v) { v.read(cx).rest(window) } }
         match at {
             Some(i) => {
                 self.bar.scroll_to_item(i + 1);
@@ -181,6 +192,8 @@ impl Shell {
 
     fn close(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         if i >= self.tabs.len() { return }
+        // 나란히 보던 것을 닫으면 남은 쪽이 창을 다 쓴다.
+        let mate = self.pair.take_if(|p| self.at == Some(i) || p.other == self.tabs[i]).map(|p| p.other);
         let v = self.tabs.remove(i);
         v.read(cx).rest(window);
         if let Some(at) = v.read(cx).place() { let p = v.read(cx).path.clone(); self.watch.remove(&p); self.home.update(cx, |h, _| h.mark(vec![(p, at)])) }
@@ -188,7 +201,7 @@ impl Shell {
         self.keep(cx);
         match self.at {
             // 닫은 탭의 오른쪽 탭을, 없으면 왼쪽 탭을 본다.
-            Some(a) if a == i => { let next = self.tabs.len().checked_sub(1).map(|n| i.min(n)); if next.is_none() { self.at = None } self.show(next, window, cx) }
+            Some(a) if a == i => { let next = mate.and_then(|m| self.tabs.iter().position(|v| *v == m)).or(self.tabs.len().checked_sub(1).map(|n| i.min(n))); if next.is_none() { self.at = None } self.show(next, window, cx) }
             Some(a) if a > i => { self.at = Some(a - 1); self.glide -= 1.0 }
             _ => {}
         }
@@ -236,6 +249,7 @@ impl Shell {
         div().id(("tab", id)).group("tab").relative().flex().flex_none().items_center().gap(px(8.0)).w(px(w)).h(px(38.0)).pl(px(13.0)).pr(px(8.0)).pb(px(6.0)).text_color(rgba(if on { t.ink } else { t.ink2 })).when(on, |d| d.font_weight(FontWeight::SEMIBOLD)).when(!on, |d| d.hover(|s| s.text_color(rgba(t.ink)))).role(gpui::Role::Tab).aria_label(name.clone())
             .children((!on).then(|| div().absolute().left(px(3.0)).right(px(3.0)).top_0().bottom(px(5.0)).rounded(px(7.0)).group_hover("tab", |s| s.bg(rgba(t.ink & !0xff | 0x17)))))
             .children(line.then(|| div().absolute().left_0().top(px(9.0)).w(px(1.0)).h(px(15.0)).bg(rgba(t.ink & !0xff | 0x38))))
+            .children(self.pair.as_ref().is_some_and(|p| p.other == self.tabs[i]).then(|| div().absolute().left(px(10.0)).right(px(10.0)).top_0().h(px(2.0)).rounded_b(px(2.0)).bg(rgba(t.mark & !0xff | 0x80))))
             .when(lost, |d| d.opacity(0.55)).child(icon::file(v.kind, 15.0))
             .child(div().flex_1().min_w_0().when(on, |d| d.mr(px(22.0))).group_hover("tab", |s| s.mr(px(22.0))).whitespace_nowrap().overflow_hidden().text_ellipsis_middle().when(peek, |d| d.italic()).when(lost, |d| d.line_through()).child(name.clone()))
             .child(div().id("x").absolute().right(px(7.0)).top(px(5.0)).flex().items_center().justify_center().size(px(22.0)).rounded(px(6.0)).when(!on, |s| s.opacity(0.0)).group_hover("tab", |s| s.opacity(0.8)).hover(|s| s.bg(rgba(t.ink & !0xff | 0x24))).role(gpui::Role::Button).aria_label("탭 닫기").child(icon::line("x", t.ink, 12.0))
@@ -254,9 +268,9 @@ impl Shell {
         let icon = |id: &'static str, glyph: &'static str, area| {
             div().id(id).flex().flex_none().items_center().justify_center().w(px(46.0)).h_full().font_family("Segoe MDL2 Assets").text_size(px(10.0)).hover(|s| if area == WindowControlArea::Close { s.bg(rgba(0xc42b1cff)).text_color(rgba(0xffffffff)) } else { s.bg(rgba(t.ink & !0xff | 0x17)) }).window_control_area(area).child(glyph)
         };
-        // 이름(86)과 더하기 단추(40), 창 단추(138), 끌 자리(60)를 뺀 폭을 나눠 가진다. 더 좁아지면 밀어서 본다.
+        // 이름(86)과 더하기 단추(40), 창 단추(138), 나란히 보기와 검색, 끌 자리(90)를 뺀 폭을 나눠 가진다. 더 좁아지면 밀어서 본다.
         let n = self.tabs.len();
-        let w = ((f32::from(window.viewport_size().width) - if cfg!(windows) { 364.0 } else { 226.0 }) / n.max(1) as f32).clamp(118.0, 196.0);
+        let w = ((f32::from(window.viewport_size().width) - if cfg!(windows) { 394.0 } else { 256.0 }) / n.max(1) as f32).clamp(118.0, 196.0);
         if let Some(to) = self.at.map(|i| i as f32) {
             let dt = self.last.elapsed().as_secs_f32().min(0.034);
             self.glide = to + (self.glide - to) * (-20.0 * dt).exp();
@@ -271,6 +285,7 @@ impl Shell {
             .child(div().id("tabs").relative().flex().min_w_0().h(px(38.0)).overflow_x_scroll().track_scroll(&self.bar).child(under).children(tabs))
             .child(button(t, "add", "").aria_label("파일 열기").mb(px(8.0)).mx(px(4.0)).child(icon::line("plus", t.ink, 16.0)).on_click(cx.listener(|s, _, w, cx| s.pick(w, cx))))
             .child(div().flex_1().h_full().window_control_area(WindowControlArea::Drag))
+            .children(self.at.map(|_| button(t, "split", "").aria_label("나란히 보기").mb(px(8.0)).when(self.two(), |d| d.bg(rgba(t.ink & !0xff | 0x17))).child(icon::line("split", t.ink, 16.0)).on_click(cx.listener(|s, _, w, cx| s.split(w, cx))).on_mouse_down(MouseButton::Right, cx.listener(|s, e, w, cx| s.pair_menu(e, w, cx)))))
             .child(button(t, "seek", "").aria_label("검색").mb(px(8.0)).mx(px(4.0)).child(icon::line("find", t.ink, 16.0)).on_click(cx.listener(|s, _, w, cx| s.palette(w, cx))))
             .children(cfg!(windows).then(|| div().flex().flex_none().h_full().child(icon("min", "\u{e921}", WindowControlArea::Min)).child(icon("max", if window.is_maximized() { "\u{e923}" } else { "\u{e922}" }, WindowControlArea::Max)).child(icon("close", "\u{e8bb}", WindowControlArea::Close))))
     }
@@ -291,7 +306,7 @@ impl Render for Shell {
             .on_drag_move(cx.listener(|s, _: &DragMoveEvent<ExternalPaths>, _, cx| if !s.over { s.over = true; cx.notify() }))
             .on_drop(cx.listener(|s, p: &ExternalPaths, w, cx| { s.over = false; s.open(p.paths().iter().map(|p| p.to_string_lossy().into_owned()).collect(), w, cx) }))
             .child(self.title(t, window, cx))
-            .child(div().flex().flex_1().min_h_0().children(self.side.clone().filter(|_| self.at.is_some())).child(div().flex_1().min_w_0().h_full().child(match self.at { Some(i) => self.tabs[i].clone().into_any_element(), None => self.home.clone().into_any_element() })))
+            .child(div().flex().flex_1().min_h_0().children(self.side.clone().filter(|_| self.at.is_some())).child(self.panes(t, cx)))
             .children(cover).child(self.above(t, cx))
     }
 }

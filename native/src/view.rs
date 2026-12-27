@@ -112,6 +112,10 @@ pub struct View {
     wait: bool,
     fail: Option<Fail>,
     pub about: About,
+    /// 창에서 차지하는 몫. 처음 열 때의 배율을 정한다.
+    pub share: f64,
+    /// 같이 스크롤할 때 마지막으로 본 자리
+    went: Option<[f64; 2]>,
     pass: Option<String>,
     ask: Ask,
     /// 그림을 창에 맞춰 보는 중. 창의 크기를 따라간다.
@@ -225,7 +229,7 @@ impl View {
     pub fn new(path: String, back: Option<Place>, dark: bool, window: &mut Window, cx: &mut Context<Self>) -> View {
         let (name, kind) = name_of(&path);
         let book = back.as_ref().map_or_else(Default::default, |b| book::Book::with(b));
-        let mut v = View { dark, tone: cx.try_global::<Prefs>().map_or(Tone::White, |p| p.tone), focus: cx.focus_handle(), path, name, kind, peek: false, lost: false, told: false, meta: None, sheet: None, pages: None, text: [0; 2], shots: Default::default(), tab: 0, wait: false, fail: None, about: About::default(), pass: None, ask: Ask::default(), fit: false, leap: false, reel: None, laying: (Look::default(), Task::ready(())), back, still: false, print: None, zoom: 1.0, scroll: [0.0; 2], goal: [0.0; 2], sel: [0; 4], ring: [0.0; 4], slide: 0.0, last: Instant::now(), drag: Drag::None, area: Bounds::default(), tally: vec![], book, read: Default::default(), find: None, asked: String::new(), hits: Default::default(), hit: 0, job: Task::ready(()), search: Task::ready(()) };
+        let mut v = View { dark, tone: cx.try_global::<Prefs>().map_or(Tone::White, |p| p.tone), focus: cx.focus_handle(), path, name, kind, peek: false, lost: false, told: false, share: 1.0, went: None, meta: None, sheet: None, pages: None, text: [0; 2], shots: Default::default(), tab: 0, wait: false, fail: None, about: About::default(), pass: None, ask: Ask::default(), fit: false, leap: false, reel: None, laying: (Look::default(), Task::ready(())), back, still: false, print: None, zoom: 1.0, scroll: [0.0; 2], goal: [0.0; 2], sel: [0; 4], ring: [0.0; 4], slide: 0.0, last: Instant::now(), drag: Drag::None, area: Bounds::default(), tally: vec![], book, read: Default::default(), find: None, asked: String::new(), hits: Default::default(), hit: 0, job: Task::ready(()), search: Task::ready(()) };
         v.open(window, cx);
         v
     }
@@ -249,6 +253,18 @@ impl View {
     fn head(&self) -> [f64; 2] { if self.pages.is_some() { [0.0; 2] } else { HEAD } }
     fn sight(&self) -> Sight { Sight { zoom: self.zoom, scroll: self.scroll, room: self.room() } }
 
+    /// 지난번에 물은 뒤로 움직인 만큼
+    pub fn went(&mut self) -> [f64; 2] {
+        let now = self.ready().then_some(self.goal);
+        match (std::mem::replace(&mut self.went, now), now) { (Some(a), Some(b)) => [b[0] - a[0], b[1] - a[1]], _ => [0.0; 2] }
+    }
+    /// 옆 문서가 움직인 만큼 따라간다.
+    pub fn nudge(&mut self, by: [f64; 2], cx: &mut Context<Self>) {
+        if !self.ready() { return }
+        self.scroll_to([self.goal[0] + by[0], self.goal[1] + by[1]]);
+        self.went();
+        cx.notify();
+    }
     pub fn ready(&self) -> bool { self.sheet.is_some() || self.pages.is_some() }
 
     /// 다음에 열 때 돌아올 자리. 정리한 모양이나 끝부분에서 보던 자리는 파일을 처음 연 모습에서는 맞지 않는다.
@@ -444,6 +460,7 @@ impl View {
                             Opened::Pages(d) => {
                                 // 창에 맞추되 너무 키우지 않는다. 슬라이드는 한 장이 다 보이게 한다. 지금 앱과 같다.
                                 let [w, h] = [window.viewport_size().width, window.viewport_size().height].map(|n| f32::from(n) as f64);
+                                let w = w * s.share;
                                 let open = *s.read.open.get_or_insert(d.deck && w > 900.0);
                                 let w = if open && d.deck { w - cx.global::<Prefs>().side as f64 } else { w };
                                 // 84는 제목 줄과 아래 줄의 높이
@@ -461,7 +478,7 @@ impl View {
                                 cx.notify();
                             }
                         }
-                        let fit = s.zoom;
+                        let fit = s.snug().filter(|_| again).unwrap_or(s.zoom);
                         if let Some(b) = back {
                             s.restore(&b, cx);
                             if !again && s.goal.iter().any(|g| *g > 40.0) { cx.emit(Say::Note(Note::new("place", "지난번에 보던 곳입니다").act("처음으로", act(&cx.entity(), |s, _, cx| s.top(cx))))) }
@@ -1184,7 +1201,9 @@ impl View {
         let (goal, m) = (self.goal, self.limit());
         self.scroll_to(goal);
         self.scroll = [0, 1].map(|i| self.scroll[i].min(m[i]));
-        cx.notify();
+        // 그리는 동안의 알림은 버려진다. 다 그린 뒤에 새 배율로 다시 그린다.
+        let me = cx.entity();
+        cx.defer(move |cx| me.update(cx, |_, cx| cx.notify()));
     }
 
     /// 여는 중이거나 못 열었을 때

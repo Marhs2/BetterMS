@@ -55,6 +55,7 @@ impl Shell {
             Cmd::new("전체 화면", "F11", Rc::new(|w, _| w.toggle_fullscreen())).of("보기"),
             Cmd::new("어두운 화면", "", act(&me, |s, _, cx| { let d = !s.dark; prefs::change(cx, |p| p.dark = Some(d)) })).of("보기").on(self.dark),
         ];
+        l.extend(self.pair_commands(cx));
         if let Some(v) = self.now() {
             l.extend(v.read(cx).commands(v, cx));
             if v.read(cx).is_book() { l.push(Cmd::new("칸으로 이동", "Ctrl+G", act(&me, |s, w, cx| s.ask_page(w, cx))).of("이동")) }
@@ -121,7 +122,7 @@ impl Shell {
 
     pub fn tab_menu(&mut self, i: usize, pos: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let (me, v, n) = (cx.entity(), self.tabs[i].clone(), self.tabs.len());
-        let (a, b, c, d) = (v.clone(), v.clone(), v.clone(), v.clone());
+        let (a, b, c, d, e) = (v.clone(), v.clone(), v.clone(), v.clone(), v.clone());
         // 메뉴가 떠 있는 동안 탭의 차례가 바뀔 수 있다.
         let find = |s: &Shell, v: &Entity<View>| s.tabs.iter().position(|x| x == v);
         let [p, q] = [(); 2].map(|_| v.read(cx).path.clone());
@@ -130,6 +131,7 @@ impl Shell {
             Cmd::new("다른 탭 모두 닫기", "", act(&me, move |s, w, cx| { for x in (0..s.tabs.len()).rev() { if s.tabs[x] != b { s.close(x, w, cx) } } })).off(n < 2),
             Cmd::new("오른쪽 탭 닫기", "", act(&me, move |s, w, cx| if let Some(i) = find(s, &c) { for x in (i + 1..s.tabs.len()).rev() { s.close(x, w, cx) } })).off(i + 1 == n),
             Cmd::line(),
+            Cmd::new("옆에 나란히 보기", "", act(&me, move |s, w, cx| s.put(e.clone(), w, cx))).off(n < 2),
             Cmd::new("다시 불러오기", "Ctrl+R", act(&v, |v, w, cx| v.open(w, cx))),
             Cmd::line(),
             Cmd::new("폴더에서 보기", "", Rc::new(move |_, cx| os::reveal(&p, cx))),
@@ -324,8 +326,9 @@ impl Shell {
     pub fn watch(window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |me, cx| loop {
             cx.background_executor().timer(Duration::from_millis(1500)).await;
-            let Ok(paths) = me.read_with(cx, |s, cx| s.tabs.iter().map(|v| v.read(cx)).filter(|v| v.ready()).map(|v| v.path.clone()).collect::<Vec<_>>()) else { return };
+            let Ok(paths) = me.read_with(cx, |s, cx| s.tabs.iter().map(|v| v.read(cx)).filter(|v| v.ready()).map(|v| v.path.clone()).collect::<std::collections::BTreeSet<_>>()) else { return };
             if paths.is_empty() { continue }
+            let paths: Vec<_> = paths.into_iter().collect();
             let ask = paths.clone();
             let now: Vec<Stamp> = cx.background_spawn(async move { crate::sheet::ask("/api/stat", serde_json::json!({ "paths": ask })).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default() }).await;
             let _ = me.update_in(cx, |s, w, cx| for (p, n) in paths.iter().zip(now) { s.check(p, n, w, cx) });
@@ -333,16 +336,19 @@ impl Shell {
     }
 
     fn check(&mut self, path: &str, now: Stamp, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(v) = self.tabs.iter().find(|v| v.read(cx).path == path).cloned() else { return };
-        if v.read(cx).lost != now.is_none() { v.update(cx, |v, cx| { v.lost = now.is_none(); cx.notify() }); cx.notify() }
+        // 나란히 보려고 같은 문서를 두 번 열었을 수 있다.
+        let all: Vec<_> = self.tabs.iter().filter(|v| v.read(cx).path == path).cloned().collect();
+        let Some(v) = all.first().cloned() else { return };
+        for v in &all { if v.read(cx).lost == now.is_none() { continue } v.update(cx, |v, cx| { v.lost = now.is_none(); cx.notify() }); cx.notify() }
         // 띄워 둔 메뉴는 지금 화면에 대고 일하므로 다 쓴 다음에 읽는다.
         if !matches!(self.veil, Veil::None) { return }
         let was = v.read(cx).about.stamp;
         if !changed(self.watch.entry(path.into()).or_default(), was, now) { return }
-        if cx.global::<Prefs>().reload { v.update(cx, |v, cx| if v.grow(window, cx) { v.about.stamp = now } else { v.told = true; v.open(window, cx) }) } else {
+        if cx.global::<Prefs>().reload { for v in all { v.update(cx, |v, cx| if v.grow(window, cx) { v.about.stamp = now } else { v.told = true; v.open(window, cx) }) } } else {
             let name = v.read(cx).name.clone();
-            v.update(cx, |v, _| v.about.stamp = now);
-            self.say(Note::new("reload", format!("{name}: 파일이 바뀌었습니다")).act("다시 불러오기", act(&v, |v, w, cx| v.open(w, cx))), cx);
+            for v in &all { v.update(cx, |v, _| v.about.stamp = now) }
+            let again = std::rc::Rc::new(move |w: &mut Window, cx: &mut gpui::App| for v in &all { v.update(cx, |v, cx| v.open(w, cx)) });
+            self.say(Note::new("reload", format!("{name}: 파일이 바뀌었습니다")).act("다시 불러오기", again), cx);
         }
     }
 
