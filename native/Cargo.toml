@@ -10,9 +10,11 @@ betterms = { path = ".." }
 gpui = "0.3.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+unicode-linebreak = "0.1.5"
 gpui_platform = { version = "0.3.0", features = ["x11"] }
 
 [dev-dependencies]
+gpui_platform = { version = "0.3.0", features = ["bench-support"] }
 gpui = { version = "0.3.0", features = ["test-support"] }
 
 [profile.release]

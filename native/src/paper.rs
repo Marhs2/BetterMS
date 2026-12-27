@@ -1,0 +1,222 @@
+//! 놓인 쪽을 화면에 그린다. 보이는 쪽만 다룬다.
+
+use crate::grid::Theme;
+use crate::page::{Doc, Kind, Line, Page, Slice, GAP as BLANK};
+use gpui::{fill, outline, point, px, rgba, size, App, BorderStyle, Bounds, Pixels, RenderImage, Window};
+use std::collections::HashMap;
+use std::ops::Range;
+use std::sync::Arc;
+
+/// 첫 쪽 위, 쪽 사이, 옆에 두는 빈 곳
+pub const TOP: f32 = 28.0;
+pub const GAP: f32 = 24.0;
+const SIDE: f32 = 40.0;
+
+#[derive(Clone, Copy)]
+pub struct Sight { pub zoom: f64, pub scroll: [f64; 2], pub room: [f64; 2] }
+
+/// 그려 둔 그림. `scale`은 그릴 때의 배율이다.
+pub struct Shot { pub scale: f32, pub image: Option<Arc<RenderImage>> }
+
+impl Doc {
+    /// 모든 쪽을 담는 크기
+    pub fn size(&self) -> [f64; 2] {
+        let w = self.pages.iter().map(|p| p.w).fold(0.0, f32::max) + SIDE * 2.0;
+        [w as f64, self.pages.last().map_or(0.0, |p| p.y + p.h + GAP) as f64]
+    }
+
+    /// 쪽의 왼쪽 위가 놓이는 화면 자리
+    fn corner(&self, p: &Page, s: Sight, wide: f64) -> [f64; 2] {
+        [((wide * s.zoom).max(s.room[0]) - p.w as f64 * s.zoom) / 2.0 - s.scroll[0], p.y as f64 * s.zoom - s.scroll[1]]
+    }
+
+    pub fn seen(&self, s: Sight) -> Range<usize> {
+        let (a, b) = (s.scroll[1] / s.zoom, (s.scroll[1] + s.room[1]) / s.zoom);
+        self.pages.partition_point(|p| ((p.y + p.h) as f64) < a)..self.pages.partition_point(|p| (p.y as f64) < b)
+    }
+
+    fn lines<'a>(&'a self, s: &'a Slice) -> impl Iterator<Item = &'a Line> {
+        self.canvases[s.canvas as usize].lines[s.lines.start as usize..s.lines.end as usize].iter().filter(|l| l.y > s.from - 0.1 && l.y < s.to - 0.01)
+    }
+
+    /// 글의 `at`번째 바이트가 줄의 어디인지
+    fn x(&self, s: &Slice, l: &Line, at: u32) -> f32 {
+        if at >= l.text.end { return l.w }
+        let c = &self.canvases[s.canvas as usize];
+        let g = c.runs[l.runs.start as usize..l.runs.end as usize].iter().flat_map(|r| &c.glyphs[r.glyphs.start as usize..r.glyphs.end as usize]);
+        g.filter(|g| l.text.start + g.at as u32 >= at).map(|g| g.x).next().unwrap_or(l.w)
+    }
+
+    /// 화면 자리에서 가장 가까운 글자의 앞
+    pub fn hit(&self, s: Sight, p: [f64; 2]) -> Option<u32> {
+        let y = ((p[1] + s.scroll[1]) / s.zoom) as f32;
+        let page = &self.pages[self.pages.partition_point(|p| p.y + p.h + GAP / 2.0 < y).min(self.pages.len() - 1)];
+        let o = self.corner(page, s, self.size()[0]);
+        let q = [0, 1].map(|i| ((p[i] - o[i]) / s.zoom) as f32);
+        let away = |v: f32, a: f32, b: f32| (a - v).max(v - b).max(0.0);
+        let near = page.slices.iter().filter(|s| s.body).flat_map(|s| self.lines(s).map(move |l| (s, l))).min_by(|a, b| {
+            let d = |(s, l): &(&Slice, &Line)| away(q[1], s.y + l.y - s.from, s.y + l.y - s.from + l.h) * 1000.0 + away(q[0], s.x + l.x, s.x + l.x + l.w);
+            d(a).total_cmp(&d(b))
+        })?;
+        let (slice, l) = near;
+        let x = q[0] - slice.x - l.x;
+        let c = &self.canvases[slice.canvas as usize];
+        let g: Vec<_> = c.runs[l.runs.start as usize..l.runs.end as usize].iter().flat_map(|r| &c.glyphs[r.glyphs.start as usize..r.glyphs.end as usize]).collect();
+        let next = |i: usize| g.get(i + 1).map_or(l.w, |g| g.x);
+        let i = (0..g.len()).find(|i| x < (g[*i].x + next(*i)) / 2.0);
+        Some(i.map_or(l.text.start + g.last().filter(|g| self.text.as_bytes().get((l.text.start + g.at as u32) as usize) == Some(&b'\n')).map_or(l.text.end - l.text.start, |g| g.at as u32), |i| l.text.start + g[i].at as u32))
+    }
+
+    /// 글이 놓인 곳: 문서 위에서의 거리와 높이
+    pub fn spot(&self, at: u32) -> Option<(f32, f32)> {
+        self.pages.iter().flat_map(|p| p.slices.iter().filter(|s| s.body).map(move |s| (p, s))).find_map(|(p, s)| {
+            let l = self.lines(s).find(|l| l.text.contains(&at))?;
+            Some((p.y + s.y + l.y - s.from, l.h))
+        })
+    }
+
+    pub fn word(&self, at: u32) -> [u32; 2] {
+        let (a, b) = self.text.split_at(at as usize);
+        let is = |c: &char| c.is_alphanumeric() || *c == '_';
+        let n = |i: usize| i as u32;
+        [at - n(a.chars().rev().take_while(is).map(char::len_utf8).sum()), at + n(b.chars().take_while(is).map(char::len_utf8).sum())]
+    }
+
+    /// `at`이 든 문단
+    pub fn para(&self, at: u32) -> [u32; 2] {
+        let (a, b) = self.text.split_at(at as usize);
+        [a.rfind('\n').map_or(0, |i| i as u32 + 1), at + b.find('\n').unwrap_or(b.len()) as u32]
+    }
+
+    pub fn copy(&self, a: u32, b: u32) -> String { self.text[a as usize..b as usize].replace('\u{fffc}', "") }
+
+    pub fn find(&self, q: &str) -> Vec<(u32, u32)> {
+        if q.is_empty() { return vec![] }
+        // 길이가 바뀌지 않게 로마자만 크기를 가리지 않는다.
+        let (t, q) = (self.text.to_ascii_lowercase(), q.to_ascii_lowercase());
+        t.match_indices(&q).map(|(i, _)| (i as u32, (i + q.len()) as u32)).collect()
+    }
+
+    /// 보이는 그림: (그림, 화면에서의 배율까지 넣은 크기)
+    pub fn pics(&self, pages: Range<usize>) -> impl Iterator<Item = (u32, [f32; 2])> + '_ {
+        self.pages[pages].iter().flat_map(|p| &p.slices).flat_map(|s| {
+            self.canvases[s.canvas as usize].pics[s.pics.start as usize..s.pics.end as usize].iter().filter(|p| p.y < s.to && p.y + p.h > s.from).map(|p| (p.src, [p.w, p.h]))
+        })
+    }
+
+    /// 엔진에 든 그림 파일을 SVG 안에 옮겨 적는다. 화면 밖에서 그리려면 주소로는 읽지 못한다.
+    pub fn svg(&self, i: u32) -> String {
+        let (mut o, mut s) = (String::new(), self.pics[i as usize].as_str());
+        while let Some(k) = s.find("href=\"/m/") {
+            let (a, b) = s.split_at(k + 6);
+            let end = b.find('"').unwrap_or(b.len());
+            let r = betterms::handle(&b[..end].replace("&amp;", "&"), b"");
+            o += a;
+            o += &format!("data:{};base64,", r.mime);
+            base64(&r.body, &mut o);
+            s = &b[end..];
+        }
+        o + s
+    }
+}
+
+fn base64(b: &[u8], o: &mut String) {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    o.reserve(b.len() / 3 * 4 + 4);
+    for c in b.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 { o.push(if i <= c.len() { T[(n >> (18 - 6 * i)) as usize & 63] as char } else { '=' }) }
+    }
+}
+
+/// `sel`은 고른 글, `hits`는 찾은 글(지금 것은 `on`)
+#[allow(clippy::too_many_arguments)]
+pub fn paint(d: &Doc, s: Sight, t: Theme, sel: [u32; 2], hits: &[(u32, u32)], on: usize, shots: &HashMap<u32, Shot>, b: Bounds<Pixels>, window: &mut Window, _: &mut App) {
+    let (z, sf, wide) = (s.zoom as f32, window.scale_factor(), d.size()[0]);
+    let snap = |v: f32| (v * sf).round() / sf;
+    let (ox, oy) = (f32::from(b.origin.x), f32::from(b.origin.y));
+    let area = |x: f32, y: f32, w: f32, h: f32| Bounds { origin: point(px(x), px(y)), size: size(px(w), px(h)) };
+    for p in &d.pages[d.seen(s)] {
+        let c = d.corner(p, s, wide);
+        let (left, top) = (snap(ox + c[0] as f32), snap(oy + c[1] as f32));
+        let sheet = area(left, top, p.w * z, p.h * z);
+        window.paint_quad(fill(sheet, rgba(0xffffffff)));
+        window.paint_quad(outline(sheet, rgba(t.ink & !0xff | 0x26), BorderStyle::Solid));
+        for s in &p.slices {
+            let k = &d.canvases[s.canvas as usize];
+            let (sx, sy) = (left + s.x * z, top + (s.y - if s.from == f32::MIN { 0.0 } else { s.from }) * z);
+            let rects = |over: bool, window: &mut Window| for r in k.rects[s.rects.start as usize..s.rects.end as usize].iter().filter(|r| r.over == over) {
+                let flat = r.w >= r.h;
+                let (mut a, mut e) = (r.y, r.y + r.h);
+                if matches!(r.kind, Kind::Fill | Kind::Dots) && r.h < 3.0 {
+                    if a < s.from - 0.1 || a >= s.to { continue }
+                } else if r.kind != Kind::Fill && flat {
+                    // 가로줄은 쪽이 나뉜 양쪽에 모두 온전히 그린다.
+                    let mid = (a + e) / 2.0;
+                    if mid < s.from - 0.3 || mid > s.to + 0.3 { continue }
+                } else { (a, e) = (a.max(s.from), e.min(s.to)); if e <= a { continue } }
+                let line = r.kind != Kind::Fill;
+                let (x, y) = (snap(sx + r.x * z), snap(sy + a * z));
+                // 바탕은 이웃과 틈이 없게 두 끝을 따로 맞추고, 선은 굵기를 지킨다.
+                let thick = |v: f32| snap(v * z).max(1.0 / sf);
+                let (w, h) = (if line && !flat || r.w < 3.0 { thick(r.w) } else { snap(sx + (r.x + r.w) * z) - x }, if line && flat || r.h < 3.0 { thick(r.h) } else { snap(sy + e * z) - y });
+                let ink = rgba(r.color);
+                let bits = |on: f32, off: f32, window: &mut Window| {
+                    let (len, mut at) = (if flat { w } else { h }, 0.0);
+                    while at < len {
+                        let n = on.min(len - at);
+                        window.paint_quad(fill(if flat { area(x + at, y, n, h) } else { area(x, y + at, w, n) }, ink));
+                        at += on + off;
+                    }
+                };
+                match r.kind {
+                    Kind::Fill | Kind::Solid => window.paint_quad(fill(area(x, y, w, h), ink)),
+                    Kind::Dots => bits(1.25 * z, 3.75 * z, window),
+                    Kind::Dashed => bits(w.min(h) * 3.0, w.min(h) * 2.0, window),
+                    Kind::Dotted => bits(w.min(h), w.min(h), window),
+                    Kind::Double => {
+                        let n = (w.min(h) / 3.0).max(1.0 / sf);
+                        for q in if flat { [area(x, y, w, n), area(x, y + h - n, w, n)] } else { [area(x, y, n, h), area(x + w - n, y, n, h)] } { window.paint_quad(fill(q, ink)) }
+                    }
+                }
+            };
+            rects(false, window);
+            for p in k.pics[s.pics.start as usize..s.pics.end as usize].iter().filter(|p| p.y < s.to && p.y + p.h > s.from) {
+                let Some(i) = shots.get(&p.src).and_then(|i| i.image.clone()) else { continue };
+                let at = area(sx + p.x * z, sy + p.y * z, p.w * z, p.h * z);
+                let _ = window.paint_image(at, at, Default::default(), i, 0, false);
+            }
+            rects(true, window);
+            for l in d.lines(s) {
+                let (x, y) = (sx + l.x * z, sy + l.y * z);
+                if f32::from(b.origin.y) > y + l.h * z || y > oy + f32::from(b.size.height) { continue }
+                if s.body {
+                    let mut band = |a: u32, e: u32, color: u32| {
+                        let (a, e) = (d.x(s, l, a), d.x(s, l, e));
+                        window.paint_quad(fill(area(x + a * z, y, ((e - a) * z).max(if l.text.is_empty() { 5.0 } else { 0.0 }), l.h * z), rgba(color)));
+                    };
+                    let from = hits.partition_point(|h| h.1 <= l.text.start);
+                    for (i, h) in hits.iter().enumerate().skip(from).take_while(|h| h.1.0 < l.text.end) { band(h.0, h.1, if i == on { 0xffa726cc } else { 0xffe27acc }) }
+                    if sel[0] < sel[1] && sel[0] <= l.text.start.max(l.text.end.saturating_sub(1)) && sel[1] > l.text.start { band(sel[0], sel[1], t.accent & !0xff | 0x40) }
+                }
+                let base = snap(y + l.base * z);
+                for r in &k.runs[l.runs.start as usize..l.runs.end as usize] {
+                    let (color, at) = (rgba(r.color).into(), base + snap(r.drop * z));
+                    for g in k.glyphs[r.glyphs.start as usize..r.glyphs.end as usize].iter().filter(|g| g.id != BLANK) {
+                        let (o, id, n) = (point(px(x + g.x * z), px(at)), gpui::GlyphId(g.id as u32), px(r.size * z));
+                        let _ = if r.emoji { window.paint_emoji(o, r.font, id, n) } else { window.paint_glyph(o, r.font, id, n, color) };
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn base64_pads() {
+        let f = |b: &[u8]| { let mut o = String::new(); super::base64(b, &mut o); o };
+        assert_eq!([f(b"a"), f(b"ab"), f(b"abc"), f(b"abcd")], ["YQ==", "YWI=", "YWJj", "YWJjZA=="]);
+    }
+}

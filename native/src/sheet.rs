@@ -97,7 +97,7 @@ impl Default for Look {
 }
 
 /// 글 안의 첫 색. `#rrggbb`나 `rgba(r,g,b,a)`
-fn color(s: &str) -> Option<u32> {
+pub fn color(s: &str) -> Option<u32> {
     let hex = s.find('#').and_then(|i| u32::from_str_radix(s.get(i + 1..i + 7)?, 16).ok()).map(|c| c << 8 | 255);
     let rgba = || {
         let mut n = s.split_once("rgba(")?.1.split(')').next()?.split(',').map(|n| n.trim().parse::<f32>().ok());
@@ -215,26 +215,26 @@ impl<'de: 'a, 'a> Deserialize<'de> for Item<'a> {
 }
 
 /// 엔진에 묻는다. 창이 있는 앱과 같은 문을 쓰므로 엔진은 고치지 않는다.
-fn ask(path: &str, body: Value) -> Result<Vec<u8>, String> {
+pub fn ask(path: &str, body: Value) -> Result<Vec<u8>, String> {
     let r = betterms::handle(path, body.to_string().as_bytes());
     // 엔진은 실패도 200으로 알린다. 시트는 수백 MB일 수 있어 짧은 답만 풀어 본다.
     let v: Value = if r.body.len() < 1 << 14 { serde_json::from_slice(&r.body).unwrap_or_default() } else { Value::Null };
     v["error"].as_str().map_or(Ok(r.body), |e| Err(e.into()))
 }
 
-pub fn open(path: &str) -> Result<Meta, String> {
-    let v: Value = serde_json::from_slice(&ask("/api/open", serde_json::json!({ "path": path }))?).map_err(|e| e.to_string())?;
+/// 엔진이 연 통합 문서의 겉모습
+pub fn meta(body: &[u8]) -> Result<Meta, String> {
+    let v: Value = serde_json::from_slice(body).map_err(|e| e.to_string())?;
     let list = |k: &str| v[k].as_array().cloned().unwrap_or_default();
     let id = v["id"].as_u64().unwrap_or(0);
-    let meta = Meta {
+    Ok(Meta {
         id,
         names: list("sheets").iter().map(|s| s.as_str().unwrap_or("").into()).collect(),
         tint: list("tint").iter().map(|c| c.as_str().and_then(color)).collect(),
         hide: list("hide").iter().map(|h| h.as_bool().unwrap_or(false)).collect(),
         active: v["active"].as_u64().unwrap_or(0) as usize,
         looks: list("css").iter().map(|c| Look::over(&Look::default(), c.as_str().unwrap_or(""))).collect(),
-    };
-    if v["type"] == "book" { Ok(meta) } else { Err("이 시제품은 엑셀과 CSV만 엽니다.".into()) }
+    })
 }
 
 /// 여는 도중에 취소되어도 엔진이 문서를 놓게 한다.
@@ -398,6 +398,7 @@ pub fn fit_number(text: &str, num: f64, fits: impl Fn(&str) -> bool) -> Cow<'_, 
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
     use super::*;
 
     #[test]
@@ -405,7 +406,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<Cell>(), 16);
         let p = std::env::temp_dir().join(format!("betterms-native-{}.csv", std::process::id()));
         std::fs::write(&p, "이름,값,비고\n가나다,\"1,200\",Hello\n,30,\"둘째\n줄\"\n").unwrap();
-        let m = open(p.to_str().unwrap()).unwrap();
+        let m = meta(&ask("/api/open", serde_json::json!({ "path": p })).unwrap()).unwrap();
         let s = Sheet::load(&m, 0).unwrap();
         std::fs::remove_file(&p).unwrap();
         assert_eq!((s.cell(1, 0).unwrap().text, s.cut.as_str()), ("가나다", ""));
@@ -419,10 +420,13 @@ mod tests {
 
     #[test]
     fn failures_say_why() {
-        let sample = |n: &str| open(&format!("{}/../tests/samples/{n}", env!("CARGO_MANIFEST_DIR"))).err().unwrap();
-        assert!(sample("보고서.docx").contains("엑셀과 CSV만"));
+        let sample = |n: &str| {
+            let ts = Arc::new(gpui::TextSystem::new(gpui_platform::bench_text_system()));
+            crate::load(&format!("{}/../tests/samples/{n}", env!("CARGO_MANIFEST_DIR")), crate::page::Maker::new(ts)).err().unwrap()
+        };
+        assert!(sample("공문.hwpx").contains("Word만"));
         let (gone, locked) = (sample("없는 파일.xlsx"), sample("잠금2010.xlsx"));
-        assert!(!gone.contains("엑셀과 CSV만") && locked.contains("암호"), "{gone} / {locked}");
+        assert!(!gone.contains("Word만") && locked.contains("암호"), "{gone} / {locked}");
     }
 
     #[test]

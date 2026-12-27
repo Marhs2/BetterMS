@@ -24,7 +24,16 @@ def make(d):
         z.writestr("xl/workbook.xml", '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="자료" sheetId="1" r:id="r1"/></sheets></workbook>')
         z.writestr("xl/_rels/workbook.xml.rels", '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>')
         z.writestr("xl/worksheets/sheet1.xml", f'<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>{rows}</sheetData></worksheet>')
-    return [os.path.join(SAMPLES, "매출.xlsx"), xlsx, csv]
+    # 보고서의 본문을 60번 이어 300쪽쯤으로 늘린다.
+    report, long = os.path.join(SAMPLES, "보고서.docx"), os.path.join(d, "긴 보고서.docx")
+    with zipfile.ZipFile(report) as a, zipfile.ZipFile(long, "w", zipfile.ZIP_DEFLATED) as z:
+        for n in a.namelist():
+            body = a.read(n)
+            if n == "word/document.xml":
+                i, j = body.index(b"<w:body>") + 8, body.rindex(b"<w:sectPr")
+                body = body[:i] + body[i:j] * 60 + body[j:]
+            z.writestr(n, body)
+    return [os.path.join(SAMPLES, "매출.xlsx"), xlsx, csv, report, long]
 
 
 def tree(p):
@@ -135,9 +144,11 @@ if __name__ == "__main__":
                 got = sorted(run(exe, f, f"{i}-{name}") for _ in range(3))
                 s, mb, peak, cpu, _ = got[1]
                 print(f"측정: {os.path.basename(f)} {name}: 열기 {s:.2f}초, 메모리 {mb}MB (여는 동안 {peak}MB), CPU {cpu:.2f}초", flush=True)
-        for name, exe in (("webview2", old), ("native", new)):
-            print(f"측정: 50MB.csv {name}: 3초 스크롤에 CPU {run(exe, files[2], f'3-scroll-{name}', scroll)[4]:.2f}초", flush=True)
-        run(new, files[0], "4-search", search)
+        for i in (2, 4):
+            for name, exe in (("webview2", old), ("native", new)):
+                print(f"측정: {os.path.basename(files[i])} {name}: 3초 스크롤에 CPU {run(exe, files[i], f'{i}-scroll-{name}', scroll)[4]:.2f}초", flush=True)
+        run(new, files[0], "5-search", search)
         subprocess.run(["reg", "add", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "/v", "AppsUseLightTheme", "/t", "REG_DWORD", "/d", "0", "/f"], check=True, capture_output=True)
-        run(new, files[0], "5-dark", search)
+        run(new, files[0], "6-dark", search)
+        run(new, files[3], "7-dark", lambda _: (keys(0x22), keys(0x22)))
     print(f"측정: exe 지금 앱 {os.path.getsize(old) / 2**20:.1f}MB, 시제품 {os.path.getsize(new) / 2**20:.1f}MB")

@@ -20,6 +20,10 @@ pub struct Theme { pub desk: u32, pub bar: u32, pub line: u32, pub surface: u32,
 pub const LIGHT: Theme = Theme { desk: 0xd8e8e0ff, bar: 0xb9d6c7ff, line: 0xb0ccc1ff, surface: 0xffffffff, ink: 0x1a1f28ff, ink2: 0x4b5462ff, mark: 0x0e7a48ff, pick: 0xd4ebddff, accent: 0x0e7a48ff, head: 0xf1f3f5ff, head_ink: 0x4c5563ff, head_line: 0xd5d9deff, head_on: 0xc8dad0ff, head_on_ink: 0x0b3d25ff };
 pub const DARK: Theme = Theme { desk: 0x1e2828ff, bar: 0x0f1615ff, line: 0x3c4d4fff, surface: 0x282b32ff, ink: 0xeceff4ff, ink2: 0xb3bbc7ff, mark: 0x96bea4ff, pick: 0x2e463fff, accent: 0x0e7a48ff, head: 0x2d3138ff, head_ink: 0xb3bac5ff, head_line: 0x42474fff, head_on: 0x285c43ff, head_on_ink: 0xffffffff };
 
+/// Word 문서를 열었을 때
+pub const WORD_LIGHT: Theme = Theme { desk: 0xd8e3f7ff, bar: 0xb9cdf0ff, line: 0xb0c4e5ff, mark: 0x1f5fd0ff, pick: 0xd4e4ffff, accent: 0x1f5fd0ff, ..LIGHT };
+pub const WORD_DARK: Theme = Theme { desk: 0x1e2534ff, bar: 0x0f141dff, line: 0x3d4960ff, mark: 0x93b4edff, pick: 0x2f3f5cff, accent: 0x1f5fd0ff, ..DARK };
+
 /// 한 화면을 그리는 데 필요한 것
 #[derive(Clone, Copy)]
 pub struct Frame {
