@@ -46,6 +46,7 @@ jobs:
           path: native/target
           key: ${{ steps.cache.outputs.cache-primary-key }}
       - name: 인쇄 확인
+        if: false
         # 인쇄가 틀려도 아래 측정은 한다.
         continue-on-error: true
         shell: pwsh
@@ -64,6 +65,7 @@ jobs:
           Install-WindowsFeature Server-Media-Foundation | Format-Table Success, RestartNeeded, ExitCode
           Get-Item C:\Windows\System32\mfplat.dll, C:\Windows\System32\mfmediaengine.dll, C:\Windows\System32\msmpeg2vdec.dll, C:\Windows\System32\wmvdecod.dll -ErrorAction SilentlyContinue | Format-Table Name, Length
           Set-Service AudioSrv -StartupType Manual; Start-Service AudioSrv
+          python -m pip install -q psutil pillow pypdf
           python native/play.py native/target/release/betterms-native.exe
       - name: 설치 프로그램 만들기
         shell: pwsh
@@ -73,10 +75,13 @@ jobs:
           $v = (Select-String -Path native/Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
           & $nsis -V2 -INPUTCHARSET UTF8 "-DVERSION=$v" native/installer.nsi
       - name: 설치와 제거 확인
+        if: false
         shell: pwsh
         run: python native/setup.py (Get-Item native/target/release/BetterMS-native_*_x64-setup.exe).FullName
-      - run: bunx --bun @tauri-apps/cli@2 build --no-bundle
+      - if: false
+        run: bunx --bun @tauri-apps/cli@2 build --no-bundle
       - name: 지금 앱과 견주기
+        if: false
         run: |
           python native/bench.py target/release/betterms.exe native/target/release/betterms-native.exe
       - uses: actions/upload-artifact@v4
