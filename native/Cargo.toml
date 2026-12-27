@@ -22,6 +22,10 @@ unicode-bidi = "0.3.18"
 unicode-linebreak = "0.1.5"
 gpui_platform = { version = "0.3.0", features = ["x11"] }
 
+# GPUI가 이미 쓰는 것. 인쇄 창과 프린터에 그리기.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Graphics_Gdi", "Win32_Storage_Xps", "Win32_System_Com", "Win32_System_Memory", "Win32_UI_Controls_Dialogs", "Win32_UI_Input_KeyboardAndMouse"] }
+
 [dev-dependencies]
 gpui_platform = { version = "0.3.0", features = ["bench-support"] }
 gpui = { version = "0.3.0", features = ["test-support"] }

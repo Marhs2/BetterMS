@@ -658,6 +658,7 @@ dependencies = [
  "serde_json",
  "unicode-bidi",
  "unicode-linebreak",
+ "windows 0.62.2",
 ]
 
 [[package]]

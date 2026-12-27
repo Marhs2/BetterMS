@@ -1,8 +1,8 @@
 //! 놓인 쪽을 화면에 그린다. 보이는 쪽만 다룬다.
 
 use crate::grid::Theme;
-use crate::page::{Doc, Kind, Line, Page, Slice, GAP as BLANK};
-use gpui::{fill, outline, point, px, rgba, size, App, BorderStyle, Bounds, Pixels, RenderImage, Window};
+use crate::page::{Canvas, Doc, Kind, Line, Page, Slice, GAP as BLANK};
+use gpui::{fill, point, px, rgba, size, App, Bounds, Pixels, RenderImage, Window};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
@@ -15,8 +15,35 @@ const SIDE: f32 = 40.0;
 #[derive(Clone, Copy)]
 pub struct Sight { pub zoom: f64, pub scroll: [f64; 2], pub room: [f64; 2] }
 
+/// 그림의 한 조각: 점으로 잰 [왼쪽, 위, 오른쪽, 아래]와, 한 색뿐이면 그 색
+pub type Part = ([i32; 4], Option<u32>);
+
+/// 그림을 한 색인 곳과 아닌 곳으로 나눈다. 쪽의 대부분은 빈 자리라, 그림을 통째로 까는 것보다 스크롤이 훨씬 가볍다.
+pub fn parts(px: &[u8], w: usize, h: usize) -> Vec<Part> {
+    const N: usize = 32;
+    let mut out: Vec<Part> = vec![];
+    let mut above = 0..0;
+    for y in (0..h).step_by(N) {
+        let e = (y + N).min(h);
+        let from = out.len();
+        for x in (0..w).step_by(N) {
+            let r = (x + N).min(w);
+            let c = &px[(y * w + x) * 4..][..4];
+            let flat = (c[3] == 0 || c[3] == 255) && (y..e).all(|y| px[(y * w + x) * 4..(y * w + r) * 4].chunks_exact(4).all(|p| p == c));
+            let c = flat.then(|| if c[3] == 0 { 0 } else { u32::from_be_bytes([c[2], c[1], c[0], 255]) });
+            match out[from..].last_mut() { Some(p) if p.1 == c => p.0[2] = r as i32, _ => out.push(([x as i32, y as i32, r as i32, e as i32], c)) }
+        }
+        // 바로 위와 똑같이 나뉘었으면 아래로 늘린다.
+        let same = above.len() == out.len() - from && out[above.clone()].iter().zip(&out[from..]).all(|(a, b)| a.1 == b.1 && a.0[0] == b.0[0] && a.0[2] == b.0[2]);
+        if same { out.truncate(from); for p in &mut out[above.clone()] { p.0[3] = e as i32 } } else { above = from..out.len() }
+    }
+    out.retain(|p| p.1 != Some(0));
+    // 잘게 나뉘기만 하면 나눈 보람이 없다.
+    if out.len() > 600 { vec![] } else { out }
+}
+
 /// 그려 둔 그림. `scale`은 그릴 때의 배율이다.
-pub struct Shot { pub scale: f32, /** 크게 키운 PDF 쪽에서 그리려는 부분 */ pub area: [f32; 4], /** `image`가 담은 부분 */ pub at: [f32; 4], pub image: Option<Arc<RenderImage>>, /** 버리면 그리기도 그만둔다 */ pub job: gpui::Task<()> }
+pub struct Shot { pub scale: f32, /** 크게 키운 PDF 쪽에서 그리려는 부분 */ pub area: [f32; 4], /** `image`가 담은 부분 */ pub at: [f32; 4], pub image: Option<Arc<RenderImage>>, /** `image`를 나눈 조각. 비었으면 통째로 그린다. */ pub parts: Vec<Part>, /** 버리면 그리기도 그만둔다 */ pub job: gpui::Task<()> }
 
 /// 크게 키운 PDF 쪽에서 보이는 부분만 또렷하게 그린 그림의 번호
 pub const SHARP: u32 = 1 << 31;
@@ -44,7 +71,7 @@ impl Doc {
         self.pages.partition_point(|p| p.y <= y).max(1) - 1
     }
 
-    fn lines<'a>(&'a self, s: &'a Slice) -> impl Iterator<Item = &'a Line> {
+    pub fn lines<'a>(&'a self, s: &'a Slice) -> impl Iterator<Item = &'a Line> {
         self.canvases[s.canvas as usize].lines[s.lines.start as usize..s.lines.end as usize].iter().filter(|l| s.has(l.y + l.base))
     }
 
@@ -163,6 +190,46 @@ fn base64(b: &[u8], o: &mut String) {
     }
 }
 
+/// 조각의 선과 바탕을 네모로 바꾼다. 조각의 왼쪽 위는 `[sx, sy]`, 배율은 `z`, 네모는 1/`sf`에 맞춘다.
+#[allow(clippy::too_many_arguments)]
+pub fn rects(k: &Canvas, s: &Slice, over: bool, [sx, sy]: [f32; 2], z: f32, sf: f32, mut put: impl FnMut([f32; 4], u32)) {
+    let snap = |v: f32| (v * sf).round() / sf;
+    for r in k.rects[s.rects.start as usize..s.rects.end as usize].iter().filter(|r| r.over == over) {
+        let flat = r.w >= r.h;
+        let (mut a, mut e) = (r.y, r.y + r.h);
+        if matches!(r.kind, Kind::Fill | Kind::Dots) && r.h < 3.0 {
+            if a < s.from - 0.1 || a >= s.to { continue }
+        } else if r.kind != Kind::Fill && flat {
+            // 가로줄은 쪽이 나뉜 양쪽에 모두 온전히 그린다.
+            let mid = (a + e) / 2.0;
+            if mid < s.from - 0.3 || mid > s.to + 0.3 { continue }
+        } else { (a, e) = (a.max(s.from), e.min(s.to)); if e <= a { continue } }
+        let line = r.kind != Kind::Fill;
+        let (x, y) = (snap(sx + r.x * z), snap(sy + a * z));
+        // 바탕은 이웃과 틈이 없게 두 끝을 따로 맞추고, 선은 굵기를 지킨다.
+        let thick = |v: f32| snap(v * z).max(1.0 / sf);
+        let (w, h) = (if line && !flat || r.w < 3.0 { thick(r.w) } else { snap(sx + (r.x + r.w) * z) - x }, if line && flat || r.h < 3.0 { thick(r.h) } else { snap(sy + e * z) - y });
+        let bits = |on: f32, off: f32, put: &mut dyn FnMut([f32; 4], u32)| {
+            let (len, mut at) = (if flat { w } else { h }, 0.0);
+            while at < len {
+                let n = on.min(len - at);
+                put(if flat { [x + at, y, n, h] } else { [x, y + at, w, n] }, r.color);
+                at += on + off;
+            }
+        };
+        match r.kind {
+            Kind::Fill | Kind::Solid => put([x, y, w, h], r.color),
+            Kind::Dots => bits(1.25 * z, 3.75 * z, &mut put),
+            Kind::Dashed => bits(w.min(h) * 3.0, w.min(h) * 2.0, &mut put),
+            Kind::Dotted => bits(w.min(h), w.min(h), &mut put),
+            Kind::Double => {
+                let n = (w.min(h) / 3.0).max(1.0 / sf);
+                for q in if flat { [[x, y, w, n], [x, y + h - n, w, n]] } else { [[x, y, n, h], [x + w - n, y, n, h]] } { put(q, r.color) }
+            }
+        }
+    }
+}
+
 /// `sel`은 고른 글, `hits`는 찾은 글(지금 것은 `on`)
 #[allow(clippy::too_many_arguments)]
 pub fn paint(d: &Doc, s: Sight, t: Theme, sel: [u32; 2], hits: &[(u32, u32)], on: usize, shots: &HashMap<u32, Shot>, b: Bounds<Pixels>, window: &mut Window, _: &mut App) {
@@ -175,53 +242,32 @@ pub fn paint(d: &Doc, s: Sight, t: Theme, sel: [u32; 2], hits: &[(u32, u32)], on
         let (left, top) = (snap(ox + c[0] as f32), snap(oy + c[1] as f32));
         let sheet = area(left, top, p.w * z, p.h * z);
         window.paint_quad(fill(sheet, rgba(0xffffffff)));
-        window.paint_quad(outline(sheet, rgba(t.ink & !0xff | 0x26), BorderStyle::Solid));
+        // 테두리 하나로 그리면 쪽 전체를 다시 칠하는 셈이라 가는 네모 넷으로 그린다.
+        let (w, h, n, ink) = (p.w * z, p.h * z, 1.0 / sf, rgba(t.ink & !0xff | 0x26));
+        for q in [area(left, top, w, n), area(left, top + h - n, w, n), area(left, top, n, h), area(left + w - n, top, n, h)] { window.paint_quad(fill(q, ink)) }
         // 종이 밖으로 나간 것은 보이지 않는다.
         window.with_content_mask(Some(gpui::ContentMask { bounds: sheet }), |window| for s in &p.slices {
             let k = &d.canvases[s.canvas as usize];
             let (sx, sy) = (left + s.x * z, top + (s.y - s.zero()) * z);
-            let rects = |over: bool, window: &mut Window| for r in k.rects[s.rects.start as usize..s.rects.end as usize].iter().filter(|r| r.over == over) {
-                let flat = r.w >= r.h;
-                let (mut a, mut e) = (r.y, r.y + r.h);
-                if matches!(r.kind, Kind::Fill | Kind::Dots) && r.h < 3.0 {
-                    if a < s.from - 0.1 || a >= s.to { continue }
-                } else if r.kind != Kind::Fill && flat {
-                    // 가로줄은 쪽이 나뉜 양쪽에 모두 온전히 그린다.
-                    let mid = (a + e) / 2.0;
-                    if mid < s.from - 0.3 || mid > s.to + 0.3 { continue }
-                } else { (a, e) = (a.max(s.from), e.min(s.to)); if e <= a { continue } }
-                let line = r.kind != Kind::Fill;
-                let (x, y) = (snap(sx + r.x * z), snap(sy + a * z));
-                // 바탕은 이웃과 틈이 없게 두 끝을 따로 맞추고, 선은 굵기를 지킨다.
-                let thick = |v: f32| snap(v * z).max(1.0 / sf);
-                let (w, h) = (if line && !flat || r.w < 3.0 { thick(r.w) } else { snap(sx + (r.x + r.w) * z) - x }, if line && flat || r.h < 3.0 { thick(r.h) } else { snap(sy + e * z) - y });
-                let ink = rgba(r.color);
-                let bits = |on: f32, off: f32, window: &mut Window| {
-                    let (len, mut at) = (if flat { w } else { h }, 0.0);
-                    while at < len {
-                        let n = on.min(len - at);
-                        window.paint_quad(fill(if flat { area(x + at, y, n, h) } else { area(x, y + at, w, n) }, ink));
-                        at += on + off;
-                    }
-                };
-                match r.kind {
-                    Kind::Fill | Kind::Solid => window.paint_quad(fill(area(x, y, w, h), ink)),
-                    Kind::Dots => bits(1.25 * z, 3.75 * z, window),
-                    Kind::Dashed => bits(w.min(h) * 3.0, w.min(h) * 2.0, window),
-                    Kind::Dotted => bits(w.min(h), w.min(h), window),
-                    Kind::Double => {
-                        let n = (w.min(h) / 3.0).max(1.0 / sf);
-                        for q in if flat { [area(x, y, w, n), area(x, y + h - n, w, n)] } else { [area(x, y, n, h), area(x + w - n, y, n, h)] } { window.paint_quad(fill(q, ink)) }
-                    }
-                }
-            };
+            let rects = |over: bool, window: &mut Window| rects(k, s, over, [sx, sy], z, sf, |q, c| window.paint_quad(fill(area(q[0], q[1], q[2], q[3]), rgba(c))));
             rects(false, window);
             for p in k.pics[s.pics.start as usize..s.pics.end as usize].iter().filter(|p| s.has(p.y + p.h / 2.0)) {
-                let Some(i) = shots.get(&p.src).and_then(|i| i.image.clone()) else { continue };
-                // 화면의 점에 딱 맞춰야 글자가 번지지 않는다.
-                let mut put = |x: f32, y: f32, w: f32, h: f32, i| { let at = area(snap(sx + x * z), snap(sy + y * z), snap(w * z), snap(h * z)); let _ = window.paint_image(at, at, Default::default(), i, 0, false); };
-                put(p.x, p.y, p.w, p.h, i);
-                if let Some((t, i)) = shots.get(&(p.src | SHARP)).and_then(|t| Some((t, t.image.clone()?))) { put(t.at[0], t.at[1], t.at[2], t.at[3], i) }
+                let mut put = |[x, y, w, h]: [f32; 4], shot: &Shot| {
+                    let Some(i) = &shot.image else { return };
+                    // 화면의 점에 딱 맞춰야 글자가 번지지 않는다.
+                    let [x, y, w, h] = [snap(sx + x * z), snap(sy + y * z), snap(w * z), snap(h * z)];
+                    let (at, n) = (area(x, y, w, h), i.size(0));
+                    // 배율을 바꾸는 동안에는 점이 맞지 않아 조각 사이에 틈이 보일 수 있다.
+                    let same = n.width.0 == (w * sf).round() as i32 && n.height.0 == (h * sf).round() as i32;
+                    if !same || shot.parts.is_empty() { let _ = window.paint_image(at, at, Default::default(), i.clone(), 0, false); return }
+                    for (q, color) in &shot.parts {
+                        let [l, t, r, b] = q.map(|n| n as f32 / sf);
+                        let q = area(x + l, y + t, r - l, b - t);
+                        match color { Some(c) => window.paint_quad(fill(q, rgba(*c))), None => { let _ = window.paint_image(q, at, Default::default(), i.clone(), 0, false); } }
+                    }
+                };
+                if let Some(s) = shots.get(&p.src) { put([p.x, p.y, p.w, p.h], s) }
+                if let Some(s) = shots.get(&(p.src | SHARP)) { put(s.at, s) }
             }
             rects(true, window);
             for l in d.lines(s) {
@@ -262,5 +308,20 @@ mod tests {
     fn base64_pads() {
         let f = |b: &[u8]| { let mut o = String::new(); super::base64(b, &mut o); o };
         assert_eq!([f(b"a"), f(b"ab"), f(b"abc"), f(b"abcd")], ["YQ==", "YWI=", "YWJj", "YWJjZA=="]);
+    }
+
+    #[test]
+    fn pictures_split_into_plain_and_busy_parts() {
+        use super::parts;
+        let (w, h) = (100usize, 96usize);
+        let mut px = vec![0u8; w * h * 4];
+        for (i, p) in px.chunks_exact_mut(4).enumerate() { if i % w < 64 { p.copy_from_slice(&[1, 2, 3, 255]) } }
+        px[(40 * w + 5) * 4] = 9;
+        let c = Some(0x030201ff);
+        assert_eq!(parts(&px, w, h), [([0, 0, 64, 32], c), ([0, 32, 32, 64], None), ([32, 32, 64, 64], c), ([0, 64, 64, 96], c)]);
+        px[(40 * w + 5) * 4] = 1;
+        assert_eq!(parts(&px, w, h), [([0, 0, 64, 96], c)]);
+        // 비치는 색은 바탕과 섞어야 하므로 그림으로 둔다.
+        assert_eq!(parts(&[9, 9, 9, 128], 1, 1), [([0, 0, 1, 1], None)]);
     }
 }

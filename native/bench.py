@@ -142,17 +142,22 @@ def scroll(cpu):
     return cpu() - a
 
 
-def search(_):
-    """Ctrl+F를 누르고 '서울'을 친다. 글자는 자판 대신 유니코드로 보낸다."""
-    keys(0x11, 0x46)
+def write(text):
+    """글자를 자판 대신 유니코드로 보낸다."""
 
     class Key(ctypes.Structure):
         _fields_ = [("type", ctypes.c_ulong), ("pad", ctypes.c_ulong), ("vk", ctypes.c_ushort), ("scan", ctypes.c_ushort), ("flags", ctypes.c_ulong), ("time", ctypes.c_ulong), ("extra", ctypes.c_void_p), ("rest", ctypes.c_ulong * 2)]
 
-    for ch in "서울":
+    for ch in text:
         for flags in (4, 6):
             k = Key(1, 0, 0, ord(ch), flags, 0, None)
             ctypes.windll.user32.SendInput(1, ctypes.byref(k), ctypes.sizeof(k))
+
+
+def search(_):
+    """Ctrl+F를 누르고 '서울'을 친다."""
+    keys(0x11, 0x46)
+    write("서울")
     time.sleep(1.5)
 
 
@@ -177,4 +182,17 @@ if __name__ == "__main__":
         run(new, files[0], "dark-sheet", search)
         run(new, files[3], "dark-word", lambda _: (keys(0x22), keys(0x22)))
         run(new, files[9], "dark-pdf", lambda _: keys(0x22))
+
+        def tabs(_):
+            """여러 문서를 탭으로 열고, 처음 화면까지 찍는다."""
+            for n in (1, 2, 3):
+                keys(0x11, 0x54)
+                for _ in range(n + 1):
+                    keys(0x28)
+                keys(0x0D)
+            time.sleep(2)
+            ImageGrab.grab().save(f"{OUT}/dark-tabs.png")
+            keys(0x11, 0x54)
+            time.sleep(1.5)
+        run(new, files[0], "dark-home", tabs)
     print(f"측정: exe 지금 앱 {os.path.getsize(old) / 2**20:.1f}MB, 시제품 {os.path.getsize(new) / 2**20:.1f}MB")

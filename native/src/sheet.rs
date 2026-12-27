@@ -169,6 +169,33 @@ pub struct Sheet {
     pub used: [u32; 2],
     /// 엑셀 한도를 넘어 다 보이지 못한 CSV일 때 알릴 말
     pub cut: String,
+    pub page: Setup,
+}
+
+/// 인쇄 설정
+pub struct Setup {
+    /// 엑셀이 쓰는 종이 번호
+    pub paper: u32,
+    /// 적혀 있지 않으면 표의 폭을 보고 정한다.
+    pub wide: Option<bool>,
+    /// 여백(인치): 위, 오른쪽, 아래, 왼쪽
+    pub margin: [f64; 4],
+    pub grid: bool,
+    pub area: Vec<[u32; 4]>,
+    /// 쪽마다 되풀이할 행: 처음과 끝
+    pub titles: Option<[u32; 2]>,
+}
+
+fn setup(v: &Value) -> Setup {
+    let n = |v: &Value| v.as_u64().and_then(|n| n.try_into().ok());
+    let four = |v: &Value| Some([n(&v[0])?, n(&v[1])?, n(&v[2])?, n(&v[3])?]);
+    let m = &v["margin"];
+    Setup {
+        paper: n(&v["paper"]).or(v["paper"].as_f64().map(|n| n as u32)).unwrap_or(9), wide: v["wide"].as_bool(), grid: v["grid"] == true,
+        margin: [(0, 0.5), (1, 0.4), (2, 0.5), (3, 0.4)].map(|(i, d)| m[i].as_f64().unwrap_or(d)),
+        area: v["area"].as_array().map_or(vec![], |a| a.iter().filter_map(four).collect()),
+        titles: Some(&v["titles"]).and_then(|t| Some([n(&t[0])?, n(&t[1])?])),
+    }
 }
 
 fn cut(rows: u64, cols: u64) -> String {
@@ -265,7 +292,7 @@ impl Sheet {
             merges: list("merges").iter().map(|m| [0, 1, 2, 3].map(|i| n(&m[i]) as u32)).collect(),
             freeze: [n(&v["freeze"][0]) as u32, n(&v["freeze"][1]) as u32], grid: v["grid"] == true,
             // 표보다 조금 넓게 빈 칸을 보인다.
-            count: [(used[0] + 41).clamp(80, 1 << 20), (used[1] + 11).clamp(40, 1 << 14)], used, cut: cut(n(&v["csv"]["rows"]) as u64, n(&v["csv"]["cols"]) as u64) };
+            count: [(used[0] + 41).clamp(80, 1 << 20), (used[1] + 11).clamp(40, 1 << 14)], used, cut: cut(n(&v["csv"]["rows"]) as u64, n(&v["csv"]["cols"]) as u64), page: setup(&v["page"]) };
         if s.looks.is_empty() { s.looks.push(Look::default()) }
         for p in parts {
             for (r, row) in serde_json::from_slice::<Vec<(u32, Vec<Item>)>>(p).map_err(bad)? {
@@ -326,6 +353,12 @@ impl Sheet {
         // 보이는 글에 \0이 섞인 칸이 있어도 원래 값은 마지막 \0 뒤에 있다.
         let (text, raw) = if c.c & RAW != 0 { all.rsplit_once('\0').map_or((all, None), |(t, r)| (t, Some(r))) } else { (all, None) };
         View { c: (c.c & COL) as u32, s: self.own.binary_search_by_key(&(i as u32), |o| o.0).map_or(c.s as usize, |k| self.own[k].1 as usize), text, raw, num: Some(c.num).filter(|n| !n.is_nan()), mid: c.c & MID != 0 }
+    }
+
+    /// 글자나 채우기, 테두리가 있는 마지막 행과 열
+    pub fn inked(&self) -> Option<[u32; 2]> {
+        let all = self.rows[..self.rows.len() - 1].iter().flat_map(|(r, _)| self.row(*r).map(move |i| (*r, i)));
+        all.filter_map(|(r, i)| { let v = self.view(i); let l = self.look(v.s); (!v.text.is_empty() || l.bg.is_some() || l.line.iter().any(|l| l.is_some())).then_some([r, v.c]) }).reduce(|a, b| [a[0].max(b[0]), a[1].max(b[1])])
     }
 
     pub fn look(&self, s: usize) -> &Look { &self.looks[s.min(self.looks.len() - 1)] }

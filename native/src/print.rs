@@ -1,0 +1,250 @@
+//! 인쇄할 쪽을 만든다. 글과 선은 그대로 찍어 PDF로 저장해도 글을 고를 수 있고, 그림이 있는 자리만 점으로 찍는다.
+
+use crate::grid::{rect, theme, Frame, Pane};
+use crate::page::{pdf, Doc};
+use crate::paper;
+use crate::pen::{font_of, spell, Board, Mark, Pen, Text};
+use crate::sheet::Sheet;
+use crate::view::{load, Opened};
+use gpui::{App, DevicePixels, Font, FontId, SvgRenderer, TextSystem};
+use std::collections::HashMap;
+use std::ops::Range;
+use std::sync::Arc;
+
+#[cfg(windows)]
+mod gdi;
+
+/// 찍을 문서
+pub enum What { Pages(Arc<Doc>), Book(Arc<Sheet>) }
+
+/// 시트의 한 쪽
+struct Part { cols: Range<u32>, /** 쪽마다 되풀이하는 행 */ head: Range<u32>, rows: Range<u32>, zoom: f64 }
+
+pub struct Job { pub name: String, what: What, parts: Vec<Part>, /** 시트를 찍을 종이의 너비와 높이 */ paper: [f32; 2], ts: Arc<TextSystem>, svg: SvgRenderer }
+
+/// 엑셀이 쓰는 종이 번호와 크기(mm)
+const PAPERS: [(u32, [f32; 2]); 7] = [(9, [210.0, 297.0]), (1, [215.9, 279.4]), (5, [215.9, 355.6]), (8, [297.0, 420.0]), (11, [148.0, 210.0]), (12, [257.0, 364.0]), (13, [182.0, 257.0])];
+const MM: f32 = 96.0 / 25.4;
+
+/// 이 크기와 같은 종이의 번호
+fn paper_no([w, h]: [f32; 2]) -> Option<u32> {
+    PAPERS.iter().find(|p| (p.1[0] * MM - w.min(h)).abs() < 8.0 && (p.1[1] * MM - w.max(h)).abs() < 8.0).map(|p| p.0)
+}
+
+/// 쪽을 종이에 놓는 배율과 자리(1/96인치). 종이보다 크면 줄이고, 슬라이드만 종이에 맞춰 키운다.
+fn fit([w, h]: [f32; 2], paper: [f32; 2], grow: bool) -> (f32, [f32; 2]) {
+    let k = (paper[0] / w).min(paper[1] / h);
+    // 반올림이나 1mm도 안 되는 차이로 줄이면 줄의 굵기만 달라진다.
+    let k = if grow || k < 0.99 { k } else { 1.0 };
+    (k, [(paper[0] - w * k) / 2.0, (paper[1] - h * k) / 2.0].map(|n| if grow || n > 4.0 { n } else { 0.0 }))
+}
+
+/// 시트를 쪽으로 나눈다. 폭은 한 쪽에 맞추고, 높이는 행 사이에서 자른다.
+fn split(s: &Sheet) -> Result<(Vec<Part>, [f32; 2]), String> {
+    let used = s.inked().ok_or("인쇄할 내용이 없습니다.")?;
+    // 합친 칸이 마지막 칸에서 시작하면 끝까지 넣는다.
+    let used = s.merges.iter().filter(|m| m[0] <= used[0] && m[1] <= used[1]).fold(used, |u, m| [u[0].max(m[2]), u[1].max(m[3])]);
+    let areas: Vec<[u32; 4]> = if s.page.area.is_empty() { vec![[0, 0, used[0], used[1]]] } else { s.page.area.iter().map(|a| [a[0], a[1], a[2].min(used[0].max(a[0])), a[3].min(used[1].max(a[1]))]).collect() };
+    let wide = |a: &[u32; 4]| s.cols.pos(a[3] + 1) - s.cols.pos(a[1]);
+    let size = PAPERS.iter().find(|p| p.0 == s.page.paper).unwrap_or(&PAPERS[0]).1.map(|n| n * MM);
+    let side = s.page.wide.unwrap_or_else(|| areas.iter().map(wide).fold(0.0, f64::max) > size[0] as f64 * 1.25);
+    let [w, h] = if side { [size[1], size[0]] } else { size };
+    let [top, right, bottom, left] = s.page.margin.map(|n| n * 96.0);
+    let (room, high) = ((w as f64 - left - right - 2.0).max(50.0), (h as f64 - top - bottom).max(50.0));
+    let titles = s.page.titles.or((s.freeze[0] > 0).then(|| [0, s.freeze[0] - 1]));
+    let mut parts = vec![];
+    for a in areas {
+        let zoom = (room / wide(&a).max(1.0)).min(1.0);
+        let page = high / zoom;
+        let mut r = a[0];
+        while r <= a[2] {
+            // 되풀이할 행이 이 쪽보다 위에 있을 때만 다시 찍는다. 쪽의 절반을 넘으면 되풀이하지 않는다.
+            let head = titles.filter(|t| t[1] < r).map_or(0..0, |t| t[0]..t[1] + 1);
+            let head = if s.lines.pos(head.end) - s.lines.pos(head.start) > page / 2.0 { 0..0 } else { head };
+            let to = s.lines.pos(r) + page - (s.lines.pos(head.end) - s.lines.pos(head.start));
+            let mut end = s.lines.at(to, a[2] + 1).max(r);
+            if s.lines.pos(end + 1) <= to + 0.01 { end += 1 }
+            let end = end.clamp(r + 1, a[2] + 1);
+            parts.push(Part { cols: a[1]..a[3] + 1, head, rows: r..end, zoom });
+            r = end;
+        }
+    }
+    Ok((parts, [w, h]))
+}
+
+impl Job {
+    pub fn new(name: String, what: What, cx: &App) -> Result<Job, String> {
+        let (parts, paper) = match &what { What::Book(s) => split(s)?, _ => (vec![], [0.0; 2]) };
+        Ok(Job { name, what, parts, paper, ts: cx.text_system().clone(), svg: cx.svg_renderer() })
+    }
+    pub fn count(&self) -> usize { match &self.what { What::Pages(d) => d.pages.len(), _ => self.parts.len() } }
+    pub fn size(&self, i: usize) -> [f32; 2] { match &self.what { What::Pages(d) => [d.pages[i].w, d.pages[i].h], _ => self.paper } }
+    fn deck(&self) -> bool { matches!(&self.what, What::Pages(d) if d.deck) }
+
+    pub fn marks(&self, i: usize) -> Vec<Mark> {
+        let mut out = vec![];
+        match &self.what {
+            What::Pages(d) => self.page(d, i, &mut out),
+            What::Book(s) => {
+                let p = &self.parts[i];
+                let [top, _, _, left] = s.page.margin.map(|n| n * 96.0);
+                let v = Frame { zoom: p.zoom, scroll: [0.0; 2], sel: [0; 4], ring: [0.0; 4], theme: theme("xlsx", false) };
+                let mut y = top;
+                for rows in [p.head.clone(), p.rows.clone()] {
+                    if rows.is_empty() { continue }
+                    let (w, h) = ((s.cols.pos(p.cols.end) - s.cols.pos(p.cols.start)) * p.zoom, (s.lines.pos(rows.end) - s.lines.pos(rows.start)) * p.zoom);
+                    let pane = Pane { s, v, hits: &[], x: left - s.cols.pos(p.cols.start) * p.zoom, y: y - s.lines.pos(rows.start) * p.zoom, cols: p.cols.clone(), rows, lines: s.page.grid };
+                    // 왼쪽과 위의 테두리는 칸 밖에 1px 걸쳐 있다.
+                    Pen::paper(&mut out, self.ts.clone()).clip(rect(left - 1.0, y - 1.0, w + 1.0, h + 1.0), |pen| pane.paint(pen));
+                    y += h;
+                }
+            }
+        }
+        out
+    }
+
+    fn page(&self, d: &Doc, i: usize, out: &mut Vec<Mark>) {
+        let mut fonts: HashMap<FontId, Font> = HashMap::new();
+        for s in &d.pages[i].slices {
+            let k = &d.canvases[s.canvas as usize];
+            let (sx, sy) = (s.x, s.y - s.zero());
+            paper::rects(k, s, false, [sx, sy], 1.0, 4.0, |q, c| out.push(Mark::Fill(q, c)));
+            for p in k.pics[s.pics.start as usize..s.pics.end as usize].iter().filter(|p| s.has(p.y + p.h / 2.0)) { out.push(Mark::Pic([sx + p.x, sy + p.y, p.w, p.h], p.src)) }
+            paper::rects(k, s, true, [sx, sy], 1.0, 4.0, |q, c| out.push(Mark::Fill(q, c)));
+            for l in d.lines(s) {
+                let runs = &k.runs[l.runs.start as usize..l.runs.end as usize];
+                let all = &k.glyphs[runs.first().map_or(0, |r| r.glyphs.start as usize)..runs.last().map_or(0, |r| r.glyphs.end as usize)];
+                for r in runs {
+                    let g = &k.glyphs[r.glyphs.start as usize..r.glyphs.end as usize];
+                    // 그리지 않는 글자(빈칸, 탭)에서 끊는다.
+                    for g in g.split(|g| g.id == crate::page::GAP).filter(|g| !g.is_empty()) {
+                        // 이 조각 바로 뒤의 글자가 놓인 자리에서 끝난다.
+                        let after = |at: u16| all.iter().map(|n| n.at).filter(|n| *n > at).min().map_or(l.text.end - l.text.start, |n| n as u32) as usize;
+                        let last = g.iter().map(|g| g.at).max().unwrap();
+                        let end = all.iter().map(|n| n.x).filter(|x| *x > g[g.len() - 1].x).fold(l.w, f32::min);
+                        let part: Vec<_> = g.iter().map(|n| (n.at as usize, n.x - g[0].x)).collect();
+                        let (text, at) = spell(&part, &d.text[l.text.start as usize..], after(last), end - g[0].x);
+                        out.push(Mark::Text(Text { x: sx + l.x + g[0].x, y: sy + l.y + l.base + r.drop, size: r.size, color: r.color, font: fonts.entry(r.font).or_insert_with(|| font_of(&self.ts, r.font)).clone(), text, at }));
+                    }
+                }
+            }
+        }
+    }
+
+    /// 그림을 `scale`배로 그린다.
+    fn pic(&self, src: u32, size: [f32; 2], scale: f32) -> Option<([usize; 2], Arc<gpui::RenderImage>)> {
+        let What::Pages(d) = &self.what else { return None };
+        let n = size.map(|n| (n * scale).round().clamp(1.0, 16000.0) as i32);
+        let image = if let Some(p) = &d.pdf { pdf::paint(p, src as usize, [0.0, 0.0, size[0], size[1]], n.map(|n| n as u16)).map(Arc::new)? } else {
+            let tree = self.svg.parse_svg(d.svg(src).as_bytes()).ok()?;
+            self.svg.render_parsed(&tree, gpui::SvgSize::ExactSize(gpui::size(DevicePixels(n[0]), DevicePixels(n[1])))).ok()?
+        };
+        let s = image.size(0);
+        Some(([s.width.0 as usize, s.height.0 as usize], image))
+    }
+
+    /// 마지막 그림까지는 한 장의 그림판에 겹쳐 그리고, 그 위에 찍을 것을 남긴다. `scale`은 1/96인치에 놓을 점의 수.
+    fn board(&self, i: usize, scale: f32) -> (Option<Board>, Vec<Mark>) {
+        let mut marks = self.marks(i);
+        let Some(last) = marks.iter().rposition(|m| matches!(m, Mark::Pic(..))) else { return (None, marks) };
+        let [w, h] = self.size(i).map(|n| (n * scale).round().max(1.0) as usize);
+        let mut b = Board::new(w, h);
+        let mut keep = vec![];
+        for m in marks.drain(..=last) {
+            match m {
+                Mark::Fill(q, c) => b.fill(q.map(|n| n * scale), c),
+                Mark::Pic([x, y, w, h], src) => if let Some((n, i)) = self.pic(src, [w, h], scale) { b.put(x * scale, y * scale, n, i.as_bytes(0).unwrap_or(&[])) },
+                // 글은 늘 그림 위에 놓인다.
+                m => keep.push(m),
+            }
+        }
+        keep.extend(marks);
+        (Some(b), keep)
+    }
+}
+
+/// 인쇄 창을 띄우고 찍는다. 그만두면 거짓. 창이 멈추지 않게 따로 만든 스레드에서 부른다.
+#[cfg(windows)]
+pub fn run(job: &Job, owner: Option<isize>) -> Result<bool, String> { gdi::run(job, owner, None) }
+/// 창 없이 PDF 파일로 찍는다.
+#[cfg(windows)]
+fn save(job: &Job, to: &std::path::Path) -> Result<bool, String> { gdi::run(job, None, Some(to)) }
+#[cfg(not(windows))]
+fn save(_: &Job, _: &std::path::Path) -> Result<bool, String> { Err("인쇄는 Windows에서만 됩니다".into()) }
+/// `--print 저장할.pdf 문서`: 창 없이 PDF로 찍는다.
+pub fn command(to: &str, path: &str, cx: &App) -> Result<bool, String> {
+    let what = match load(path, crate::page::Maker::new(cx.text_system().clone()))? { Opened::Book(_, s) => What::Book(Arc::new(s)), Opened::Pages(d) => What::Pages(Arc::new(d)) };
+    // GDI는 지금 폴더를 모른다.
+    save(&Job::new(crate::view::name_of(path).0, what, cx)?, &std::path::absolute(to).map_err(|e| e.to_string())?)
+}
+/// 인쇄 창이 위에 떠 있을 창. 화면을 그리는 스레드에서 묻는다.
+pub fn owner() -> Option<isize> {
+    #[cfg(windows)]
+    { Some(unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow() }.0 as isize) }
+    #[cfg(not(windows))]
+    { None }
+}
+#[cfg(not(windows))]
+pub fn run(_: &Job, _: Option<isize>) -> Result<bool, String> { Err("인쇄는 Windows에서만 됩니다".into()) }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn job(name: &str, cx: &App) -> Job {
+        let ts = Arc::new(TextSystem::new(gpui_platform::bench_text_system()));
+        let path = format!("{}/../tests/samples/{name}", env!("CARGO_MANIFEST_DIR"));
+        let what = match load(&path, crate::page::Maker::new(ts.clone())).unwrap() { Opened::Book(_, s) => What::Book(Arc::new(s)), Opened::Pages(d) => What::Pages(Arc::new(d)) };
+        Job { ts, ..Job::new(name.into(), what, cx).unwrap() }
+    }
+    fn words(m: &[Mark]) -> String { m.iter().filter_map(|m| if let Mark::Text(t) = m { assert_eq!(t.text.chars().count(), t.at.len()); Some(t.text.as_str()) } else { None }).collect::<Vec<_>>().join(" ") }
+
+    #[gpui::test]
+    fn every_kind_makes_pages(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let j = job("보고서.docx", cx);
+            assert!(j.count() == 5 && paper_no(j.size(0)) == Some(9));
+            let all: Vec<String> = (0..5).map(|i| words(&j.marks(i))).collect();
+            assert!(all[0].contains("하반기") && all[0].contains("운영") && all[4].len() > 5, "{all:?}");
+            let (s, m) = { let j = job("매출.xlsx", cx); (j.size(0), (0..j.count()).map(|i| words(&j.marks(i))).collect::<Vec<_>>()) };
+            assert!(s[0] > 500.0 && m[0].contains("지점"), "{s:?} {m:?}");
+            let j = job("발표.pptx", cx);
+            let (b, rest) = j.board(0, 0.5);
+            let b = b.unwrap();
+            assert!(j.deck() && !words(&rest).trim().is_empty() && !rest.iter().any(|m| matches!(m, Mark::Pic(..))) && b.w * 9 / 16 == b.h && b.px.chunks(4).any(|p| p[..3] != [255; 3]));
+        });
+    }
+
+    #[test]
+    fn places_pages_on_paper() {
+        let a4 = [793.7, 1122.5];
+        assert_eq!((fit([794.0, 1123.0], a4, false), paper_no([1123.0, 794.0]), paper_no([500.0, 500.0])), ((1.0, [0.0, 0.0]), Some(9), None));
+        let (k, at) = fit([1280.0, 720.0], [1122.5, 793.7], true);
+        assert!((k - 0.877).abs() < 0.001 && at[0].abs() < 0.01 && (at[1] - 81.1).abs() < 0.2);
+        assert_eq!(fit([400.0, 600.0], a4, false).0, 1.0);
+    }
+
+    #[test]
+    fn sheets_break_between_rows() {
+        let csv: String = std::iter::once("이름,값\n".to_string()).chain((1..200).map(|i| format!("줄{i},{i}\n"))).collect();
+        let p = std::env::temp_dir().join(format!("betterms-print-{}.csv", std::process::id()));
+        std::fs::write(&p, csv).unwrap();
+        let m = crate::sheet::meta(&crate::sheet::ask("/api/open", serde_json::json!({ "path": p })).unwrap()).unwrap();
+        let mut s = Sheet::load(&m, 0).unwrap();
+        std::fs::remove_file(&p).unwrap();
+        s.freeze = [1, 0];
+        let (parts, [w, h]) = split(&s).unwrap();
+        let high = (h - 96.0) as f64;
+        assert!(w < h && parts.len() > 2 && parts[0].head.is_empty() && parts[1].head == (0..1));
+        let mut next = 0;
+        for p in &parts {
+            assert_eq!(p.rows.start, next);
+            next = p.rows.end;
+            let tall = |r: &Range<u32>| s.lines.pos(r.end) - s.lines.pos(r.start);
+            assert!(tall(&p.rows) + tall(&p.head) <= high + 0.1);
+        }
+        assert_eq!(next, 200);
+        s.page.area = vec![[2, 0, 4, 0]];
+        assert_eq!(split(&s).unwrap().0.iter().map(|p| (p.rows.clone(), p.cols.clone())).collect::<Vec<_>>(), [(2..5, 0..1)]);
+    }
+}

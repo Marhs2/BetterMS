@@ -5,6 +5,7 @@ use gpui::{canvas, div, prelude::*, px, rgba, size, AnimationExt, Bounds, Clipbo
 use crate::grid::{self, theme, Frame, Theme, HEAD};
 use crate::page::{pdf, Doc, Maker};
 use crate::paper::{self, Shot, Sight};
+use crate::print::{self, What};
 use crate::sheet::{self, col_name, Meta, Sheet};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -71,6 +72,8 @@ pub struct View {
     asked: String,
     hits: Arc<Vec<(u32, u32)>>,
     hit: usize,
+    /// 인쇄하는 중이거나 실패했을 때 아래에 띄우는 말
+    print: Option<(String, bool)>,
     /// 새 일을 넣으면 앞의 일은 취소된다.
     job: Task<()>,
     search: Task<()>,
@@ -109,7 +112,7 @@ pub fn button(t: Theme, id: impl Into<gpui::ElementId>, label: impl Into<SharedS
 impl View {
     pub fn new(path: String, dark: bool, window: &mut Window, cx: &mut Context<Self>) -> View {
         let (name, kind) = name_of(&path);
-        let mut v = View { dark, focus: cx.focus_handle(), path, name, kind, meta: None, sheet: None, pages: None, text: [0; 2], shots: Default::default(), tab: 0, note: None, zoom: 1.0, scroll: [0.0; 2], goal: [0.0; 2], sel: [0; 4], ring: [0.0; 4], slide: 0.0, last: Instant::now(), drag: Drag::None, area: Bounds::default(), tally: String::new(), find: None, asked: String::new(), hits: Default::default(), hit: 0, job: Task::ready(()), search: Task::ready(()) };
+        let mut v = View { dark, focus: cx.focus_handle(), path, name, kind, meta: None, sheet: None, pages: None, text: [0; 2], shots: Default::default(), tab: 0, note: None, print: None, zoom: 1.0, scroll: [0.0; 2], goal: [0.0; 2], sel: [0; 4], ring: [0.0; 4], slide: 0.0, last: Instant::now(), drag: Drag::None, area: Bounds::default(), tally: String::new(), find: None, asked: String::new(), hits: Default::default(), hit: 0, job: Task::ready(()), search: Task::ready(()) };
         v.open(window, cx);
         v
     }
@@ -446,6 +449,7 @@ impl View {
         let (k, m) = (e.keystroke.key.as_str(), e.keystroke.modifiers);
         match k {
             "f" if m.control => self.open_find(window, cx),
+            "p" if m.control => self.print(cx),
             "=" | "+" if m.control => self.set_zoom(self.zoom * 1.1, [0.0; 2], cx),
             "-" if m.control => self.set_zoom(self.zoom / 1.1, [0.0; 2], cx),
             "0" if m.control => self.set_zoom(1.0, [0.0; 2], cx),
@@ -456,6 +460,22 @@ impl View {
             _ => return,
         }
         cx.stop_propagation();
+    }
+
+    // ── 인쇄 ──
+
+    fn print(&mut self, cx: &mut Context<Self>) {
+        if self.print.as_ref().is_some_and(|p| !p.1) { return }
+        let what = if let Some(d) = &self.pages { What::Pages(d.clone()) } else if let Some(s) = &self.sheet { What::Book(s.clone()) } else { return };
+        let (job, owner) = (print::Job::new(self.name.clone(), what, cx), print::owner());
+        self.print = Some(("인쇄 중".into(), false));
+        // 인쇄 창은 닫을 때까지 스레드를 붙잡는다. 화면은 그동안에도 그려야 한다.
+        let work = cx.background_spawn(async move { let job = job?; std::thread::spawn(move || print::run(&job, owner)).join().unwrap_or_else(|_| Err("인쇄하지 못했습니다".into())) });
+        cx.spawn(async move |me, cx| {
+            let done = work.await;
+            let _ = me.update(cx, |s, cx| { s.print = done.err().map(|e| (e, true)); cx.notify() });
+        }).detach();
+        cx.notify();
     }
 
     // ── 찾기 ──
@@ -562,6 +582,8 @@ impl View {
             .child(div().id("tabs").flex().flex_1().min_w_0().overflow_x_scroll().children(tabs))
             .child(div().flex_none().px(px(12.0)).text_size(px(13.0)).text_color(rgba(if self.dark { 0xff9d92ff } else { 0xb3261eff })).children(self.sheet.as_ref().map(|s| s.cut.clone())))
             .child(div().flex_none().px(px(12.0)).text_size(px(13.0)).text_color(rgba(t.ink2)).child(match &self.pages { Some(d) => self.page_no(d), None => self.tally.clone() }))
+            .children(self.print.as_ref().map(|(p, bad)| div().flex_none().px(px(12.0)).text_size(px(13.0)).text_color(rgba(if !bad { t.ink2 } else if self.dark { 0xff9d92ff } else { 0xb3261eff })).child(p.clone())))
+            .child(self.button("print", "인쇄").on_click(cx.listener(|s, _, _, cx| s.print(cx))))
             .child(self.button("out", "−").on_click(cx.listener(|s, _, _, cx| s.set_zoom(s.zoom / 1.1, [0.0; 2], cx))))
             .child(self.button("zoom", format!("{:.0}%", self.zoom * 100.0)).w(px(56.0)).on_click(cx.listener(|s, _, _, cx| s.set_zoom(1.0, [0.0; 2], cx))))
             .child(self.button("in", "+").on_click(cx.listener(|s, _, _, cx| s.set_zoom(s.zoom * 1.1, [0.0; 2], cx))))
@@ -615,7 +637,7 @@ impl View {
         for (k, area) in want {
             let [_, _, w, h] = area;
             let mut shots = self.shots.borrow_mut();
-            let shot = shots.entry(k).or_insert(Shot { scale: 0.0, area, at: area, image: None, job: Task::ready(()) });
+            let shot = shots.entry(k).or_insert(Shot { scale: 0.0, area, at: area, image: None, parts: vec![], job: Task::ready(()) });
             if shot.scale == scale && shot.area == area || w < 0.5 || h < 0.5 { continue }
             (shot.scale, shot.area) = (scale, area);
             let (d, svg) = (d.clone(), cx.svg_renderer());
@@ -623,17 +645,21 @@ impl View {
             let less = if d.pdf.is_some() && k & paper::SHARP == 0 { (BIG / (w.max(h) * scale)).min(1.0) } else { 1.0 };
             let n = [w, h].map(|n| gpui::DevicePixels((n * scale * less).round().clamp(1.0, if d.pdf.is_some() { 8192.0 } else { 4096.0 }) as i32));
             let work = cx.background_spawn(async move {
-                if let Some(p) = &d.pdf { return pdf::paint(p, (k & !paper::SHARP) as usize, area, n.map(|n| n.0 as u16)).map(Arc::new) }
-                let tree = svg.parse_svg(d.svg(k).as_bytes()).ok()?;
-                svg.render_parsed(&tree, gpui::SvgSize::ExactSize(size(n[0], n[1]))).ok()
+                let image = if let Some(p) = &d.pdf { pdf::paint(p, (k & !paper::SHARP) as usize, area, n.map(|n| n.0 as u16)).map(Arc::new)? } else {
+                    let tree = svg.parse_svg(d.svg(k).as_bytes()).ok()?;
+                    svg.render_parsed(&tree, gpui::SvgSize::ExactSize(size(n[0], n[1]))).ok()?
+                };
+                let n = image.size(0);
+                let parts = paper::parts(image.as_bytes(0)?, n.width.0 as usize, n.height.0 as usize);
+                Some((image, parts))
             });
             shot.job = cx.spawn_in(window, async move |me, cx| {
                 let image = work.await;
                 let _ = me.update_in(cx, |s, window, cx| {
                     // 그 사이에 다른 문서를 열었거나 배율이 바뀌었으면 이 일은 버려져 여기 오지 않는다.
-                    if let Some(t) = s.shots.borrow_mut().get_mut(&k).filter(|_| image.is_some()) {
-                        t.at = t.area;
-                        if let Some(old) = std::mem::replace(&mut t.image, image) { let _ = window.drop_image(old); }
+                    if let (Some(t), Some((image, parts))) = (s.shots.borrow_mut().get_mut(&k), image) {
+                        (t.at, t.parts) = (t.area, parts);
+                        if let Some(old) = t.image.replace(image) { let _ = window.drop_image(old); }
                     }
                     cx.notify();
                 });

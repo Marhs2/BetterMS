@@ -42,10 +42,20 @@ jobs:
         with:
           path: native/target
           key: ${{ steps.cache.outputs.cache-primary-key }}
+      - name: 인쇄 확인
+        # 인쇄가 틀려도 아래 측정은 한다.
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          python -m pip install -q psutil pillow pypdf
+          Get-Service Spooler | Set-Service -StartupType Manual -PassThru | Start-Service
+          if (-not (Get-Printer -Name "Microsoft Print to PDF" -ErrorAction SilentlyContinue)) { Enable-WindowsOptionalFeature -Online -FeatureName Printing-PrintToPDFServices-Features -All -NoRestart | Out-Null }
+          Get-Printer | Format-Table Name, DriverName, PortName
+          (New-Object -ComObject WScript.Network).SetDefaultPrinter("Microsoft Print to PDF")
+          python native/print.py native/target/release/betterms-native.exe
       - run: bunx --bun @tauri-apps/cli@2 build --no-bundle
       - name: 지금 앱과 견주기
         run: |
-          python -m pip install -q psutil pillow pypdf
           python native/bench.py target/release/betterms.exe native/target/release/betterms-native.exe
       - uses: actions/upload-artifact@v4
         if: always()

@@ -1,5 +1,6 @@
 //! 시트를 GPU로 바로 그린다. 보이는 칸만 다루므로 시트 크기와 상관없이 한 화면만큼만 일한다.
 
+use crate::pen::Pen;
 use crate::sheet::{col_name, fit_number, Look, Sheet, Side, View};
 use gpui::{fill, font, point, px, quad, rgba, size, App, BorderStyle, Bounds, ContentMask, FontStyle, FontWeight, Hsla, Pixels, SharedString, StrikethroughStyle, TextAlign, TextRun, UnderlineStyle, Window};
 use std::ops::Range;
@@ -91,7 +92,7 @@ impl Sheet {
     }
 }
 
-fn rect(x: f64, y: f64, w: f64, h: f64) -> Bounds<Pixels> {
+pub fn rect(x: f64, y: f64, w: f64, h: f64) -> Bounds<Pixels> {
     Bounds { origin: point(px(x as f32), px(y as f32)), size: size(px(w.max(0.0) as f32), px(h.max(0.0) as f32)) }
 }
 
@@ -123,8 +124,8 @@ pub fn paint(s: &Sheet, v: Frame, hits: &[(u32, u32)], b: Bounds<Pixels>, window
     for (cols, sx, x0, x1) in &xs {
         for (rows, sy, y0, y1) in &ys {
             if x1 <= x0 || y1 <= y0 { continue }
-            let pane = Pane { s, v, hits, x: left - sx, y: top - sy, cols: cols.start..(s.cols.at((x1 + sx) / z, s.count[1]) + 1).min(cols.end), rows: rows.start..(s.lines.at((y1 + sy) / z, s.count[0]) + 1).min(rows.end) };
-            window.with_content_mask(Some(ContentMask { bounds: rect(left + x0, top + y0, x1 - x0, y1 - y0) }), |window| pane.paint(window, cx));
+            let pane = Pane { s, v, hits, x: left - sx, y: top - sy, cols: cols.start..(s.cols.at((x1 + sx) / z, s.count[1]) + 1).min(cols.end), rows: rows.start..(s.lines.at((y1 + sy) / z, s.count[0]) + 1).min(rows.end), lines: s.grid && z > 0.3 };
+            window.with_content_mask(Some(ContentMask { bounds: rect(left + x0, top + y0, x1 - x0, y1 - y0) }), |window| { let ts = window.text_system().clone(); pane.paint(&mut Pen::Screen(window, cx, ts)) });
         }
     }
     // 고정선
@@ -177,15 +178,17 @@ fn heads(s: &Sheet, v: Frame, [left, top, w, h]: [f64; 4], xs: &[Span; 2], ys: &
 }
 
 /// 고정선으로 나뉜 넷 가운데 하나
-struct Pane<'a> {
-    s: &'a Sheet,
-    v: Frame,
-    hits: &'a [(u32, u32)],
+pub struct Pane<'a> {
+    pub s: &'a Sheet,
+    pub v: Frame,
+    pub hits: &'a [(u32, u32)],
     /// 시트의 (0, 0)이 놓이는 화면 자리
-    x: f64,
-    y: f64,
-    cols: Range<u32>,
-    rows: Range<u32>,
+    pub x: f64,
+    pub y: f64,
+    pub cols: Range<u32>,
+    pub rows: Range<u32>,
+    /// 눈금선을 그린다.
+    pub lines: bool,
 }
 
 /// 글을 그릴 칸: (칸, 놓을 상자, 넘칠 수 있는 왼쪽 끝과 오른쪽 끝)
@@ -198,7 +201,7 @@ impl Pane<'_> {
         [self.x + self.s.cols.pos(c0) * z, self.y + self.s.lines.pos(r0) * z, self.x + self.s.cols.pos(c1 + 1) * z, self.y + self.s.lines.pos(r1 + 1) * z]
     }
 
-    fn paint(&self, window: &mut Window, cx: &mut App) {
+    pub fn paint(&self, pen: &mut Pen) {
         let (s, z, cols, rows) = (self.s, self.v.zoom, &self.cols, &self.rows);
         if cols.is_empty() || rows.is_empty() { return }
         let [x0, y0, x1, y1] = self.spot([rows.start, cols.start, rows.end - 1, cols.end - 1]);
@@ -237,40 +240,40 @@ impl Pane<'_> {
         }
 
         let paper = |[l, t, r, b]: [f64; 4]| rect(l - 1.0, t - 1.0, r - l + 1.0, b - t + 1.0);
-        window.paint_layer(|window| {
-            if s.grid && z > 0.3 {
-                let ink = rgba(0xe2e4e8ff);
-                for c in cols.clone().filter(|c| s.cols.size(*c) > 0.0) { window.paint_quad(fill(rect(self.x + s.cols.pos(c + 1) * z - 1.0, y0, 1.0, y1 - y0), ink)) }
-                for r in rows.clone().filter(|r| s.lines.size(*r) > 0.0) { window.paint_quad(fill(rect(x0, self.y + s.lines.pos(r + 1) * z - 1.0, x1 - x0, 1.0), ink)) }
+        pen.layer(|pen| {
+            if self.lines {
+                let ink = 0xe2e4e8ff;
+                for c in cols.clone().filter(|c| s.cols.size(*c) > 0.0) { pen.fill(rect(self.x + s.cols.pos(c + 1) * z - 1.0, y0, 1.0, y1 - y0), ink) }
+                for r in rows.clone().filter(|r| s.lines.size(*r) > 0.0) { pen.fill(rect(x0, self.y + s.lines.pos(r + 1) * z - 1.0, x1 - x0, 1.0), ink) }
             }
         });
-        window.paint_layer(|window| {
+        pen.layer(|pen| {
             for (a, b, k) in s.col_look.iter().filter(|k| k.0 < cols.end && k.1 >= cols.start) {
                 if let Some(bg) = s.look(*k).bg {
                     let [l, _, r, _] = self.spot([0, (*a).max(cols.start), 0, (*b).min(cols.end - 1)]);
-                    window.paint_quad(fill(rect(l - 1.0, y0, r - l + 1.0, y1 - y0), rgba(bg)));
+                    pen.fill(rect(l - 1.0, y0, r - l + 1.0, y1 - y0), bg);
                 }
             }
         });
         // 칸의 채우기와 테두리는 겹치는 자리가 있어 한 겹씩 차례로 놓는다.
-        window.paint_layer(|window| {
+        pen.layer(|pen| {
             let lone = boxes.len() - merges.len();
             for (i, (at, k)) in boxes.iter().enumerate() {
                 let look = if *k == usize::MAX { None } else { Some(s.look(*k)) };
                 match look.and_then(|l| l.bg) {
-                    Some(bg) => window.paint_quad(fill(paper(*at), rgba(bg))),
+                    Some(bg) => pen.fill(paper(*at), bg),
                     // 합친 칸은 안쪽 눈금선을 가린다.
-                    None if i >= lone => window.paint_quad(fill(rect(at[0], at[1], at[2] - at[0] - 1.0, at[3] - at[1] - 1.0), rgba(PAPER))),
+                    None if i >= lone => pen.fill(rect(at[0], at[1], at[2] - at[0] - 1.0, at[3] - at[1] - 1.0), PAPER),
                     None => {}
                 }
-                if let Some((c, w)) = look.and_then(|l| l.bar) { window.paint_quad(fill(rect(at[0], at[1] + 1.0, (at[2] - at[0] - 1.0) * w as f64, at[3] - at[1] - 3.0), rgba(c))) }
+                if let Some((c, w)) = look.and_then(|l| l.bar) { pen.fill(rect(at[0], at[1] + 1.0, (at[2] - at[0] - 1.0) * w as f64, at[3] - at[1] - 3.0), c) }
             }
         });
         let found = |r: u32| { let a = self.hits.partition_point(|h| *h < (r, cols.start)); self.hits[a..].iter().take_while(move |h| h.0 == r && h.1 < cols.end) };
-        window.paint_layer(|window| {
-            for h in rows.clone().flat_map(found) { window.paint_quad(fill(paper(self.spot([h.0, h.1, h.0, h.1])), rgba(0xffe07aff))) }
+        pen.layer(|pen| {
+            for h in rows.clone().flat_map(found) { pen.fill(paper(self.spot([h.0, h.1, h.0, h.1])), 0xffe07aff) }
         });
-        window.paint_layer(|window| {
+        pen.layer(|pen| {
             for (at, k) in boxes.iter().filter(|b| b.1 != usize::MAX) {
                 let p = paper(*at);
                 let (l, t, w, h) = (f32::from(p.origin.x) as f64, f32::from(p.origin.y) as f64, f32::from(p.size.width) as f64, f32::from(p.size.height) as f64);
@@ -278,24 +281,25 @@ impl Pane<'_> {
                     let n = (n as f64 * z).clamp(1.0, 6.0);
                     let r = match i { 0 => rect(l, t, n, h), 1 => rect(l + w - n, t, n, h), 2 => rect(l, t, w, n), _ => rect(l, t + h - n, w, n) };
                     if dash {
-                        window.paint_quad(quad(r, px(0.0), rgba(0), if i < 2 { gpui::Edges { left: px(n as f32), ..Default::default() } } else { gpui::Edges { top: px(n as f32), ..Default::default() } }, rgba(c), BorderStyle::Dashed));
+                        pen.dash(r, i >= 2, c);
                     } else {
-                        window.paint_quad(fill(r, rgba(c)));
+                        pen.fill(r, c);
                     }
                 }
             }
         });
         // 아주 작게 보면 글은 읽을 수 없으니 그리지 않는다.
-        if z >= 0.25 { window.paint_layer(|window| for p in &puts { self.write(p, window, cx) }) }
+        if z >= 0.25 { pen.layer(|pen| for p in &puts { self.write(p, pen) }) }
     }
 
-    fn write(&self, Put(c, [l, t, r, b], [far_l, far_r]): &Put, window: &mut Window, cx: &mut App) {
+    fn write(&self, Put(c, [l, t, r, b], [far_l, far_r]): &Put, pen: &mut Pen) {
         let (look, z) = (self.s.look(c.s), self.v.zoom);
         let em = px((look.size as f64 * z) as f32);
         let high = em * 1.25;
         // 문서의 글꼴은 거의 Windows 글꼴이라, 개발용으로 다른 OS에서 띄울 때는 하나로 통일한다.
         let family: SharedString = look.font.clone().filter(|_| cfg!(windows)).map_or(FONT.into(), Into::into);
-        let color: Hsla = rgba(look.fg.unwrap_or(0x000000ff)).into();
+        let ink = (look.fg.unwrap_or(0x000000ff), look.under, look.strike);
+        let color: Hsla = rgba(ink.0).into();
         let (pl, pr) = (look.pad[0] as f64 * z, look.pad[1] as f64 * z);
         let room = r - l - pl - pr;
         let y = |tall: Pixels| {
@@ -304,35 +308,34 @@ impl Pane<'_> {
             (t - 1.0 + match look.v { _ if free < 0.0 => 0.0, Side::Start => 0.0, Side::Mid => free / 2.0, _ => free }) as f32
         };
         let h = if look.h == Side::Auto { if c.num.is_some() { Side::End } else if c.mid { Side::Mid } else { Side::Start } } else { look.h };
-        let shape = |text: SharedString, window: &Window| { let k = run(text.len(), family.clone(), look, color); window.text_system().shape_line(text, em, &[k], None) };
+        let shape = |text: SharedString, pen: &Pen| { let k = run(text.len(), family.clone(), look, color); pen.ts().shape_line(text, em, &[k], None) };
 
         if look.wrap && (c.num.is_none() || c.text.contains('\n')) {
             // 칸 높이를 채우고도 남을 만큼만 배치한다.
             let text: SharedString = c.text.chars().take(4000).collect::<String>().into();
             let k = run(text.len(), family.clone(), look, color);
-            let Ok(lines) = window.text_system().shape_text(text, em, &[k], Some(px(room.max(1.0) as f32)), None) else { return };
+            let Ok(lines) = pen.ts().shape_text(text, em, &[k], Some(px(room.max(1.0) as f32)), None) else { return };
             let tall = lines.iter().fold(px(0.0), |h, l| h + l.size(high).height);
             let align = match h { Side::Mid => TextAlign::Center, Side::End => TextAlign::Right, _ => TextAlign::Left };
             let mut at = y(tall);
-            window.with_content_mask(Some(ContentMask { bounds: rect(*l, *t, r - l, b - t) }), |window| {
+            pen.clip(rect(*l, *t, r - l, b - t), |pen| {
                 for line in &lines {
-                    let _ = line.paint(point(px((l + pl) as f32), px(at)), high, align, Some(Bounds { origin: point(px((l + pl) as f32), px(at)), size: size(px(room as f32), high) }), window, cx);
+                    pen.rows(line, point(px((l + pl) as f32), px(at)), high, align, px(room as f32), ink);
                     at += f32::from(line.size(high).height);
                 }
             });
             return;
         }
         let text: SharedString = match c.num {
-            Some(n) => fit_number(c.text, n, |t| f32::from(shape(t.to_string().into(), window).width()) as f64 <= room + 1.0).into_owned().into(),
+            Some(n) => fit_number(c.text, n, |t| f32::from(shape(t.to_string().into(), pen).width()) as f64 <= room + 1.0).into_owned().into(),
             // 줄 바꿈을 켜지 않은 칸은 엑셀처럼 한 줄로 보인다.
             None => c.text.chars().take(1000).map(|c| if c == '\n' || c == '\r' { ' ' } else { c }).collect::<String>().into(),
         };
-        let line = shape(text, window);
+        let line = shape(text, pen);
         let w = f32::from(line.width()) as f64;
         let x = match h { Side::Mid => l + pl + (room - w) / 2.0, Side::End => r - pr - 1.0 - w, _ => l + pl };
         let spill = c.num.is_none() && look.h != Side::Fill && w > room;
         let (from, to) = if spill { (if h == Side::Start { *l } else { *far_l }, if h == Side::End { *r } else { *far_r }) } else { (*l, *r) };
-        let paint = |window: &mut Window, cx: &mut App| { let _ = line.paint(point(px(x as f32), px(y(high))), high, TextAlign::Left, None, window, cx); };
-        window.with_content_mask(Some(ContentMask { bounds: rect(from, *t - 1.0, to - from, b - t) }), |window| paint(window, cx));
+        pen.clip(rect(from, *t - 1.0, to - from, b - t), |pen| pen.line(&line, point(px(x as f32), px(y(high))), high, ink));
     }
 }

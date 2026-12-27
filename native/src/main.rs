@@ -9,6 +9,10 @@ mod html;
 mod icon;
 mod page;
 mod paper;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod pen;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod print;
 mod recent;
 mod sheet;
 mod view;
@@ -237,13 +241,21 @@ impl Render for Shell {
 
 fn main() {
     gpui_platform::application().run(|cx: &mut App| {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        if let [flag, to, path] = &args[..] {
+            if flag == "--print" {
+                let r = print::command(to, path, cx);
+                if let Err(e) = &r { eprintln!("{e}") }
+                std::process::exit(r.is_err() as i32);
+            }
+        }
         cx.on_window_closed(|cx, _| if cx.windows().is_empty() { cx.quit() }).detach();
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1280.0), px(820.0)), cx))),
             titlebar: Some(TitlebarOptions { title: Some("BetterMS".into()), appears_transparent: true, traffic_light_position: None }),
             ..Default::default()
         };
-        cx.open_window(options, |window, cx| cx.new(|cx| Shell::new(std::env::args().skip(1).collect(), window, cx))).detach();
+        cx.open_window(options, |window, cx| cx.new(|cx| Shell::new(args, window, cx))).detach();
         cx.activate(true);
     });
 }
