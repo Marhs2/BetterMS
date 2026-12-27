@@ -8,6 +8,8 @@ pub struct Field {
     pub text: String,
     pub focus: FocusHandle,
     pub ink: u32,
+    /// 암호라서 점으로 보인다.
+    pub secret: bool,
     /// 고른 글 (바이트). 비어 있으면 커서 자리
     pick: Range<usize>,
     /// 조합 중인 글 (바이트)
@@ -25,7 +27,7 @@ fn to16(s: &str, n: usize) -> usize {
 
 impl Field {
     pub fn new(cx: &mut Context<Self>) -> Field {
-        Field { text: String::new(), focus: cx.focus_handle(), ink: 0xff, pick: 0..0, mark: None, line: None }
+        Field { text: String::new(), focus: cx.focus_handle(), ink: 0xff, secret: false, pick: 0..0, mark: None, line: None }
     }
     pub fn clear(&mut self) { (self.text, self.pick, self.mark) = (String::new(), 0..0, None) }
     pub fn select_all(&mut self) {
@@ -57,7 +59,7 @@ impl Field {
                 self.put(None, "");
             }
             "a" if m.control => self.select_all(),
-            "c" if m.control && !self.pick.is_empty() => cx.write_to_clipboard(ClipboardItem::new_string(self.text[self.pick.clone()].into())),
+            "c" if m.control && !self.pick.is_empty() && !self.secret => cx.write_to_clipboard(ClipboardItem::new_string(self.text[self.pick.clone()].into())),
             "v" if m.control => if let Some(t) = cx.read_from_clipboard().and_then(|c| c.text()) { self.put(None, &t.replace(['\n', '\r', '\t'], " ")); },
             _ => return,
         }
@@ -114,7 +116,12 @@ impl Render for Field {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let me = cx.entity();
         let draw = move |b: Bounds<Pixels>, _: (), window: &mut Window, cx: &mut gpui::App| {
-            let (focus, text, ink, pick, mark) = { let f = me.read(cx); (f.focus.clone(), f.text.clone(), rgba(f.ink), f.pick.clone(), f.mark.clone()) };
+            let (focus, mut text, ink, mut pick, mut mark, secret) = { let f = me.read(cx); (f.focus.clone(), f.text.clone(), rgba(f.ink), f.pick.clone(), f.mark.clone(), f.secret) };
+            if secret {
+                let dots = |i: usize| text[..i].chars().count() * '•'.len_utf8();
+                (pick, mark) = (dots(pick.start)..dots(pick.end), mark.map(|m| dots(m.start)..dots(m.end)));
+                text = "•".repeat(text.chars().count());
+            }
             window.handle_input(&focus, ElementInputHandler::new(b, me.clone()), cx);
             let part = |len: usize, on: bool| TextRun { len, font: font(FONT), color: ink.into(), background_color: None, underline: on.then_some(UnderlineStyle { thickness: px(1.0), color: None, wavy: false }), strikethrough: None };
             let m = mark.unwrap_or(0..0);

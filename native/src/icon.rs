@@ -12,6 +12,18 @@ pub fn line(name: &'static str, color: u32, w: f32) -> Img {
     let d = match name {
         "x" => "M4 4l8 8M12 4l-8 8",
         "plus" => "M8 3v10M3 8h10",
+        "minus" => "M3 8h10",
+        "check" => "M3 8.5l3.2 3.2L13 5",
+        "find" => "M11 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0zM10 10l4 4",
+        "split" => "M2 3h12v10H2zM8 3v10",
+        "list" => "M2 4h12M5 8h9M5 12h9",
+        "play" => "M5 3l8 5-8 5z",
+        "fit" => "M2 5V2h3M14 5V2h-3M2 11v3h3M14 11v3h-3",
+        "up" => "M3.5 10L8 5.5l4.5 4.5",
+        "down" => "M3.5 6L8 10.5 12.5 6",
+        "left" => "M10 3.5L5.5 8l4.5 4.5",
+        "right" => "M6 3.5L10.5 8 6 12.5",
+        "more" => "M3 8h.01M8 8h.01M13 8h.01",
         "pin" | "pinned" => "M5.5 2.5h5M6.3 2.5v4L4 9.5h8L9.7 6.5v-4M8 9.5v4.2",
         _ => "",
     };

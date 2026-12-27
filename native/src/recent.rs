@@ -8,7 +8,12 @@ use std::path::{Path, PathBuf};
 const KEEP: usize = 60;
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
-pub struct Doc { pub path: String, /** 마지막으로 연 때(ms) */ pub t: i64, #[serde(default)] pub pin: bool }
+pub struct Doc { pub path: String, /** 마지막으로 연 때(ms) */ pub t: i64, #[serde(default)] pub pin: bool, #[serde(default)] pub at: Option<Place> }
+
+/// 문서에서 보던 자리
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq, Debug)]
+#[serde(default)]
+pub struct Place { pub tab: String, pub zoom: f64, pub scroll: [f64; 2], pub sel: [u32; 4], pub text: [u32; 2] }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Recent {
@@ -42,9 +47,9 @@ impl Recent {
         if serde_json::to_vec(self).is_ok_and(|b| std::fs::write(&tmp, b).is_ok()) { let _ = std::fs::rename(&tmp, at); }
     }
     pub fn add(&mut self, path: &str, t: i64) {
-        let pin = self.docs.iter().any(|d| d.path == path && d.pin);
+        let (pin, at) = self.docs.iter().find(|d| d.path == path).map_or((false, None), |d| (d.pin, d.at.clone()));
         self.docs.retain(|d| d.path != path);
-        self.docs.insert(0, Doc { path: path.into(), t, pin });
+        self.docs.insert(0, Doc { path: path.into(), t, pin, at });
         let mut n = 0;
         self.docs.retain(|d| d.pin || { n += 1; n <= KEEP });
     }
@@ -82,7 +87,7 @@ mod tests {
         a.change(Some(&at), |r| r.docs[0].pin = true);
         b.change(Some(&at), |r| for i in 0..70 { r.add(&format!("{i}.pdf"), i) });
         a.change(Some(&at), |r| r.add("하나.docx", 99));
-        assert_eq!((a.docs.len(), &a.docs[0], a.docs[1].path.as_str()), (KEEP + 1, &Doc { path: "하나.docx".into(), t: 99, pin: true }, "69.pdf"));
+        assert_eq!((a.docs.len(), &a.docs[0], a.docs[1].path.as_str()), (KEEP + 1, &Doc { path: "하나.docx".into(), t: 99, pin: true, at: None }, "69.pdf"));
         std::fs::write(&at, "깨짐").unwrap();
         assert!(Recent::load(&at).docs.is_empty());
         std::fs::remove_dir_all(dir).unwrap();

@@ -3,7 +3,7 @@
 use crate::field::Field;
 use crate::grid::{theme, Theme};
 use crate::icon;
-use crate::recent::{self, now, when, Doc, Recent};
+use crate::recent::{self, now, when, Doc, Place, Recent};
 use crate::view::{button, name_of};
 use gpui::{div, prelude::*, px, rgba, Animation, AnimationExt, AnyElement, Context, Div, Entity, EventEmitter, FontWeight, KeyDownEvent, ScrollHandle, Task, Window};
 use std::collections::HashSet;
@@ -72,6 +72,12 @@ impl Home {
 
     fn change(&mut self, f: impl FnOnce(&mut Recent)) { self.recent.change(self.file.as_deref(), f) }
     pub fn remember(&mut self, path: &str) { self.change(|r| r.add(path, now().timestamp().as_millisecond())) }
+    /// 문서마다 보던 자리를 적어 둔다.
+    pub fn mark(&mut self, at: Vec<(String, Place)>) { self.change(|r| for (p, at) in at { if let Some(d) = r.docs.iter_mut().find(|d| d.path == p) { d.at = Some(at) } }) }
+    pub fn place(&self, path: &str) -> Option<Place> { self.recent.docs.iter().find(|d| d.path == path)?.at.clone() }
+    pub fn docs(&self) -> &[Doc] { &self.recent.docs }
+    pub fn again(&self) -> &[String] { &self.again }
+    pub fn forget(&mut self, cx: &mut Context<Self>) { self.change(|r| r.docs.clear()); (self.again, self.undo) = (vec![], None); cx.notify() }
     /// 열어 둔 문서를 적어 둔다.
     pub fn keep(&mut self, open: Vec<String>) { self.tabs = !open.is_empty(); self.change(|r| r.open = open) }
 
@@ -230,7 +236,7 @@ mod tests {
 
     #[test]
     fn sifts_names_before_folders() {
-        let docs = [("/보고서/매출.xlsx", 3, false), ("/일/보고서.docx", 2, false), ("/일/발표.pptx", 1, true)].map(|(p, t, pin)| Doc { path: p.into(), t, pin });
+        let docs = [("/보고서/매출.xlsx", 3, false), ("/일/보고서.docx", 2, false), ("/일/발표.pptx", 1, true)].map(|(p, t, pin)| Doc { path: p.into(), t, pin, at: None });
         let names = |q: &str| sift(&docs, q).iter().map(|d| name_of(&d.path).0).collect::<Vec<_>>();
         assert_eq!(names(""), ["발표.pptx", "매출.xlsx", "보고서.docx"]);
         assert_eq!(names("보고서"), ["보고서.docx", "매출.xlsx"]);

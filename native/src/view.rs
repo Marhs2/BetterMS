@@ -1,11 +1,14 @@
 //! 문서 하나를 보여 주는 화면. 탭마다 하나씩 있다.
 
+use crate::cmd::{act, Cmd, Note};
 use crate::field::Field;
 use gpui::{canvas, div, prelude::*, px, rgba, size, AnimationExt, Bounds, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, ScrollDelta, ScrollEvent, SharedString, Stateful, Task, Window};
 use crate::grid::{self, theme, Frame, Theme, HEAD};
 use crate::page::{pdf, Doc, Maker};
 use crate::paper::{self, Shot, Sight};
+use crate::prefs::{Prefs, Tone};
 use crate::print::{self, What};
+use crate::recent::Place;
 use crate::sheet::{self, col_name, Meta, Sheet};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -23,29 +26,56 @@ const BIG: f32 = 3000.0;
 /// 연 문서
 pub enum Opened { Book(Meta, Sheet), Pages(Doc) }
 
-pub fn load(path: &str, maker: Maker) -> Result<Opened, String> {
+/// 파일에서 알게 된 것: 고친 때와 크기, 문서에 적힌 정보
+#[derive(Clone, Default, serde::Deserialize)]
+pub struct About { #[serde(default)] pub stamp: Option<(u64, u64)>, #[serde(default)] pub info: Vec<(String, String)> }
+
+pub fn load(path: &str, maker: Maker) -> Result<Opened, String> { read(path, None, "", maker).map(|r| r.0) }
+
+/// `tab`: 처음 보일 시트의 이름
+fn read(path: &str, pass: Option<String>, tab: &str, maker: Maker) -> Result<(Opened, About), String> {
     #[derive(serde::Deserialize)]
     struct Head { id: u64, kind: Option<String>, r#type: String }
-    let body = sheet::ask("/api/open", serde_json::json!({ "path": path }))?;
+    let body = sheet::ask("/api/open", serde_json::json!({ "path": path, "password": pass }))?;
     let h: Head = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
-    match (h.r#type.as_str(), h.kind.as_deref()) {
-        ("book", _) => { let m = sheet::meta(&body)?; let first = Sheet::load(&m, m.active)?; Ok(Opened::Book(m, first)) }
+    let about = serde_json::from_slice(&body).unwrap_or_default();
+    let doc = match (h.r#type.as_str(), h.kind.as_deref()) {
+        ("book", _) => { let mut m = sheet::meta(&body)?; m.active = m.names.iter().position(|n| n == tab).unwrap_or(m.active); let first = Sheet::load(&m, m.active)?; Ok(Opened::Book(m, first)) }
         ("pages", _) => maker.open(body).map(Opened::Pages),
         ("slides", _) => maker.slides(body).map(Opened::Pages),
         (kind, _) => { let _ = sheet::ask("/api/close", serde_json::json!({ "id": h.id })); if kind == "pdf" { pdf::open(path).map(Opened::Pages) } else { Err("이 시제품은 엑셀, CSV, Word, 한글, PowerPoint, PDF만 엽니다.".into()) } }
-    }
+    }?;
+    Ok((doc, about))
 }
 
-/// 문서를 다 읽어 화면에 보일 때 알린다.
-pub struct Ready;
-impl EventEmitter<Ready> for View {}
+/// 창에게 하는 말
+pub enum Say {
+    /// 문서를 다 읽어 화면에 보인다.
+    Ready,
+    /// 이 자리에 메뉴를 띄워 달라
+    Menu(Point<Pixels>, Vec<Cmd>),
+    Note(Note),
+    /// 못 연 문서의 탭을 닫아 달라
+    Close,
+}
+impl EventEmitter<Say> for View {}
+
+/// 못 연 까닭
+struct Fail { text: String, /** 암호를 넣는 칸 */ lock: Option<Entity<Field>> }
 
 pub struct View {
     pub dark: bool,
+    tone: Tone,
     pub focus: FocusHandle,
     pub path: String,
     pub name: String,
     pub kind: &'static str,
+    /// 폴더를 넘겨 보는 미리 보기 탭
+    pub peek: bool,
+    /// 파일이 없어졌다.
+    pub lost: bool,
+    /// 바뀐 파일을 저절로 다시 읽는 중. 다 읽으면 알린다.
+    pub told: bool,
     meta: Option<Arc<Meta>>,
     sheet: Option<Arc<Sheet>>,
     pages: Option<Arc<Doc>>,
@@ -53,8 +83,15 @@ pub struct View {
     text: [u32; 2],
     shots: Rc<RefCell<HashMap<u32, Shot>>>,
     tab: usize,
-    /// 여는 중이거나 실패했을 때 화면에 띄우는 말
-    note: Option<String>,
+    /// 처음 여는 중
+    wait: bool,
+    fail: Option<Fail>,
+    pub about: About,
+    pass: Option<String>,
+    /// 다시 열 때 돌아갈 자리
+    back: Option<Place>,
+    /// 찾은 곳으로 옮기지 않는다.
+    still: bool,
     zoom: f64,
     /// 지금 밀린 만큼과 가려는 자리
     scroll: [f64; 2],
@@ -110,31 +147,61 @@ pub fn button(t: Theme, id: impl Into<gpui::ElementId>, label: impl Into<SharedS
 }
 
 impl View {
-    pub fn new(path: String, dark: bool, window: &mut Window, cx: &mut Context<Self>) -> View {
+    /// `back`: 보던 자리
+    pub fn new(path: String, back: Option<Place>, dark: bool, window: &mut Window, cx: &mut Context<Self>) -> View {
         let (name, kind) = name_of(&path);
-        let mut v = View { dark, focus: cx.focus_handle(), path, name, kind, meta: None, sheet: None, pages: None, text: [0; 2], shots: Default::default(), tab: 0, note: None, print: None, zoom: 1.0, scroll: [0.0; 2], goal: [0.0; 2], sel: [0; 4], ring: [0.0; 4], slide: 0.0, last: Instant::now(), drag: Drag::None, area: Bounds::default(), tally: String::new(), find: None, asked: String::new(), hits: Default::default(), hit: 0, job: Task::ready(()), search: Task::ready(()) };
+        let mut v = View { dark, tone: cx.try_global::<Prefs>().map_or(Tone::White, |p| p.tone), focus: cx.focus_handle(), path, name, kind, peek: false, lost: false, told: false, meta: None, sheet: None, pages: None, text: [0; 2], shots: Default::default(), tab: 0, wait: false, fail: None, about: About::default(), pass: None, back, still: false, print: None, zoom: 1.0, scroll: [0.0; 2], goal: [0.0; 2], sel: [0; 4], ring: [0.0; 4], slide: 0.0, last: Instant::now(), drag: Drag::None, area: Bounds::default(), tally: String::new(), find: None, asked: String::new(), hits: Default::default(), hit: 0, job: Task::ready(()), search: Task::ready(()) };
         v.open(window, cx);
         v
     }
 
-    pub fn theme(&self) -> Theme { theme(self.kind, self.dark) }
+    /// 슬라이드는 배경까지 만든 이가 고른 것이라 종이 색을 바꾸지 않는다.
+    pub fn theme(&self) -> Theme { Theme { tone: if self.pages.as_ref().is_some_and(|d| d.deck) { Tone::White } else { self.tone }, ..theme(self.kind, self.dark) } }
+    pub fn look(&mut self, dark: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let tone = cx.global::<Prefs>().tone;
+        // 종이 색에 맞춰 그려 둔 그림은 다시 그려야 한다.
+        if tone != self.tone { self.rest(window) }
+        (self.dark, self.tone) = (dark, tone);
+        cx.notify();
+    }
     /// 다른 탭에 가려지는 동안에는 그림을 놓는다. 돌아오면 다시 그린다.
     pub fn rest(&self, window: &mut Window) { self.clear_shots(|_| false, window) }
     /// 내용 앞에 놓인 머리글의 크기
     fn head(&self) -> [f64; 2] { if self.pages.is_some() { [0.0; 2] } else { HEAD } }
     fn sight(&self) -> Sight { Sight { zoom: self.zoom, scroll: self.scroll, room: self.room() } }
 
-    fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.note = Some(format!("{} 여는 중", self.name));
-        let path = self.path.clone();
+    pub fn ready(&self) -> bool { self.sheet.is_some() || self.pages.is_some() }
+
+    /// 지금 보는 자리
+    pub fn place(&self) -> Option<Place> {
+        if !self.ready() { return self.back.clone() }
+        Some(Place { tab: self.meta.as_ref().and_then(|m| m.names.get(self.tab).cloned()).unwrap_or_default(), zoom: self.zoom, scroll: self.goal, sel: self.sel, text: self.text })
+    }
+    /// 보던 자리로 돌아간다. 문서가 짧아졌으면 갈 수 있는 데까지 간다.
+    fn restore(&mut self, p: &Place, cx: &mut Context<Self>) {
+        self.zoom = p.zoom.clamp(0.1, 4.0);
+        if let Some(s) = &self.sheet { self.sel = [0, 1, 2, 3].map(|i| p.sel[i].min(s.count[i % 2] - 1)); self.ring = self.target(); self.picked(false, cx) }
+        if let Some(d) = &self.pages { self.text = p.text.map(|t| t.min(d.text.len() as u32)) }
+        self.scroll_to(p.scroll);
+        self.scroll = self.goal;
+    }
+
+    /// 처음 열거나, 보던 것을 둔 채 새로 읽어 바꾼다.
+    pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let again = self.ready();
+        if again { self.back = self.place() } else { (self.wait, self.fail) = (true, None) }
+        let (path, pass, tab) = (self.path.clone(), self.pass.clone(), self.back.as_ref().map(|b| b.tab.clone()).unwrap_or_default());
         let ts = cx.text_system().clone();
-        let work = cx.background_spawn(async move { load(&path, Maker::new(ts)) });
+        let work = cx.background_spawn(async move { read(&path, pass, &tab, Maker::new(ts)) });
+        cx.notify();
         self.job = cx.spawn_in(window, async move |me, cx| {
             let done = work.await;
             let _ = me.update_in(cx, |s, window, cx| {
                 match done {
-                    Ok(doc) => {
-                        cx.emit(Ready);
+                    Ok((doc, about)) => {
+                        (s.wait, s.fail, s.about, s.still) = (false, None, about, again);
+                        s.clear_shots(|_| false, window);
+                        let back = s.back.take();
                         match doc {
                             Opened::Book(meta, first) => {
                                 (s.tab, s.meta, s.pages) = (meta.active, Some(Arc::new(meta)), None);
@@ -145,14 +212,30 @@ impl View {
                                 let [w, h] = [window.viewport_size().width, window.viewport_size().height].map(|n| f32::from(n) as f64);
                                 // 84는 제목 줄과 아래 줄의 높이
                                 s.zoom = if d.deck { (w / d.size()[0]).min((h - 84.0) / (d.pages[0].h + paper::TOP * 2.0) as f64).clamp(0.1, 4.0) } else { (w / d.size()[0]).clamp(0.25, 1.15) };
-                                (s.meta, s.sheet, s.pages, s.note, s.text) = (None, None, Some(Arc::new(d)), None, [0; 2]);
+                                (s.meta, s.sheet, s.pages, s.text) = (None, None, Some(Arc::new(d)), [0; 2]);
                                 (s.scroll, s.goal) = ([0.0; 2], [0.0; 2]);
-                                s.slide = 0.3;
+                                if !again { s.slide = 0.3 }
+                                (s.hits, s.hit) = Default::default();
+                                s.asked.clear();
+                                s.look_up(cx);
                                 cx.notify();
                             }
                         }
+                        if let Some(b) = back {
+                            s.restore(&b, cx);
+                            if !again && s.goal.iter().any(|g| *g > 40.0) { cx.emit(Say::Note(Note::new("place", "지난번에 보던 곳입니다").act("처음으로", act(&cx.entity(), |s, _, cx| s.top(cx))))) }
+                        }
+                        if std::mem::take(&mut s.told) { cx.emit(Say::Note(Note::new("reload", format!("{}: 바뀐 내용을 불러왔습니다", s.name)))) }
+                        cx.emit(Say::Ready);
                     }
-                    Err(e) => { s.note = Some(e); cx.notify() }
+                    Err(e) if again => cx.emit(Say::Note(Note::new("reload", format!("{}: {}", s.name, if e.starts_with("암호") { "암호가 걸린 문서입니다. 탭을 닫고 다시 열어 주세요." } else { &e })))),
+                    Err(e) => {
+                        // 엔진이 암호를 물을 때 하는 두 가지 말
+                        let lock = ["암호가 걸린 문서입니다.", "암호가 맞지 않습니다."].contains(&e.as_str()).then(|| cx.new(|cx| { let mut f = Field::new(cx); f.secret = true; f }));
+                        if let Some(f) = lock.as_ref().filter(|_| s.focus.contains_focused(window, cx)) { f.read(cx).focus.clone().focus(window, cx) }
+                        (s.wait, s.fail) = (false, Some(Fail { text: e, lock }));
+                        cx.notify();
+                    }
                 }
             });
             // PDF는 쪽부터 보여 주고 글은 뒤에서 읽는다. 다른 문서를 열면 쪽 사이에서 멈춘다.
@@ -172,9 +255,15 @@ impl View {
         });
     }
 
+    fn top(&mut self, cx: &mut Context<Self>) {
+        self.scroll_to([0.0; 2]);
+        if self.sheet.is_some() { self.select(0, 0, false, cx) }
+        cx.notify();
+    }
+
     fn show(&mut self, sheet: Sheet, cx: &mut Context<Self>) {
         self.sheet = Some(Arc::new(sheet));
-        self.note = None;
+        self.fail = None;
         (self.scroll, self.goal) = ([0.0; 2], [0.0; 2]);
         (self.hits, self.hit) = Default::default();
         self.asked.clear();
@@ -193,7 +282,7 @@ impl View {
             let done = work.await;
             let _ = me.update(cx, |s, cx| match done {
                 Ok(sheet) => { s.slide = from; s.show(sheet, cx) }
-                Err(e) => { s.sheet = None; s.note = Some(e); cx.notify() }
+                Err(e) => { s.sheet = None; s.fail = Some(Fail { text: e, lock: None }); cx.notify() }
             });
         });
         cx.notify();
@@ -397,7 +486,7 @@ impl View {
             "home" => (if m.control { 0 } else { r }, 0),
             "end" => (if m.control { last[0] } else { r }, last[1]),
             "a" if m.control => { self.sel = [0, 0, last[0], last[1]]; self.picked(false, cx); return cx.stop_propagation() }
-            "c" if m.control => { cx.write_to_clipboard(ClipboardItem::new_string(s.copy(self.norm()))); return cx.stop_propagation() }
+            "c" if m.control => { self.copy_cells(cx); return cx.stop_propagation() }
             _ => return,
         };
         self.select(r, c, m.shift && k.key != "tab" && k.key != "enter", cx);
@@ -417,12 +506,7 @@ impl View {
                 "space" if whole => Some(if m.shift { at.saturating_sub(1) } else { at + 1 }),
                 _ => None,
             };
-            if let Some(i) = to {
-                let p = &d.pages[i.min(d.pages.len() - 1)];
-                self.scroll_to([x, p.y as f64 * self.zoom - ((self.room()[1] - p.h as f64 * self.zoom) / 2.0).max(8.0)]);
-                cx.notify();
-                return cx.stop_propagation();
-            }
+            if let Some(i) = to { self.jump(i, cx); return cx.stop_propagation() }
         }
         match k {
             "c" if m.control => { let [a, b] = self.picked_text(); if a < b { cx.write_to_clipboard(ClipboardItem::new_string(d.copy(a, b))) } }
@@ -444,22 +528,89 @@ impl View {
 
     fn picked_text(&self) -> [u32; 2] { let [a, b] = self.text; [a.min(b), a.max(b)] }
 
-    /// 어디에 있든 통하는 키
+    /// 찾기 칸에서 올라오는 키. 나머지는 명령 목록이 받는다.
     fn key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let (k, m) = (e.keystroke.key.as_str(), e.keystroke.modifiers);
-        match k {
-            "f" if m.control => self.open_find(window, cx),
-            "p" if m.control => self.print(cx),
-            "=" | "+" if m.control => self.set_zoom(self.zoom * 1.1, [0.0; 2], cx),
-            "-" if m.control => self.set_zoom(self.zoom / 1.1, [0.0; 2], cx),
-            "0" if m.control => self.set_zoom(1.0, [0.0; 2], cx),
-            "pagedown" if m.control => self.next_tab(1, window, cx),
-            "pageup" if m.control => self.next_tab(-1, window, cx),
-            "enter" | "f3" if self.find.is_some() => self.go_hit(if m.shift { -1 } else { 1 }, cx),
-            "escape" => self.close_find(window, cx),
+        match e.keystroke.key.as_str() {
+            "enter" if self.find.is_some() => self.go_hit(if e.keystroke.modifiers.shift { -1 } else { 1 }, cx),
+            "enter" => match self.fail.as_ref().map(|f| f.lock.is_some()) { Some(true) => self.unlock(window, cx), Some(false) => self.open(window, cx), None => return },
+            "escape" if self.find.is_some() => self.close_find(window, cx),
             _ => return,
         }
         cx.stop_propagation();
+    }
+
+    fn unlock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = self.fail.as_ref().and_then(|f| f.lock.as_ref()).map(|f| f.read(cx).text.clone()).filter(|p| !p.is_empty()) else { return };
+        self.pass = Some(p);
+        self.open(window, cx);
+        self.focus.focus(window, cx);
+    }
+
+    /// 이 문서에서 지금 쓸 수 있는 기능
+    pub fn commands(me: &Entity<View>, cx: &gpui::App) -> Vec<Cmd> {
+        let (s, on) = (me.read(cx), me.read(cx).ready());
+        let zoom = |k: f64| act(me, move |s, _, cx| s.set_zoom(if k == 0.0 { 1.0 } else { s.zoom * k }, [0.0; 2], cx));
+        let mut l = vec![
+            Cmd::new("인쇄 또는 PDF로 저장", "Ctrl+P", act(me, |s, _, cx| s.print(cx))).of("파일").off(!on),
+            Cmd::new("찾기", "Ctrl+F", act(me, |s, w, cx| s.open_find(w, cx))).of("이동").off(!on),
+            Cmd::new("다음 결과", "F3", act(me, |s, w, cx| if s.find.is_some() { s.go_hit(1, cx) } else { s.open_find(w, cx) })).of("이동").off(!on),
+            Cmd::new("이전 결과", "Shift+F3", act(me, |s, w, cx| if s.find.is_some() { s.go_hit(-1, cx) } else { s.open_find(w, cx) })).of("이동").off(!on),
+            Cmd::new("확대", "Ctrl+= Ctrl++ Ctrl+Shift+= Ctrl+Shift++", zoom(1.1)).of("보기").off(!on),
+            Cmd::new("축소", "Ctrl+-", zoom(1.0 / 1.1)).of("보기").off(!on),
+            Cmd::new("원래 크기", "Ctrl+0", zoom(0.0)).of("보기").off(!on),
+        ];
+        if s.meta.as_ref().is_some_and(|m| m.names.len() > 1) {
+            l.push(Cmd::new("다음 시트", "Ctrl+PageDown", act(me, |s, w, cx| s.next_tab(1, w, cx))).of("이 문서"));
+            l.push(Cmd::new("이전 시트", "Ctrl+PageUp", act(me, |s, w, cx| s.next_tab(-1, w, cx))).of("이 문서"));
+        }
+        l
+    }
+
+    /// 문서 정보 창에 적을 것
+    pub fn facts(&self) -> Vec<(String, String)> {
+        let mut l = vec![];
+        if let Some(m) = &self.meta { l.push(("시트".into(), format!("{}개", m.names.len()))) }
+        if let Some(s) = &self.sheet { l.push(("이 시트".into(), format!("{}행 {}열", number(s.used[0] as f64 + 1.0), number(s.used[1] as f64 + 1.0)))) }
+        if let Some(d) = &self.pages { l.push(if d.deck { ("슬라이드".into(), format!("{}장", d.pages.len())) } else { ("쪽수".into(), format!("{}쪽", d.pages.len())) }); if !d.text.is_empty() { l.push(("글자 수".into(), format!("{}자 (공백 빼고 {}자)", number(d.text.chars().count() as f64), number(d.text.chars().filter(|c| !c.is_whitespace()).count() as f64)))) } }
+        l
+    }
+
+    /// 갈 수 있는 쪽 수와 그 단위
+    pub fn jumps(&self) -> Option<(usize, &'static str)> { self.pages.as_ref().map(|d| (d.pages.len(), if d.deck { "슬라이드" } else { "쪽" })) }
+    pub fn jump(&mut self, i: usize, cx: &mut Context<Self>) {
+        let Some(d) = self.pages.clone() else { return };
+        let p = &d.pages[i.min(d.pages.len() - 1)];
+        let (y, h) = (p.y as f64 * self.zoom, p.h as f64 * self.zoom);
+        self.scroll_to([self.goal[0], y - if d.deck { ((self.room()[1] - h) / 2.0).max(8.0) } else { 12.0 }]);
+        cx.notify();
+    }
+
+    /// 문서를 오른쪽으로 누르면 뜨는 것
+    fn menu(&mut self, e: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let (me, p) = (cx.entity(), self.local(e.position));
+        let mut l = vec![];
+        let mut picked = String::new();
+        if let Some(d) = &self.pages {
+            let [a, b] = self.picked_text();
+            if a < b { picked = d.copy(a, b); let t = picked.clone(); l.push(Cmd::new("복사", "Ctrl+C", act(&me, move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(t.clone()))))) }
+        } else if let Some(s) = self.sheet.clone() {
+            // 고르지 않은 칸을 누르면 그 칸을 고른다.
+            let (c, r, n) = (self.frame().hit(&s, 0, p[0]), self.frame().hit(&s, 1, p[1]), self.norm());
+            if p[0] >= 0.0 && p[1] >= 0.0 && !(n[0]..=n[2]).contains(&r) | !(n[1]..=n[3]).contains(&c) { self.sel = [r, c, r, c]; self.picked(false, cx) }
+            if s.single(self.norm()) { picked = s.cell(r, c).map_or(String::new(), |v| v.text.into()) }
+            l.push(Cmd::new("복사", "Ctrl+C", act(&me, |s, _, cx| s.copy_cells(cx))));
+        } else { return }
+        let short = picked.trim().to_string();
+        if !short.is_empty() && short.chars().count() < 60 && !short.contains('\n') {
+            let name = if short.chars().count() > 20 { short.chars().take(20).collect::<String>() + "…" } else { short.clone() };
+            l.push(Cmd::new(format!("'{name}' 찾기"), "", act(&me, move |s, w, cx| { s.open_find(w, cx); if let Some(f) = &s.find { f.update(cx, |f, cx| { f.text = short.clone(); f.select_all(); cx.notify() }) } })));
+        }
+        l.push(Cmd::line());
+        cx.emit(Say::Menu(e.position, l));
+    }
+
+    fn copy_cells(&self, cx: &mut Context<Self>) {
+        if let Some(s) = &self.sheet { cx.write_to_clipboard(ClipboardItem::new_string(s.copy(self.norm()))) }
     }
 
     // ── 인쇄 ──
@@ -502,7 +653,7 @@ impl View {
     }
 
     fn look_up(&mut self, cx: &mut Context<Self>) {
-        let Some(f) = &self.find else { return };
+        let Some(f) = &self.find else { self.still = false; return };
         let (sheet, pages) = (self.sheet.clone(), self.pages.clone());
         let q = f.read(cx).text.clone();
         if q == self.asked { return }
@@ -516,7 +667,7 @@ impl View {
                 let at = found.partition_point(|h| *h < here);
                 s.hits = Arc::new(found);
                 s.hit = at;
-                s.go_hit(0, cx);
+                if std::mem::take(&mut s.still) { cx.notify() } else { s.go_hit(0, cx) }
             });
         });
     }
@@ -640,14 +791,21 @@ impl View {
             let shot = shots.entry(k).or_insert(Shot { scale: 0.0, area, at: area, image: None, parts: vec![], job: Task::ready(()) });
             if shot.scale == scale && shot.area == area || w < 0.5 || h < 0.5 { continue }
             (shot.scale, shot.area) = (scale, area);
-            let (d, svg) = (d.clone(), cx.svg_renderer());
+            let (d, svg, tone) = (d.clone(), cx.svg_renderer(), self.theme().tone);
             // 두 변을 같은 비율로 줄여야 하는 것은 PDF뿐이다. SVG는 늘려서 맞춘다.
             let less = if d.pdf.is_some() && k & paper::SHARP == 0 { (BIG / (w.max(h) * scale)).min(1.0) } else { 1.0 };
             let n = [w, h].map(|n| gpui::DevicePixels((n * scale * less).round().clamp(1.0, if d.pdf.is_some() { 8192.0 } else { 4096.0 }) as i32));
             let work = cx.background_spawn(async move {
-                let image = if let Some(p) = &d.pdf { pdf::paint(p, (k & !paper::SHARP) as usize, area, n.map(|n| n.0 as u16)).map(Arc::new)? } else {
-                    let tree = svg.parse_svg(d.svg(k).as_bytes()).ok()?;
-                    svg.render_parsed(&tree, gpui::SvgSize::ExactSize(size(n[0], n[1]))).ok()?
+                let image = if let Some(p) = &d.pdf { pdf::paint(p, (k & !paper::SHARP) as usize, area, n.map(|n| n.0 as u16), tone).map(Arc::new)? } else {
+                    let text = d.svg(k);
+                    let tree = svg.parse_svg(text.as_bytes()).ok()?;
+                    let i = svg.render_parsed(&tree, gpui::SvgSize::ExactSize(size(n[0], n[1]))).ok()?;
+                    // 사진은 두고 도형만 어두운 종이에 맞춘다.
+                    if tone != Tone::Dark || text.contains("<image") { i } else {
+                        let (mut b, n) = (i.as_bytes(0)?.to_vec(), i.size(0));
+                        tone.wash(&mut b);
+                        Arc::new(gpui::RenderImage::new(vec![image::Frame::new(image::RgbaImage::from_raw(n.width.0 as u32, n.height.0 as u32, b)?)]))
+                    }
                 };
                 let n = image.size(0);
                 let parts = paper::parts(image.as_bytes(0)?, n.width.0 as usize, n.height.0 as usize);
@@ -667,11 +825,39 @@ impl View {
         }
     }
 
+    /// 놓인 자리가 바뀌면 빈 데가 보이지 않게 다시 맞춘다.
+    fn laid(&mut self, b: Bounds<Pixels>, cx: &mut Context<Self>) {
+        if self.area == b { return }
+        self.area = b;
+        let (goal, m) = (self.goal, self.limit());
+        self.scroll_to(goal);
+        self.scroll = [0, 1].map(|i| self.scroll[i].min(m[i]));
+        cx.notify();
+    }
+
+    /// 여는 중이거나 못 열었을 때
+    fn blank(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let t = self.theme();
+        let root = div().id("note").track_focus(&self.focus).flex().flex_col().flex_1().items_center().justify_center().gap(px(16.0)).px(px(40.0));
+        let Some(f) = &self.fail else { return root.children(self.wait.then(|| div().text_size(px(18.0)).font_weight(FontWeight::BOLD).child(format!("{} 여는 중", self.name)))) };
+        let line = |b: Stateful<Div>| b.h(px(34.0)).px(px(16.0)).border_1().border_color(rgba(t.line)).bg(rgba(t.surface)).text_color(rgba(t.ink));
+        let white = Theme { ink: 0xffffffff, ink2: 0xffffffff, ..t };
+        let main = |id: &'static str, name: &'static str| button(white, id, name).h(px(34.0)).px(px(18.0)).bg(rgba(t.accent)).font_weight(FontWeight::SEMIBOLD);
+        let shut = line(self.button("end", "닫기")).on_click(cx.listener(|_, _, _, cx| cx.emit(Say::Close)));
+        let root = root.child(crate::icon::file(self.kind, 48.0)).child(div().text_size(px(20.0)).font_weight(FontWeight::BOLD).child(self.name.clone())).child(div().max_w(px(560.0)).text_color(rgba(t.ink2)).child(f.text.clone()));
+        if let Some(l) = &f.lock {
+            l.update(cx, |f, _| f.ink = t.ink);
+            return root.child(div().flex().items_center().gap(px(8.0)).child(div().id("pass").w(px(240.0)).h(px(34.0)).px(px(11.0)).py(px(5.0)).rounded(px(8.0)).border_1().border_color(rgba(t.mark)).bg(rgba(t.surface)).aria_label("암호").child(l.clone())).child(main("unlock", "열기").on_click(cx.listener(|s, _, w, cx| s.unlock(w, cx)))).child(shut));
+        }
+        let path = self.path.clone();
+        root.child(div().flex().gap(px(8.0)).child(main("retry", "다시 시도").on_click(cx.listener(|s, _, w, cx| s.open(w, cx)))).child(line(self.button("launch", "다른 앱으로 열기")).on_click(move |_, _, cx| crate::os::launch(&path, cx))).child(shut))
+    }
+
     fn page_view(&mut self, d: &Arc<Doc>, window: &mut Window, cx: &mut Context<Self>) -> Div {
         self.want_shots(d, window, cx);
         let (me, doc, sight, t, sel, hits, on, shots) = (cx.entity(), d.clone(), self.sight(), self.theme(), self.picked_text(), self.hits.clone(), self.hit, self.shots.clone());
         let slide = self.slide;
-        let draw = canvas(move |b, _, cx| me.update(cx, |s, cx| if s.area != b { s.area = b; cx.notify() }), move |mut b, _, window, cx| {
+        let draw = canvas(move |b, _, cx| me.update(cx, |s, cx| s.laid(b, cx)), move |mut b, _, window, cx| {
             window.with_content_mask(Some(gpui::ContentMask { bounds: b }), |window| {
                 b.origin.y += px((slide * 60.0) as f32);
                 paper::paint(&doc, sight, t, sel, &hits, on, &shots.borrow(), b, window, cx);
@@ -683,13 +869,13 @@ impl View {
     fn sheet_view(&self, s: &Arc<Sheet>, cx: &mut Context<Self>) -> Div {
         let (me, sheet, f, hits) = (cx.entity(), s.clone(), self.frame(), self.hits.clone());
         let slide = self.slide;
-        let draw = canvas(move |b, _, cx| me.update(cx, |s, _| s.area = b), move |mut b, _, window, cx| {
+        let draw = canvas(move |b, _, cx| me.update(cx, |s, cx| s.laid(b, cx)), move |mut b, _, window, cx| {
             window.with_content_mask(Some(gpui::ContentMask { bounds: b }), |window| {
                 b.origin.x += px((slide * 34.0) as f32);
                 grid::paint(&sheet, f, &hits, b, window, cx);
             });
         });
-        self.stage(draw, cx).bg(rgba(0xffffffff))
+        self.stage(draw, cx).bg(rgba(self.theme().tone.paper()))
     }
 
     /// 그린 것을 놓고 스크롤 막대와 찾기 칸을 얹는다.
@@ -704,7 +890,7 @@ impl View {
         div().relative().flex_1().min_h_0().overflow_hidden()
             .child(div().id("grid").size_full().track_focus(&self.focus).opacity(1.0 - self.slide.abs() as f32).child(draw.size_full())
                 .on_key_down(cx.listener(Self::grid_key)).on_scroll(cx.listener(Self::wheel))
-                .on_mouse_down(MouseButton::Left, cx.listener(Self::down)))
+                .on_mouse_down(MouseButton::Left, cx.listener(Self::down)).on_mouse_down(MouseButton::Right, cx.listener(Self::menu)))
             .children(bar(0)).children(bar(1))
             .children(self.find.as_ref().map(|f| self.find_box(f, cx)))
     }
@@ -722,7 +908,7 @@ impl Render for View {
         match (self.sheet.clone(), self.pages.clone()) {
             (Some(s), _) => root.child(self.formula(&s)).child(self.sheet_view(&s, cx)).child(self.foot(cx)),
             (_, Some(d)) => root.child(self.page_view(&d, window, cx)).child(self.foot(cx)),
-            _ => root.child(div().id("note").track_focus(&self.focus).flex().flex_1().items_center().justify_center().px(px(40.0)).text_size(px(20.0)).font_weight(FontWeight::BOLD).child(self.note.clone().unwrap_or_default())).children(self.meta.is_some().then(|| self.foot(cx))),
+            _ => root.child(self.blank(cx)).children(self.meta.is_some().then(|| self.foot(cx))),
         }
     }
 }

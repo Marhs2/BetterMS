@@ -1,6 +1,7 @@
 //! 시트를 GPU로 바로 그린다. 보이는 칸만 다루므로 시트 크기와 상관없이 한 화면만큼만 일한다.
 
 use crate::pen::Pen;
+use crate::prefs::Tone;
 use crate::sheet::{col_name, fit_number, Look, Sheet, Side, View};
 use gpui::{fill, font, point, px, quad, rgba, size, App, BorderStyle, Bounds, ContentMask, FontStyle, FontWeight, Hsla, Pixels, SharedString, StrikethroughStyle, TextAlign, TextRun, UnderlineStyle, Window};
 use std::ops::Range;
@@ -11,15 +12,13 @@ pub const HEAD: [f64; 2] = [52.0, 24.0];
 pub const FONT: &str = "Malgun Gothic";
 #[cfg(not(windows))]
 pub const FONT: &str = "NanumGothic";
-/// 눈금선을 뺀 종이 색. 어두운 모드에서도 문서의 색을 지키려고 종이는 희게 둔다.
-const PAPER: u32 = 0xffffffff;
 
 #[derive(Clone, Copy)]
-pub struct Theme { pub desk: u32, pub bar: u32, pub line: u32, pub surface: u32, pub ink: u32, pub ink2: u32, pub mark: u32, pub pick: u32, pub accent: u32, pub head: u32, pub head_ink: u32, pub head_line: u32, pub head_on: u32, pub head_on_ink: u32 }
+pub struct Theme { pub desk: u32, pub bar: u32, pub line: u32, pub surface: u32, pub ink: u32, pub ink2: u32, pub mark: u32, pub pick: u32, pub accent: u32, pub head: u32, pub head_ink: u32, pub head_line: u32, pub head_on: u32, pub head_on_ink: u32, /** 종이 색. 어두운 화면에서도 따로 고르지 않으면 희다. */ pub tone: Tone }
 
 /// 지금 앱의 엑셀 색을 그대로 옮겼다.
-const LIGHT: Theme = Theme { desk: 0xd8e8e0ff, bar: 0xb9d6c7ff, line: 0xb0ccc1ff, surface: 0xffffffff, ink: 0x1a1f28ff, ink2: 0x4b5462ff, mark: 0x0e7a48ff, pick: 0xd4ebddff, accent: 0x0e7a48ff, head: 0xf1f3f5ff, head_ink: 0x4c5563ff, head_line: 0xd5d9deff, head_on: 0xc8dad0ff, head_on_ink: 0x0b3d25ff };
-const DARK: Theme = Theme { desk: 0x1e2828ff, bar: 0x0f1615ff, line: 0x3c4d4fff, surface: 0x282b32ff, ink: 0xeceff4ff, ink2: 0xb3bbc7ff, mark: 0x96bea4ff, pick: 0x2e463fff, accent: 0x0e7a48ff, head: 0x2d3138ff, head_ink: 0xb3bac5ff, head_line: 0x42474fff, head_on: 0x285c43ff, head_on_ink: 0xffffffff };
+const LIGHT: Theme = Theme { desk: 0xd8e8e0ff, bar: 0xb9d6c7ff, line: 0xb0ccc1ff, surface: 0xffffffff, ink: 0x1a1f28ff, ink2: 0x4b5462ff, mark: 0x0e7a48ff, pick: 0xd4ebddff, accent: 0x0e7a48ff, head: 0xf1f3f5ff, head_ink: 0x4c5563ff, head_line: 0xd5d9deff, head_on: 0xc8dad0ff, head_on_ink: 0x0b3d25ff, tone: Tone::White };
+const DARK: Theme = Theme { desk: 0x1e2828ff, bar: 0x0f1615ff, line: 0x3c4d4fff, surface: 0x282b32ff, ink: 0xeceff4ff, ink2: 0xb3bbc7ff, mark: 0x96bea4ff, pick: 0x2e463fff, accent: 0x0e7a48ff, head: 0x2d3138ff, head_ink: 0xb3bac5ff, head_line: 0x42474fff, head_on: 0x285c43ff, head_on_ink: 0xffffffff, tone: Tone::White };
 
 /// Word 문서를 열었을 때
 const WORD_LIGHT: Theme = Theme { desk: 0xd8e3f7ff, bar: 0xb9cdf0ff, line: 0xb0c4e5ff, mark: 0x1f5fd0ff, pick: 0xd4e4ffff, accent: 0x1f5fd0ff, ..LIGHT };
@@ -114,8 +113,11 @@ fn label(text: SharedString, at: Bounds<Pixels>, bold: bool, color: u32, window:
 pub fn paint(s: &Sheet, v: Frame, hits: &[(u32, u32)], b: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
     let (left, top) = (f32::from(b.origin.x) as f64 + HEAD[0], f32::from(b.origin.y) as f64 + HEAD[1]);
     let (w, h) = (f32::from(b.size.width) as f64 - HEAD[0], f32::from(b.size.height) as f64 - HEAD[1]);
-    let (t, z) = (v.theme, v.zoom);
-    window.paint_quad(fill(b, rgba(PAPER)));
+    let (mut t, z) = (v.theme, v.zoom);
+    // 어두운 종이 위에서는 고른 칸의 테두리가 더 밝아야 보인다.
+    if t.tone == Tone::Dark { t = Theme { accent: 0x35c184ff, head: DARK.head, head_ink: DARK.head_ink, head_line: DARK.head_line, head_on: DARK.head_on, head_on_ink: DARK.head_on_ink, ..t } }
+    let v = Frame { theme: t, ..v };
+    window.paint_quad(fill(b, rgba(t.tone.paper())));
     let [fy, fx] = s.freeze;
     let (ex, ey) = ((s.edge(0) * z).min(w), (s.edge(1) * z).min(h));
     // 고정한 쪽은 밀리지 않고, 나머지는 그 뒤에서 밀린다.
@@ -242,7 +244,7 @@ impl Pane<'_> {
         let paper = |[l, t, r, b]: [f64; 4]| rect(l - 1.0, t - 1.0, r - l + 1.0, b - t + 1.0);
         pen.layer(|pen| {
             if self.lines {
-                let ink = 0xe2e4e8ff;
+                let ink = self.v.theme.tone.rule();
                 for c in cols.clone().filter(|c| s.cols.size(*c) > 0.0) { pen.fill(rect(self.x + s.cols.pos(c + 1) * z - 1.0, y0, 1.0, y1 - y0), ink) }
                 for r in rows.clone().filter(|r| s.lines.size(*r) > 0.0) { pen.fill(rect(x0, self.y + s.lines.pos(r + 1) * z - 1.0, x1 - x0, 1.0), ink) }
             }
@@ -263,21 +265,22 @@ impl Pane<'_> {
                 match look.and_then(|l| l.bg) {
                     Some(bg) => pen.fill(paper(*at), bg),
                     // 합친 칸은 안쪽 눈금선을 가린다.
-                    None if i >= lone => pen.fill(rect(at[0], at[1], at[2] - at[0] - 1.0, at[3] - at[1] - 1.0), PAPER),
+                    None if i >= lone => pen.fill(rect(at[0], at[1], at[2] - at[0] - 1.0, at[3] - at[1] - 1.0), self.v.theme.tone.paper()),
                     None => {}
                 }
-                if let Some((c, w)) = look.and_then(|l| l.bar) { pen.fill(rect(at[0], at[1] + 1.0, (at[2] - at[0] - 1.0) * w as f64, at[3] - at[1] - 3.0), c) }
+                if let Some((c, w)) = look.and_then(|l| l.bar) { let c = if self.v.theme.tone == Tone::Dark { Tone::Dark.turn(c) } else { c }; pen.fill(rect(at[0], at[1] + 1.0, (at[2] - at[0] - 1.0) * w as f64, at[3] - at[1] - 3.0), c) }
             }
         });
         let found = |r: u32| { let a = self.hits.partition_point(|h| *h < (r, cols.start)); self.hits[a..].iter().take_while(move |h| h.0 == r && h.1 < cols.end) };
         pen.layer(|pen| {
-            for h in rows.clone().flat_map(found) { pen.fill(paper(self.spot([h.0, h.1, h.0, h.1])), 0xffe07aff) }
+            for h in rows.clone().flat_map(found) { pen.fill(paper(self.spot([h.0, h.1, h.0, h.1])), if self.v.theme.tone == Tone::Dark { 0x7a5a00ff } else { 0xffe07aff }) }
         });
         pen.layer(|pen| {
             for (at, k) in boxes.iter().filter(|b| b.1 != usize::MAX) {
                 let p = paper(*at);
                 let (l, t, w, h) = (f32::from(p.origin.x) as f64, f32::from(p.origin.y) as f64, f32::from(p.size.width) as f64, f32::from(p.size.height) as f64);
                 for (i, (n, dash, c)) in s.look(*k).line.iter().enumerate().filter_map(|(i, l)| Some((i, (*l)?))) {
+                    let c = self.v.theme.tone.lift(c);
                     let n = (n as f64 * z).clamp(1.0, 6.0);
                     let r = match i { 0 => rect(l, t, n, h), 1 => rect(l + w - n, t, n, h), 2 => rect(l, t, w, n), _ => rect(l, t + h - n, w, n) };
                     if dash {
@@ -298,7 +301,8 @@ impl Pane<'_> {
         let high = em * 1.25;
         // 문서의 글꼴은 거의 Windows 글꼴이라, 개발용으로 다른 OS에서 띄울 때는 하나로 통일한다.
         let family: SharedString = look.font.clone().filter(|_| cfg!(windows)).map_or(FONT.into(), Into::into);
-        let ink = (look.fg.unwrap_or(0x000000ff), look.under, look.strike);
+        let fg = look.fg.unwrap_or(0x000000ff);
+        let ink = (if look.bg.is_some() { fg } else { self.v.theme.tone.lift(fg) }, look.under, look.strike);
         let color: Hsla = rgba(ink.0).into();
         let (pl, pr) = (look.pad[0] as f64 * z, look.pad[1] as f64 * z);
         let room = r - l - pl - pr;

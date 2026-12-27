@@ -1,5 +1,6 @@
 //! 놓인 쪽을 화면에 그린다. 보이는 쪽만 다룬다.
 
+use crate::prefs::Tone;
 use crate::grid::Theme;
 use crate::page::{Canvas, Doc, Kind, Line, Page, Slice, GAP as BLANK};
 use gpui::{fill, point, px, rgba, size, App, Bounds, Pixels, RenderImage, Window};
@@ -234,6 +235,7 @@ pub fn rects(k: &Canvas, s: &Slice, over: bool, [sx, sy]: [f32; 2], z: f32, sf: 
 #[allow(clippy::too_many_arguments)]
 pub fn paint(d: &Doc, s: Sight, t: Theme, sel: [u32; 2], hits: &[(u32, u32)], on: usize, shots: &HashMap<u32, Shot>, b: Bounds<Pixels>, window: &mut Window, _: &mut App) {
     let (z, sf, wide) = (s.zoom as f32, window.scale_factor(), d.size()[0]);
+    let night = t.tone == Tone::Dark;
     let snap = |v: f32| (v * sf).round() / sf;
     let (ox, oy) = (f32::from(b.origin.x), f32::from(b.origin.y));
     let area = |x: f32, y: f32, w: f32, h: f32| Bounds { origin: point(px(x), px(y)), size: size(px(w), px(h)) };
@@ -241,7 +243,7 @@ pub fn paint(d: &Doc, s: Sight, t: Theme, sel: [u32; 2], hits: &[(u32, u32)], on
         let c = d.corner(p, s, wide);
         let (left, top) = (snap(ox + c[0] as f32), snap(oy + c[1] as f32));
         let sheet = area(left, top, p.w * z, p.h * z);
-        window.paint_quad(fill(sheet, rgba(0xffffffff)));
+        window.paint_quad(fill(sheet, rgba(t.tone.paper())));
         // 테두리 하나로 그리면 쪽 전체를 다시 칠하는 셈이라 가는 네모 넷으로 그린다.
         let (w, h, n, ink) = (p.w * z, p.h * z, 1.0 / sf, rgba(t.ink & !0xff | 0x26));
         for q in [area(left, top, w, n), area(left, top + h - n, w, n), area(left, top, n, h), area(left + w - n, top, n, h)] { window.paint_quad(fill(q, ink)) }
@@ -249,7 +251,7 @@ pub fn paint(d: &Doc, s: Sight, t: Theme, sel: [u32; 2], hits: &[(u32, u32)], on
         window.with_content_mask(Some(gpui::ContentMask { bounds: sheet }), |window| for s in &p.slices {
             let k = &d.canvases[s.canvas as usize];
             let (sx, sy) = (left + s.x * z, top + (s.y - s.zero()) * z);
-            let rects = |over: bool, window: &mut Window| rects(k, s, over, [sx, sy], z, sf, |q, c| window.paint_quad(fill(area(q[0], q[1], q[2], q[3]), rgba(c))));
+            let rects = |over: bool, window: &mut Window| rects(k, s, over, [sx, sy], z, sf, |q, c| window.paint_quad(fill(area(q[0], q[1], q[2], q[3]), rgba(t.tone.turn(c)))));
             rects(false, window);
             for p in k.pics[s.pics.start as usize..s.pics.end as usize].iter().filter(|p| s.has(p.y + p.h / 2.0)) {
                 let mut put = |[x, y, w, h]: [f32; 4], shot: &Shot| {
@@ -279,12 +281,12 @@ pub fn paint(d: &Doc, s: Sight, t: Theme, sel: [u32; 2], hits: &[(u32, u32)], on
                         window.paint_quad(fill(area(x + a * z, y, ((e - a) * z).max(if l.text.is_empty() { 5.0 } else { 0.0 }), l.h * z), rgba(color)));
                     };
                     let from = hits.partition_point(|h| h.1 <= l.text.start);
-                    for (i, h) in hits.iter().enumerate().skip(from).take_while(|h| h.1.0 < l.text.end) { band(h.0, h.1, match (d.pdf.is_some(), i == on) { (true, true) => 0xff8f0073, (true, _) => 0xffd23366, (_, true) => 0xffa726cc, _ => 0xffe27acc }) }
+                    for (i, h) in hits.iter().enumerate().skip(from).take_while(|h| h.1.0 < l.text.end) { band(h.0, h.1, match (d.pdf.is_some(), i == on) { (true, true) => 0xff8f0073, (true, _) => 0xffd23366, (_, true) if night => 0xb86e00cc, _ if night => 0x7a5a00cc, (_, true) => 0xffa726cc, _ => 0xffe27acc }) }
                     if sel[0] < sel[1] && sel[0] <= l.text.start.max(l.text.end.saturating_sub(1)) && sel[1] > l.text.start { band(sel[0], sel[1], t.accent & !0xff | 0x40) }
                 }
                 let base = snap(y + l.base * z);
                 for r in &k.runs[l.runs.start as usize..l.runs.end as usize] {
-                    let (color, at) = (rgba(r.color).into(), base + snap(r.drop * z));
+                    let (color, at) = (rgba(t.tone.turn(r.color)).into(), base + snap(r.drop * z));
                     for g in k.glyphs[r.glyphs.start as usize..r.glyphs.end as usize].iter().filter(|g| g.id != BLANK) {
                         let (o, id, n) = (point(px(x + g.x * z), px(at)), gpui::GlyphId(g.id as u32), px(r.size * z));
                         let _ = if r.emoji { window.paint_emoji(o, r.font, id, n) } else { window.paint_glyph(o, r.font, id, n, color) };

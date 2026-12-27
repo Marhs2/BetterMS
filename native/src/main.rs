@@ -2,26 +2,39 @@
 #![windows_subsystem = "windows"]
 
 mod art;
+mod cmd;
+mod desk;
 mod field;
+mod folder;
 mod grid;
 mod home;
 mod html;
 mod icon;
+mod os;
+mod over;
 mod page;
 mod paper;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod pen;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod print;
+mod prefs;
 mod recent;
+mod seek;
 mod sheet;
+mod solo;
 mod view;
 
-use gpui::{div, prelude::*, px, rgba, size, Animation, AnimationExt, App, Bounds, Context, Div, DragMoveEvent, Entity, EntityId, ExternalPaths, FontWeight, KeyDownEvent, MouseButton, PathPromptOptions, ScrollHandle, SharedString, TitlebarOptions, Window, WindowAppearance, WindowBounds, WindowControlArea, WindowOptions};
-use grid::{theme, Theme, FONT};
+use gpui::{div, prelude::*, px, rgba, size, Animation, AnimationExt, App, Bounds, Context, Div, DragMoveEvent, Entity, EntityId, ExternalPaths, FontWeight, MouseButton, MouseDownEvent, PathPromptOptions, ScrollHandle, SharedString, Task, TitlebarOptions, Window, WindowBounds, WindowControlArea, WindowOptions};
+use cmd::Note;
+use desk::{Veil, Watch};
+use folder::Folder;
+use grid::{Theme, FONT};
 use home::{Go, Home};
+use prefs::Prefs;
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
-use view::{button, Ready, View};
+use view::{button, Say, View};
 
 /// 창 하나: 제목 줄의 탭과 처음 화면
 struct Shell {
@@ -38,6 +51,14 @@ struct Shell {
     last: Instant,
     /// 파일을 창 위로 끌고 온 동안
     over: bool,
+    veil: Veil,
+    note: Option<(Note, Task<()>)>,
+    /// 알림이 뜰 때마다 움직임을 새로 한다.
+    turn: usize,
+    /// 같은 폴더의 파일 목록
+    side: Option<Entity<Folder>>,
+    watch: HashMap<String, Watch>,
+    going: Task<()>,
 }
 
 /// 끌고 있는 탭
@@ -54,18 +75,55 @@ impl Render for Tip {
 
 impl Shell {
     fn new(paths: Vec<String>, window: &mut Window, cx: &mut Context<Self>) -> Shell {
-        let dark = |w: &Window| matches!(w.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark);
-        cx.observe_window_appearance(window, move |s, w, cx| {
-            s.dark = dark(w);
-            for v in &s.tabs { v.update(cx, |v, _| v.dark = s.dark) }
-            s.home.update(cx, |h, _| h.dark = s.dark);
-            cx.notify();
-        }).detach();
-        let home = cx.new(|cx| Home::new(dark(window), cx));
+        let dark = cx.global::<Prefs>().night(window.appearance());
+        cx.observe_window_appearance(window, |s, w, cx| s.paint(w, cx)).detach();
+        cx.observe_global_in::<Prefs>(window, |s, w, cx| s.paint(w, cx)).detach();
+        // 닫을 때 창과 문서마다 보던 자리를 적어 둔다.
+        let me = cx.weak_entity();
+        window.on_window_should_close(cx, move |w, cx| {
+            let b = w.bounds();
+            let (max, at) = (w.is_maximized(), [b.origin.x, b.origin.y, b.size.width, b.size.height].map(f32::from));
+            let full = w.is_fullscreen();
+            prefs::change(cx, |p| { p.max = max; if !max && !full { p.place = Some(at) } });
+            let _ = me.update(cx, |s, cx| s.mark(cx));
+            true
+        });
+        Shell::watch(window, cx);
+        let home = cx.new(|cx| Home::new(dark, cx));
         cx.subscribe_in(&home, window, |s, _, e, w, cx| match e { Go::Open(p) => s.open(p.clone(), w, cx), Go::Pick => s.pick(w, cx) }).detach();
-        let mut s = Shell { dark: dark(window), tabs: vec![], at: None, closed: vec![], home, bar: ScrollHandle::new(), glide: 0.0, last: Instant::now(), over: false };
+        let mut s = Shell { dark, tabs: vec![], at: None, closed: vec![], home, bar: ScrollHandle::new(), glide: 0.0, last: Instant::now(), over: false, veil: Veil::None, note: None, turn: 0, side: None, watch: HashMap::new(), going: Task::ready(()) };
+        let paths = if paths.is_empty() && cx.global::<Prefs>().restore { s.home.read(cx).again().to_vec() } else { paths };
         if paths.is_empty() { s.show(None, window, cx) } else { s.open(paths, window, cx) }
+        if cx.global::<Prefs>().folder && s.at.is_some() { s.folder(window, cx) }
         s
+    }
+
+    /// 밝고 어두움이 바뀌었다.
+    fn paint(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dark = cx.global::<Prefs>().night(window.appearance());
+        for v in &self.tabs { v.update(cx, |v, cx| v.look(self.dark, window, cx)) }
+        self.home.update(cx, |h, _| h.dark = self.dark);
+        let t = self.theme(cx);
+        if let Veil::Panel(p) = &self.veil { p.what.update(cx, |p, cx| { p.theme = t; cx.notify() }) }
+        if let Some(f) = &self.side { f.update(cx, |f, cx| { f.theme = t; cx.notify() }) }
+        cx.notify();
+    }
+
+    fn mark(&self, cx: &mut Context<Self>) {
+        let at = self.tabs.iter().filter_map(|v| { let v = v.read(cx); Some((v.path.clone(), v.place()?)) }).collect();
+        self.home.update(cx, |h, _| h.mark(at));
+    }
+
+    fn add(&self, path: String, window: &mut Window, cx: &mut Context<Self>) -> Entity<View> {
+        let back = self.home.read(cx).place(&path);
+        let v = cx.new(|cx| View::new(path, back, self.dark, window, cx));
+        cx.subscribe_in(&v, window, |s, v, e: &Say, w, cx| match e {
+            Say::Ready => { let v = v.read(cx); let (p, peek) = (v.path.clone(), v.peek); if !peek { s.home.update(cx, |h, _| h.remember(&p)) } cx.notify() }
+            Say::Menu(at, l) => s.doc_menu(l.clone(), *at, w, cx),
+            Say::Note(n) => s.say(Note { key: n.key.clone(), text: n.text.clone(), act: n.act.clone() }, cx),
+            Say::Close => if let Some(i) = s.tabs.iter().position(|x| x == v) { s.close(i, w, cx) },
+        }).detach();
+        v
     }
 
     /// 새 탭으로 연다. 이미 열려 있으면 그 탭을 보인다.
@@ -73,19 +131,18 @@ impl Shell {
         let mut at = self.at;
         for p in paths {
             let p = std::path::absolute(&p).map_or(p, |a| a.to_string_lossy().into_owned());
-            at = Some(self.tabs.iter().position(|v| v.read(cx).path == p).unwrap_or_else(|| {
-                let v = cx.new(|cx| View::new(p, self.dark, window, cx));
-                cx.subscribe_in(&v, window, |s, v, _: &Ready, _, cx| { let p = v.read(cx).path.clone(); s.home.update(cx, |h, _| h.remember(&p)); cx.notify() }).detach();
-                self.tabs.push(v);
-                self.tabs.len() - 1
-            }));
+            at = Some(match self.tabs.iter().position(|v| v.read(cx).path == p) {
+                // 미리 보던 것을 다시 열면 보통 탭이 된다.
+                Some(i) => { if self.tabs[i].read(cx).peek { self.tabs[i].update(cx, |v, _| v.peek = false); self.home.update(cx, |h, _| h.remember(&p)) } i }
+                None => { let v = self.add(p, window, cx); self.tabs.push(v); self.tabs.len() - 1 }
+            });
         }
         self.keep(cx);
         self.show(at, window, cx);
     }
 
     fn keep(&self, cx: &mut Context<Self>) {
-        let open = self.tabs.iter().map(|v| v.read(cx).path.clone()).collect();
+        let open = self.tabs.iter().filter(|v| !v.read(cx).peek).map(|v| v.read(cx).path.clone()).collect();
         self.home.update(cx, |h, _| h.keep(open));
     }
 
@@ -107,6 +164,7 @@ impl Shell {
                 self.home.update(cx, |h, cx| h.show(window, cx));
             }
         }
+        self.follow(cx);
         cx.notify();
     }
 
@@ -114,6 +172,7 @@ impl Shell {
         if i >= self.tabs.len() { return }
         let v = self.tabs.remove(i);
         v.read(cx).rest(window);
+        if let Some(at) = v.read(cx).place() { let p = v.read(cx).path.clone(); self.watch.remove(&p); self.home.update(cx, |h, _| h.mark(vec![(p, at)])) }
         self.closed.push((v.read(cx).path.clone(), i));
         self.keep(cx);
         match self.at {
@@ -147,23 +206,6 @@ impl Shell {
         }).detach();
     }
 
-    /// 문서보다 먼저 받는 키
-    fn key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let (k, m, n) = (e.keystroke.key.as_str(), e.keystroke.modifiers, self.tabs.len());
-        if !m.control || m.alt { return }
-        match k {
-            "o" => self.pick(window, cx),
-            "t" if m.shift => self.reopen(window, cx),
-            "t" => self.show(None, window, cx),
-            "w" | "f4" => if let Some(i) = self.at { self.close(i, window, cx) },
-            "tab" if n > 0 => { let i = match self.at { Some(i) => i + if m.shift { n - 1 } else { 1 }, None => if m.shift { n - 1 } else { 0 } }; self.show(Some(i % n), window, cx) }
-            "9" if n > 0 => self.show(Some(n - 1), window, cx),
-            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" => { let i = k.parse::<usize>().unwrap() - 1; if i < n { self.show(Some(i), window, cx) } }
-            _ => return,
-        }
-        cx.stop_propagation();
-    }
-
     /// 끌고 있는 탭을 가리킨 자리로 옮긴다.
     fn shift(&mut self, id: EntityId, to: usize, cx: &mut Context<Self>) {
         let Some(from) = self.tabs.iter().position(|v| v.entity_id() == id).filter(|f| *f != to) else { return };
@@ -178,17 +220,19 @@ impl Shell {
     fn tab(&self, i: usize, w: f32, t: Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let v = self.tabs[i].read(cx);
         let (on, id, name, path) = (self.at == Some(i), self.tabs[i].entity_id(), SharedString::from(v.name.clone()), SharedString::from(v.path.clone()));
+        let (peek, lost) = (v.peek, v.lost);
         let line = i > 0 && !on && self.at != Some(i - 1);
         div().id(("tab", id)).group("tab").relative().flex().flex_none().items_center().gap(px(8.0)).w(px(w)).h(px(38.0)).pl(px(13.0)).pr(px(8.0)).pb(px(6.0)).text_color(rgba(if on { t.ink } else { t.ink2 })).when(on, |d| d.font_weight(FontWeight::SEMIBOLD)).when(!on, |d| d.hover(|s| s.text_color(rgba(t.ink)))).role(gpui::Role::Tab).aria_label(name.clone())
             .children((!on).then(|| div().absolute().left(px(3.0)).right(px(3.0)).top_0().bottom(px(5.0)).rounded(px(7.0)).group_hover("tab", |s| s.bg(rgba(t.ink & !0xff | 0x17)))))
             .children(line.then(|| div().absolute().left_0().top(px(9.0)).w(px(1.0)).h(px(15.0)).bg(rgba(t.ink & !0xff | 0x38))))
-            .child(icon::file(v.kind, 15.0))
-            .child(div().flex_1().min_w_0().when(on, |d| d.mr(px(22.0))).group_hover("tab", |s| s.mr(px(22.0))).whitespace_nowrap().overflow_hidden().text_ellipsis_middle().child(name.clone()))
+            .when(lost, |d| d.opacity(0.55)).child(icon::file(v.kind, 15.0))
+            .child(div().flex_1().min_w_0().when(on, |d| d.mr(px(22.0))).group_hover("tab", |s| s.mr(px(22.0))).whitespace_nowrap().overflow_hidden().text_ellipsis_middle().when(peek, |d| d.italic()).when(lost, |d| d.line_through()).child(name.clone()))
             .child(div().id("x").absolute().right(px(7.0)).top(px(5.0)).flex().items_center().justify_center().size(px(22.0)).rounded(px(6.0)).when(!on, |s| s.opacity(0.0)).group_hover("tab", |s| s.opacity(0.8)).hover(|s| s.bg(rgba(t.ink & !0xff | 0x24))).role(gpui::Role::Button).aria_label("탭 닫기").child(icon::line("x", t.ink, 12.0))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |s, _, w, cx| { cx.stop_propagation(); s.close(i, w, cx) })))
-            .tooltip(move |_, cx| cx.new(|_| Tip(path.clone(), t)).into())
+            .when(matches!(self.veil, Veil::None), |d| d.tooltip(move |_, cx| cx.new(|_| Tip(path.clone(), t)).into()))
             .on_mouse_down(MouseButton::Left, cx.listener(move |s, _, w, cx| if s.at != Some(i) { s.show(Some(i), w, cx) }))
+            .on_mouse_down(MouseButton::Right, cx.listener(move |s, e: &MouseDownEvent, w, cx| s.tab_menu(i, e.position, w, cx)))
             .on_mouse_down(MouseButton::Middle, cx.listener(move |s, _, w, cx| s.close(i, w, cx)))
             .on_drag(Lift(id), move |_, _, _, cx| cx.new(|_| Tip(name.clone(), t)))
             .on_drag_move(cx.listener(move |s, e: &DragMoveEvent<Lift>, _, cx| if e.bounds.contains(&e.event.position) { let id = e.drag(cx).0; s.shift(id, i, cx) }))
@@ -201,7 +245,7 @@ impl Shell {
         };
         // 이름(86)과 더하기 단추(40), 창 단추(138), 끌 자리(60)를 뺀 폭을 나눠 가진다. 더 좁아지면 밀어서 본다.
         let n = self.tabs.len();
-        let w = ((f32::from(window.viewport_size().width) - if cfg!(windows) { 324.0 } else { 186.0 }) / n.max(1) as f32).clamp(118.0, 196.0);
+        let w = ((f32::from(window.viewport_size().width) - if cfg!(windows) { 364.0 } else { 226.0 }) / n.max(1) as f32).clamp(118.0, 196.0);
         if let Some(to) = self.at.map(|i| i as f32) {
             let dt = self.last.elapsed().as_secs_f32().min(0.034);
             self.glide = to + (self.glide - to) * (-20.0 * dt).exp();
@@ -216,6 +260,7 @@ impl Shell {
             .child(div().id("tabs").relative().flex().min_w_0().h(px(38.0)).overflow_x_scroll().track_scroll(&self.bar).child(under).children(tabs))
             .child(button(t, "add", "").aria_label("파일 열기").mb(px(8.0)).mx(px(4.0)).child(icon::line("plus", t.ink, 16.0)).on_click(cx.listener(|s, _, w, cx| s.pick(w, cx))))
             .child(div().flex_1().h_full().window_control_area(WindowControlArea::Drag))
+            .child(button(t, "seek", "").aria_label("검색").mb(px(8.0)).mx(px(4.0)).child(icon::line("find", t.ink, 16.0)).on_click(cx.listener(|s, _, w, cx| s.palette(w, cx))))
             .children(cfg!(windows).then(|| div().flex().flex_none().h_full().child(icon("min", "\u{e921}", WindowControlArea::Min)).child(icon("max", if window.is_maximized() { "\u{e923}" } else { "\u{e922}" }, WindowControlArea::Max)).child(icon("close", "\u{e8bb}", WindowControlArea::Close))))
     }
 }
@@ -224,7 +269,7 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // 파일을 끌고 창 밖으로 나가면 끌고 있는 것이 없어진다.
         if !cx.has_active_drag() { self.over = false }
-        let t = theme(self.at.map_or("", |i| self.tabs[i].read(cx).kind), self.dark);
+        let t = self.theme(cx);
         let over = self.over;
         self.home.update(cx, |h, _| h.over = over && self.at.is_none());
         let cover = (over && self.at.is_some()).then(|| div().absolute().left_0().right_0().bottom_0().top(px(44.0)).flex().items_center().justify_center().bg(rgba(t.desk & !0xff | 0xee)).text_size(px(21.0)).font_weight(FontWeight::BOLD)
@@ -234,28 +279,51 @@ impl Render for Shell {
             .on_drag_move(cx.listener(|s, _: &DragMoveEvent<ExternalPaths>, _, cx| if !s.over { s.over = true; cx.notify() }))
             .on_drop(cx.listener(|s, p: &ExternalPaths, w, cx| { s.over = false; s.open(p.paths().iter().map(|p| p.to_string_lossy().into_owned()).collect(), w, cx) }))
             .child(self.title(t, window, cx))
-            .child(div().flex_1().min_h_0().child(match self.at { Some(i) => self.tabs[i].clone().into_any_element(), None => self.home.clone().into_any_element() }))
-            .children(cover)
+            .child(div().flex().flex_1().min_h_0().children(self.side.clone().filter(|_| self.at.is_some())).child(div().flex_1().min_w_0().h_full().child(match self.at { Some(i) => self.tabs[i].clone().into_any_element(), None => self.home.clone().into_any_element() })))
+            .children(cover).child(self.above(t, cx))
     }
 }
 
 fn main() {
-    gpui_platform::application().run(|cx: &mut App| {
-        let args: Vec<String> = std::env::args().skip(1).collect();
-        if let [flag, to, path] = &args[..] {
-            if flag == "--print" {
-                let r = print::command(to, path, cx);
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let [flag, to, path] = &args[..] {
+        if flag == "--print" {
+            let (to, path) = (to.clone(), path.clone());
+            return gpui_platform::application().run(move |cx| {
+                let r = print::command(&to, &path, cx);
                 if let Err(e) = &r { eprintln!("{e}") }
                 std::process::exit(r.is_err() as i32);
-            }
+            });
         }
+    }
+    // 경로는 이 프로그램이 켜진 폴더에서 풀어 보낸다.
+    let args: Vec<String> = args.into_iter().map(|p| std::path::absolute(&p).map_or(p, |a| a.to_string_lossy().into_owned())).collect();
+    // 이미 떠 있는 창이 있으면 그 창의 탭으로 넘기고 끝난다.
+    let Some(later) = solo::claim(&args) else { return };
+    gpui_platform::application().run(move |cx: &mut App| {
         cx.on_window_closed(|cx, _| if cx.windows().is_empty() { cx.quit() }).detach();
+        let p = Prefs::load();
+        // 모니터가 바뀌어 보이지 않는 자리면 가운데에 새로 연다.
+        let at = p.place.map(|[x, y, w, h]| Bounds { origin: gpui::point(px(x), px(y)), size: size(px(w.max(720.0)), px(h.max(480.0))) }).filter(|b| cx.displays().iter().any(|d| { let i = d.bounds().intersect(b); i.size.width > px(120.0) && i.size.height > px(120.0) })).unwrap_or_else(|| Bounds::centered(None, size(px(1280.0), px(820.0)), cx));
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1280.0), px(820.0)), cx))),
+            window_bounds: Some(if p.max { WindowBounds::Maximized(at) } else { WindowBounds::Windowed(at) }),
+            window_min_size: Some(size(px(720.0), px(480.0))),
             titlebar: Some(TitlebarOptions { title: Some("BetterMS".into()), appears_transparent: true, traffic_light_position: None }),
             ..Default::default()
         };
-        cx.open_window(options, |window, cx| cx.new(|cx| Shell::new(args, window, cx))).detach();
+        cx.set_global(p);
+        let window = cx.open_window(options, |window, cx| cx.new(|cx| Shell::new(args, window, cx)));
         cx.activate(true);
+        cx.spawn(async move |cx| {
+            let Ok(window) = window.await else { return };
+            // 다른 스레드가 받은 문서를 이쪽으로 옮긴다.
+            let later = std::sync::Arc::new(std::sync::Mutex::new(later));
+            loop {
+                let l = later.clone();
+                let Some(paths) = cx.background_spawn(async move { l.lock().ok()?.recv().ok() }).await else { return };
+                let done = window.update(cx, |s: &mut Shell, w, cx| { s.drop_veil(w, cx); if !paths.is_empty() { s.open(paths, w, cx) } w.activate_window() });
+                if done.is_err() { return }
+            }
+        }).detach();
     });
 }

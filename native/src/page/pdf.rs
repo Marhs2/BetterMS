@@ -77,7 +77,7 @@ pub fn open(path: &str) -> Result<Doc, String> {
 }
 
 /// `at`(쪽 안의 x, y, 너비, 높이)을 `n` 픽셀로 그린다.
-pub fn paint(pdf: &Pdf, page: usize, at: [f32; 4], n: [u16; 2]) -> Option<gpui::RenderImage> {
+pub fn paint(pdf: &Pdf, page: usize, at: [f32; 4], n: [u16; 2], tone: crate::prefs::Tone) -> Option<gpui::RenderImage> {
     let p = &pdf.pages()[page];
     let m = catch_unwind(AssertUnwindSafe(|| {
         // shortcut: 무늬와 투명 가면 안의 그림은 미리 보지 못한다. 그리개가 스스로 크기를 살피게 되면 지운다.
@@ -94,6 +94,7 @@ pub fn paint(pdf: &Pdf, page: usize, at: [f32; 4], n: [u16; 2]) -> Option<gpui::
     let mut b = m.data_as_u8_slice().to_vec();
     // GPUI는 파랑을 먼저 읽는다.
     for p in b.chunks_exact_mut(4) { p.swap(0, 2) }
+    tone.wash(&mut b);
     Some(gpui::RenderImage::new(vec![image::Frame::new(image::RgbaImage::from_raw(n[0] as u32, n[1] as u32, b)?)]))
 }
 
@@ -282,7 +283,7 @@ mod tests {
         assert_eq!((d.pages.len(), d.find("하반기 운영 보고서").len()), (5, 1));
         // 찾은 글이 그려진 자리에 있다: 그 줄에는 잉크가 있고 종이 구석에는 없다.
         let (y, h) = d.spot(d.find("하반기 운영 보고서")[0].0).unwrap();
-        let ink = |at: [f32; 4]| paint(&pdf, 0, at, [200, 40]).unwrap().as_bytes(0).unwrap().iter().any(|b| *b < 128);
+        let ink = |at: [f32; 4]| paint(&pdf, 0, at, [200, 40], Default::default()).unwrap().as_bytes(0).unwrap().iter().any(|b| *b < 128);
         assert!(ink([100.0, y - d.pages[0].y, 300.0, h]) && !ink([0.0, 0.0, 60.0, 20.0]));
     }
 

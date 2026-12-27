@@ -137,7 +137,7 @@ impl Job {
     fn pic(&self, src: u32, size: [f32; 2], scale: f32) -> Option<([usize; 2], Arc<gpui::RenderImage>)> {
         let What::Pages(d) = &self.what else { return None };
         let n = size.map(|n| (n * scale).round().clamp(1.0, 16000.0) as i32);
-        let image = if let Some(p) = &d.pdf { pdf::paint(p, src as usize, [0.0, 0.0, size[0], size[1]], n.map(|n| n as u16)).map(Arc::new)? } else {
+        let image = if let Some(p) = &d.pdf { pdf::paint(p, src as usize, [0.0, 0.0, size[0], size[1]], n.map(|n| n as u16), Default::default()).map(Arc::new)? } else {
             let tree = self.svg.parse_svg(d.svg(src).as_bytes()).ok()?;
             self.svg.render_parsed(&tree, gpui::SvgSize::ExactSize(gpui::size(DevicePixels(n[0]), DevicePixels(n[1])))).ok()?
         };
