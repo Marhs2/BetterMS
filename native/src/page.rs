@@ -211,6 +211,8 @@ impl Maker {
         if let Some(f) = self.faces.get(&(k.family.to_string(), k.bold, k.italic)) { return f.clone() }
         let mut have: Vec<String> = vec![];
         for name in k.family.split(',').map(|n| n.trim().trim_matches(['\'', '"'])).filter(|n| !n.is_empty() && *n != "sans-serif" && *n != "serif") {
+            // 엔진이 기호를 유니코드로 바꿔 주었다. 기호 글꼴에는 그 글자가 없어 빈 네모가 나온다.
+            if name == "Symbol" || name.starts_with("Wingdings") { continue }
             let f = font(SharedString::from(name.to_string()));
             let id = self.ts.resolve_font(&f);
             if self.ts.get_font_for_id(id).is_some_and(|g| g.family == f.family) { have.push(name.into()) }
