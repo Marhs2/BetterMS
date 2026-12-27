@@ -124,6 +124,8 @@ impl Shell {
             Say::List(at, l) => s.menu(l.clone(), *at, w, cx),
             Say::Near(by) => s.flip(v, *by, w, cx),
             Say::Note(n) => s.say(Note { key: n.key.clone(), text: n.text.clone(), act: n.act.clone() }, cx),
+            Say::Where => s.ask_page(w, cx),
+            Say::Facts(name, l) => { s.panel(over::Kind::Info(l.clone(), vec![]), name, "", w, cx); }
             Say::Close => if let Some(i) = s.tabs.iter().position(|x| x == v) { s.close(i, w, cx) },
         }).detach();
         v

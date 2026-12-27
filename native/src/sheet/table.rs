@@ -1,0 +1,469 @@
+//! 표의 정렬과 필터, 숨은 행과 열, 틀 고정. 칸은 파일에 적힌 그대로 두고 화면의 줄 차례만 바꾼다. 여기의 행은 모두 파일의 행이다.
+
+use super::{col_name, Axis, Body, Order, Sheet, View};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Op { Has, Eq, Gt, Lt, In }
+impl Op { pub const ALL: [(Op, &'static str); 5] = [(Op::Has, "포함"), (Op::Eq, "같음"), (Op::Gt, "보다 큼"), (Op::Lt, "보다 작음"), (Op::In, "사이")]; }
+
+/// 조건에 적은 값: 견줄 글자와 숫자
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Term { pub said: String, low: String, n: Option<f64> }
+
+/// 열 하나의 필터
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Rule {
+    /// `set`에 든 값을 뺀다. 새로 생긴 값이 뜻밖에 섞이지 않도록 고른 쪽과 뺀 쪽 가운데 적은 쪽을 적는다.
+    pub not: bool,
+    pub set: Option<HashSet<String>>,
+    pub op: Option<(Op, Term, Term)>,
+}
+impl Rule { pub fn has(&self, x: &str) -> bool { self.set.as_ref().is_none_or(|s| s.contains(x) != self.not) } }
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Table {
+    /// 머리글이 첫 행이다.
+    pub at: [u32; 4],
+    /// 파일이 이미 걸러 둔 열
+    pub on: Vec<u32>,
+    pub rules: BTreeMap<u32, Rule>,
+    /// 정렬한 열과, 큰 것부터인지
+    pub sort: Option<(u32, bool)>,
+    /// 자료의 끝까지다. 파일이 바뀌어 길어지면 따라 늘린다.
+    full: bool,
+}
+impl Table {
+    pub fn new(at: [u32; 4], on: Vec<u32>, end: u32) -> Table { Table { at: [at[0], at[1], at[2].min(end).max(at[0]), at[3]], on, rules: BTreeMap::new(), sort: None, full: at[2] == end } }
+    pub fn has(&self, r: u32, c: u32) -> bool { inside(self.at, r, c) }
+}
+
+fn inside(g: [u32; 4], r: u32, c: u32) -> bool { (g[0]..=g[2]).contains(&r) && (g[1]..=g[3]).contains(&c) }
+
+/// 시트를 옮겨 다니거나 파일을 다시 읽어도 지키는 것. 탭을 닫으면 잊는다.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Kept { tables: Vec<Table>, rows_off: BTreeSet<u32>, cols_off: BTreeMap<u32, f64>, /** 파일이 처음부터 숨긴 것과 같다 */ same: [bool; 2] }
+
+/// 너비를 잴 글
+pub struct Wide { guess: f64, pub text: String, pub look: usize, pub wrap: bool, /** 글 말고 더 드는 폭 */ pub more: f64 }
+
+/// 고른 칸들의 셈
+pub struct Tally { /** 글이 있는 칸 */ pub all: usize, /** 숫자 */ pub n: usize, pub sum: f64, pub lo: f64, pub hi: f64, /** 표시 형식이 모두 같으면 그 스타일과 형식 */ pub kind: Option<(usize, i64)> }
+
+/// `2024-03-01 14:30`, `2024. 3. 1.` → 1900년에서 센 날짜
+fn day(s: &str) -> Option<f64> {
+    let mut rest = s;
+    let mut num = |most: usize, end: &[char]| -> Option<i16> {
+        let n = rest.bytes().take_while(u8::is_ascii_digit).count();
+        let v = rest[..n].parse().ok().filter(|_| n <= most)?;
+        rest = &rest[n..];
+        if !end.is_empty() { rest = rest.strip_prefix(end)?; rest = rest.strip_prefix(' ').unwrap_or(rest) }
+        Some(v)
+    };
+    let sep = ['-', '.', '/'];
+    let (y, m, d) = (num(4, &sep).filter(|y| *y > 999)?, num(2, &sep)?, num(2, &[])?);
+    let date = jiff::civil::Date::new(y, m.try_into().ok()?, d.try_into().ok()?).ok()?;
+    let days = (date - jiff::civil::date(1899, 12, 30)).get_days() as f64;
+    let time = rest.strip_prefix('.').unwrap_or(rest).trim();
+    if time.is_empty() { return Some(days) }
+    let t: Vec<f64> = time.split(':').map(|p| p.parse::<u8>().ok().map(|n| n as f64)).collect::<Option<_>>()?;
+    (2..=3).contains(&t.len()).then(|| days + t[0] / 24.0 + t[1] / 1440.0 + t.get(2).unwrap_or(&0.0) / 86400.0)
+}
+
+/// 견줄 차례: 빈칸, 기호, 숫자, 한글, 한자, 그 밖의 글자. 대소문자는 끝까지 같을 때만 가린다.
+/// shortcut: 윈도우의 한국어 차례를 흉내 낸 것이라 악센트가 붙은 글자는 어긋날 수 있다.
+fn ko(s: &str) -> (Vec<(u8, char)>, Vec<bool>) {
+    let class = |c: char| match c {
+        c if c.is_whitespace() => 0,
+        '0'..='9' => 2,
+        '가'..='힣' | '\u{1100}'..='\u{11ff}' | '\u{3130}'..='\u{318f}' => 3,
+        '\u{3400}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' => 4,
+        c if c.is_alphanumeric() => 5,
+        _ => 1,
+    };
+    (s.chars().map(|c| (class(c), c.to_lowercase().next().unwrap_or(c))).collect(), s.chars().map(char::is_uppercase).collect())
+}
+pub fn by_text(l: &mut [&str]) { l.sort_by_cached_key(|s| ko(s)) }
+
+/// `B12`, `Sheet2!$B$12`, `'1월 매출'!B12:C20` → (시트 이름, 행, 열)
+pub fn address(s: &str) -> Option<(Option<String>, u32, u32)> {
+    let s = s.trim();
+    let (name, at) = s.rsplit_once('!').map_or((None, s), |(n, a)| (Some(n.strip_prefix('\'').and_then(|n| n.strip_suffix('\'')).unwrap_or(n).replace("''", "'")), a));
+    let at = at.split(':').next()?.replace('$', "").to_ascii_uppercase();
+    let n = at.bytes().take_while(u8::is_ascii_uppercase).count();
+    let c = at[..n].bytes().fold(0u32, |c, b| c.saturating_mul(26).saturating_add((b - b'A') as u32 + 1));
+    let r: u32 = at[n..].parse().ok().filter(|_| at[n..].bytes().all(|b| b.is_ascii_digit()))?;
+    ((1..=3).contains(&n) && c <= 1 << 14 && (1..=1 << 20).contains(&r)).then(|| (name, r - 1, c - 1))
+}
+
+impl Body {
+    /// CSV의 첫 줄이 머리글처럼 생겼는가: 모두 채워져 있고, 서로 다르고, 숫자나 날짜가 아니다.
+    pub(super) fn titled(&self, end: u32) -> bool {
+        let row: Vec<View> = self.row_at(0).map(|i| self.view(i)).collect();
+        let all: HashSet<&str> = row.iter().map(|v| v.text.trim()).collect();
+        row.len() > 1 && row.len() as u32 == end + 1 && all.len() == row.len() && row.iter().all(|v| v.num.is_none() && !v.mid && !v.text.is_empty() && v.text.chars().count() < 60 && !v.text.chars().all(|c| c.is_ascii_digit() || c.is_whitespace() || "().:/+-".contains(c)))
+    }
+}
+
+impl Sheet {
+    /// (행, 열)을 덮은 합친 칸
+    fn joint(&self, r: u32, c: u32) -> Option<&[u32; 4]> {
+        let (l, span) = &*self.joined;
+        let a = l.partition_point(|m| m[0] < r.saturating_sub(*span));
+        l[a..].iter().take_while(|m| m[0] <= r).find(|m| inside(**m, r, c))
+    }
+    /// (행, 열)의 값. 합친 칸에 가려진 자리는 합친 칸의 값이다.
+    pub fn val(&self, r: u32, c: u32) -> Option<View<'_>> {
+        let v = self.at(r, c);
+        if v.as_ref().is_some_and(|v| !v.text.is_empty()) || self.joined.0.is_empty() { return v }
+        match self.joint(r, c) { Some(m) => self.at(m[0], m[1]), None => v }
+    }
+    /// 줄 i, 열 c를 덮은 합친 칸이 시작하는 파일의 (행, 열)
+    pub fn base(&self, i: u32, c: u32) -> (u32, u32) { let r = self.file(i); self.joint(r, c).map_or((r, c), |m| (m[0], m[1])) }
+    fn full(&self, r: u32, c: u32) -> bool { self.val(r, c).is_some_and(|v| !v.text.is_empty()) }
+
+    /// 줄이거나 반올림하지 않은 글. 일반 형식의 긴 수는 화면에서 8.8E+12처럼 줄어 보인다.
+    pub fn said<'a>(&self, v: &View<'a>) -> Cow<'a, str> {
+        match (v.num, v.raw) {
+            (Some(n), raw) if self.fmts.get(v.st) == Some(&0) => match raw { Some(r) if !r.starts_with('=') => r.into(), None => v.text.into(), _ => format!("{n:.14e}").parse::<f64>().map_or(v.text.into(), |n| n.to_string().into()) },
+            _ => v.text.into(),
+        }
+    }
+
+    pub fn term(&self, s: &str, date: bool) -> Term {
+        let low = s.trim().to_lowercase();
+        let x: String = low.chars().filter(|c| !c.is_whitespace() && !",₩$원".contains(*c)).collect();
+        let n = date.then(|| day(&low)).flatten().map(|d| d - if self.d1904 { 1462.0 } else { 0.0 }).or_else(|| match x.strip_suffix('%') { Some(p) => p.parse::<f64>().ok().map(|n| format!("{:.11e}", n / 100.0).parse().unwrap_or(n)), None => x.parse().ok() });
+        Term { said: s.into(), low, n: n.filter(|n| n.is_finite()) }
+    }
+    /// 견줄 때 쓰는 수. CSV의 날짜와 비율은 글자로 오므로 여기서 읽는다.
+    pub fn num(&self, v: &View) -> Option<f64> {
+        let day = |t: &str| t.len() > 7 && t.as_bytes()[..4].iter().all(u8::is_ascii_digit) && "-./".contains(t.as_bytes()[4] as char);
+        v.num.or_else(|| self.csv.as_ref().filter(|_| v.text.ends_with('%') || day(v.text)).and_then(|_| self.term(v.text, true).n))
+    }
+    pub fn dated(&self, v: &View) -> bool { self.fmts.get(v.st).is_some_and(|f| *f < 0) || v.num.is_none() && !v.text.ends_with('%') }
+
+    fn fits(&self, f: &Rule, v: Option<&View>) -> bool {
+        let text = v.map_or("", |v| v.text);
+        if !f.has(text) { return false }
+        let Some((op, a, b)) = &f.op else { return true };
+        // 숫자로 적은 조건은 숫자끼리, 글자로 적은 조건은 글자끼리 견준다.
+        let (n, low) = (v.and_then(|v| self.num(v)), text.to_lowercase());
+        let less = |a: &Term| match a.n { Some(x) => n.is_some_and(|n| n < x), None => !text.is_empty() && low < a.low };
+        let more = |a: &Term| match a.n { Some(x) => n.is_some_and(|n| n > x), None => !text.is_empty() && low > a.low };
+        match op {
+            Op::Has => low.contains(&a.low),
+            Op::Eq => low == a.low || n.is_some() && n == a.n,
+            Op::Gt => more(a),
+            Op::Lt => less(a),
+            Op::In => !text.is_empty() && (a.n.is_none() || n.is_some()) && !less(a) && !more(b),
+        }
+    }
+    /// 이 행이 표의 필터를 모두 지나는가. `but` 열은 빼고 본다.
+    pub fn passes(&self, t: &Table, r: u32, but: Option<u32>) -> bool { t.rules.iter().all(|(c, f)| Some(*c) == but || self.fits(f, self.val(r, *c).as_ref())) }
+
+    /// 표의 자료 행을 엑셀과 같은 차례로: 숫자, 글자, 논리값, 빈 칸은 언제나 끝
+    fn sorted(&self, t: &Table, (c, down): (u32, bool), gone: &[bool]) -> Vec<u32> {
+        let mut words: HashMap<&str, f64> = HashMap::new();
+        let mut rows: Vec<(u8, f64, &str, u32)> = (t.at[0] + 1..=t.at[2]).filter(|r| !gone[*r as usize]).map(|r| match self.val(r, c).filter(|v| !v.text.is_empty()) {
+            None => (3, 0.0, "", r),
+            Some(v) => match self.num(&v) { Some(n) => (0, n, "", r), None => { words.insert(v.text, 0.0); (1 + v.mid as u8, 0.0, v.text, r) } },
+        }).collect();
+        let mut list: Vec<&str> = words.keys().copied().collect();
+        by_text(&mut list);
+        for (i, w) in list.into_iter().enumerate() { words.insert(w, i as f64); }
+        for r in rows.iter_mut().filter(|r| r.0 == 1 || r.0 == 2) { r.1 = words[r.2] }
+        rows.sort_by(|a, b| (a.0 == 3).cmp(&(b.0 == 3)).then_with(|| { let o = a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)); if down { o.reverse() } else { o } }));
+        rows.into_iter().map(|r| r.3).collect()
+    }
+
+    /// 정렬·필터·숨은 행에 맞춰 화면의 줄 차례를 다시 만든다.
+    pub fn arrange(&mut self) {
+        let len = self.ends[0].max(self.rows_off.last().copied().unwrap_or(0)) as usize + 1;
+        let mut gone = vec![false; len];
+        let some = !self.rows_off.is_empty() || self.tables.iter().any(|t| !t.rules.is_empty() || t.sort.is_some());
+        if some {
+            for r in &self.rows_off { gone[*r as usize] = true }
+            for t in self.tables.iter().filter(|t| !t.rules.is_empty()) {
+                for r in t.at[0] + 1..=t.at[2] { if !gone[r as usize] && !self.passes(t, r, None) { gone[r as usize] = true } }
+            }
+            let (mut at, mut inv, mut r) = (Vec::with_capacity(len), vec![u32::MAX; len], 0);
+            while r < len {
+                match self.tables.iter().find(|t| t.sort.is_some() && t.at[0] as usize + 1 == r) {
+                    Some(t) => { at.extend(self.sorted(t, t.sort.unwrap(), &gone)); r = t.at[2] as usize + 1 }
+                    None => { if !gone[r] { at.push(r as u32) } r += 1 }
+                }
+            }
+            for (i, r) in at.iter().enumerate() { inv[*r as usize] = i as u32 }
+            self.order = Some(Arc::new(Order { at, inv }));
+        } else { self.order = None }
+        let rank = |r: u32| r - gone.iter().take(r as usize).filter(|g| **g).count() as u32;
+        self.used = [rank(self.ends[0] + 1).saturating_sub(1), self.ends[1]];
+        // 표보다 조금 넓게 빈 칸을 보인다. 끝에 놓인 메모도 볼 수 있어야 한다.
+        let (r, c) = self.notes.keys().fold((0, 0), |m, n| (m.0.max(self.shown(n.0).unwrap_or(0)), m.1.max(n.1)));
+        self.count = [(self.used[0].max(r) + 41).clamp(80, 1 << 20), (self.used[1].max(c) + 11).clamp(40, 1 << 14)];
+        self.lines = Axis::new(self.high.size, if some { self.high.odd.iter().filter_map(|o| Some((self.shown(o.0)?, o.1))).collect() } else { self.high.odd.iter().map(|o| (o.0, o.1)).collect() });
+        // 합친 칸은 보이는 줄만큼만 차지한다. 위쪽 줄이 숨어도 값은 남는다.
+        self.merges = if !some { self.joined.0.clone() } else {
+            self.joined.0.iter().filter_map(|m| { let (a, b) = ((m[0]..=m[2]).find_map(|r| self.shown(r))?, (m[0]..=m[2]).rev().find_map(|r| self.shown(r))?); Some([a, m[1], b, m[3]]) }).collect()
+        };
+        self.freeze = [self.fixed_rows(), self.fixed[1]];
+    }
+    /// 고정한 곳이 창(`room`, 시트의 크기)을 다 덮으면 나머지를 볼 수 없으므로 그쪽은 0이다.
+    pub fn held(&self, room: [f64; 2]) -> [u32; 2] {
+        let want = [self.fixed_rows(), self.fixed[1]];
+        [if self.lines.pos(want[0]) + 3.0 * self.lines.size <= room[1] { want[0] } else { 0 }, if self.cols.pos(want[1]) + self.cols.size <= room[0] { want[1] } else { 0 }]
+    }
+    /// 고정하기로 한 줄의 수. 정렬하기 전의 차례로 센다.
+    pub fn fixed_rows(&self) -> u32 {
+        match &self.order { None => self.fixed[0], Some(o) => { let n = (self.fixed[0] as usize).min(o.inv.len()); o.inv[..n].iter().filter(|i| **i != u32::MAX).count() as u32 + self.fixed[0] - n as u32 } }
+    }
+    /// 고른 줄보다 위에 있는 줄들을 고정한다. 정렬했더라도 화면에서 위에 있는 수만큼이다.
+    pub fn freeze_at(&self, i: u32, c: u32) -> [u32; 2] {
+        let (mut r, mut n) = (0, 0);
+        while n < i { if self.shown(r).is_some() { n += 1 } r += 1 }
+        [r, c]
+    }
+    /// 파일의 a~b행이 놓인 줄의 처음과 끝
+    pub fn span(&self, a: u32, b: u32) -> Option<[u32; 2]> {
+        if self.order.is_none() { return Some([a, b]) }
+        (a..=b).filter_map(|r| self.shown(r)).fold(None, |t: Option<[u32; 2]>, i| Some(t.map_or([i; 2], |t| [t[0].min(i), t[1].max(i)])))
+    }
+    /// 파일의 행 r이 숨었으면 그다음에 보이는 줄
+    pub fn near(&self, r: u32) -> u32 { (r..=self.ends[0].max(r)).find_map(|r| self.shown(r)).unwrap_or(self.used[0]) }
+
+    // ── 크기와 숨기기 ──
+
+    pub fn size_col(&mut self, new: impl IntoIterator<Item = (u32, f64)>) { self.cols.set(new) }
+    /// 다 바꾼 뒤 `arrange`를 불러야 보인다.
+    pub fn size_row(&mut self, new: impl IntoIterator<Item = (u32, f64)>) { self.high.set(new) }
+    /// 글이 다 보이는 행 높이
+    pub fn tall(&self, r: u32) -> f64 { self.row_at(r).map(|i| self.view(i)).filter(|v| !v.text.is_empty()).map(|v| self.height(self.cols.size(v.c), v.s, v.text)).fold(self.high.size, f64::max) }
+    /// 열마다 가장 넓어 보이는 글 몇 개. 정확한 폭은 화면에서 잰다.
+    pub fn widest(&self, cols: &[u32]) -> BTreeMap<u32, Vec<Wide>> {
+        let mut l: BTreeMap<u32, Vec<Wide>> = cols.iter().map(|c| (*c, vec![])).collect();
+        let (Some(a), Some(b)) = (cols.first(), cols.last()) else { return l };
+        for (i, v) in self.within([0, *a, self.used[0], *b]).filter(|(_, v)| !v.text.is_empty()) {
+            let Some(top) = l.get_mut(&v.c) else { continue };
+            let (r, k) = (self.file(i), self.look(v.s));
+            if self.joint(r, v.c).is_some() { continue }
+            let more = (k.pad[0] + k.pad[1]) as f64 + if self.tables.iter().any(|t| t.at[0] == r && t.has(r, v.c)) { 18.0 } else { 0.0 };
+            for t in v.text.split('\n') {
+                let guess = t.chars().map(|c| if c as u32 > 0x1100 { 1.0 } else { 0.6 }).sum::<f64>() * k.size as f64 + more;
+                if top.len() == 12 && top[11].guess >= guess { continue }
+                top.insert(top.partition_point(|w| w.guess >= guess), Wide { guess, text: t.chars().take(400).collect(), look: v.s, wrap: k.wrap && v.num.is_none(), more });
+                top.truncate(12);
+            }
+        }
+        l
+    }
+    pub fn hide_cols(&mut self, a: u32, b: u32) {
+        let l: Vec<(u32, f64)> = (a..=b).map(|c| (c, self.cols.size(c))).filter(|c| c.1 > 0.0).collect();
+        self.cols.set(l.iter().map(|c| (c.0, 0.0)));
+        self.cols_off.extend(l);
+    }
+    pub fn show_cols(&mut self) { let l = std::mem::take(&mut self.cols_off); self.cols.set(l) }
+    pub fn show_rows(&mut self) { self.rows_off.clear(); for t in &mut self.tables { t.on.clear() } self.arrange() }
+
+    // ── 표 ──
+
+    pub fn table_at(&self, r: u32, c: u32) -> Option<usize> { self.tables.iter().position(|t| t.has(r, c)) }
+
+    /// 엑셀처럼 빈 행과 빈 열로 둘러싸인 덩어리. 첫 행은 머리글이고 그 위의 제목 줄은 뺀다.
+    pub fn region(&self, r: u32, c: u32) -> Option<[u32; 4]> {
+        let end = self.ends;
+        if self.csv.is_some() { return Some([0, 0, end[0], end[1]]) }
+        let [mut a, mut b, mut e, mut f] = [r, c, r, c];
+        let row = |r: u32, b: u32, f: u32| (self.from_at(r, b.saturating_sub(1))..self.row_at(r).end).map(|i| self.view(i)).take_while(|v| v.c <= f + 1).any(|v| !v.text.is_empty());
+        let col = |c: u32, a: u32, e: u32| (a..=e).any(|r| self.full(r, c));
+        if !self.full(r, c) && !row(r, b, f) { return None }
+        loop {
+            let old = [a, b, e, f];
+            while b > 0 && col(b - 1, a, e) { b -= 1 }
+            while f < end[1] && col(f + 1, a, e) { f += 1 }
+            while a > 0 && row(a - 1, b, f) { a -= 1 }
+            while e < end[0] && row(e + 1, b, f) { e += 1 }
+            if old == [a, b, e, f] { break }
+        }
+        let many = |r: u32| (b..=f).filter(|c| self.at(r, *c).is_some_and(|v| !v.text.is_empty())).count();
+        let most = (a..=e.min(a + 9)).map(many).max().unwrap_or(0);
+        if f > b { while a < e && (many(a) as f64) < (most as f64 * 0.6).max(2.0) { a += 1 } }
+        // 바로 아래 붙은 합계 줄은 자료와 섞지 않는다.
+        let total = self.row_at(e).map(|i| self.view(i)).find(|v| !v.text.is_empty()).map(|v| v.text.split_whitespace().collect::<String>().to_lowercase());
+        if e > a + 1 && total.is_some_and(|t| ["합계", "총계", "계", "total"].contains(&t.as_str())) { e -= 1 }
+        // 두 줄 머리글은 아래 줄을 쓴다. 세로로 합친 칸의 이름은 `val`이 찾아 준다.
+        let first = a;
+        for m in self.joined.0.iter().filter(|m| m[0] == first && m[2] - m[0] < 4 && m[2] < e && m[1] >= b && m[3] <= f) { a = a.max(m[2]) }
+        Some([a, b, e, f])
+    }
+    /// 고른 자리의 표. 없으면 둘레를 살펴 새로 만든다. `one`: 한 줄만 골랐으므로 그 줄이 머리글이다.
+    pub fn table(&mut self, r: u32, c: u32, one: bool) -> Result<usize, String> {
+        if let Some(i) = self.table_at(r, c) { return Ok(i) }
+        let good = |g: &[u32; 4]| g[2] > g[0];
+        // 제목이나 빈 칸을 고르고 있으면 시트의 첫 표를 쓴다.
+        let first = || self.rows[..self.rows.len() - 1].iter().take(200).find_map(|(r, _)| { let k = self.row_at(*r).map(|i| self.view(i)).find(|v| !v.text.is_empty())?; self.region(*r, k.c).filter(|g| good(g) && g[3] > g[1]) });
+        let mut at = self.region(r, c).filter(good).or_else(first).ok_or("정렬하거나 거를 표가 없습니다. 표 안의 칸을 고른 뒤 다시 해 주세요.")?;
+        if one && r < at[2] { at[0] = r }
+        if let Some(i) = self.tables.iter().position(|t| t.at[0] <= at[2] && t.at[2] >= at[0] && t.at[1] <= at[3] && t.at[3] >= at[1]) { return Ok(i) }
+        self.tables.push(Table::new(at, vec![], self.ends[0]));
+        Ok(self.tables.len() - 1)
+    }
+    pub fn name(&self, t: usize, c: u32) -> String { self.head_of(self.tables[t].at[0], c) }
+    pub fn head_of(&self, r: u32, c: u32) -> String {
+        let t = self.val(r, c).map_or(String::new(), |v| v.text.split_whitespace().collect::<Vec<_>>().join(" "));
+        if t.is_empty() { format!("{}열", col_name(c)) } else { t }
+    }
+    /// 같은 정렬을 다시 하면 푼다.
+    pub fn sort(&mut self, t: usize, c: u32, down: bool) -> Result<String, String> {
+        let [a, _, e, _] = self.tables[t].at;
+        if let Some(m) = self.joined.0.iter().find(|m| m[2] > m[0] && m[0] <= e && m[2] > a) {
+            return Err(format!("{}{}:{}{} 칸이 여러 행에 걸쳐 병합되어 있어 정렬할 수 없습니다", col_name(m[1]), m[0] + 1, col_name(m[3]), m[2] + 1));
+        }
+        // 행을 통째로 옮기므로 같은 행을 쓰는 다른 표의 정렬은 푼다.
+        for (i, x) in self.tables.iter_mut().enumerate() { if i != t && x.at[0] < e && x.at[2] > a { x.sort = None } }
+        let new = Some((c, down)).filter(|s| self.tables[t].sort != Some(*s));
+        self.tables[t].sort = new;
+        self.arrange();
+        Ok(if new.is_some() { format!("{} {}으로 정렬했습니다", self.name(t, c), if down { "내림차순" } else { "오름차순" }) } else { "정렬을 풀었습니다".into() })
+    }
+    /// 파일에 저장된 필터가 숨긴 행을 보인다.
+    pub fn unhide(&mut self, t: usize) {
+        let t = &mut self.tables[t];
+        if !std::mem::take(&mut t.on).is_empty() { let at = t.at; self.rows_off.retain(|r| *r <= at[0] || *r > at[2]) }
+    }
+    /// 표의 필터와 정렬을 푼다.
+    pub fn wipe(&mut self, t: usize) { self.tables[t].rules.clear(); self.tables[t].sort = None; self.unhide(t) }
+    pub fn dirty(&self) -> bool { self.tables.iter().any(|t| !t.rules.is_empty() || t.sort.is_some() || !t.on.is_empty()) }
+    /// 표에서 지금 보이는 자료 행의 수
+    pub fn left(&self, t: usize) -> usize { let at = self.tables[t].at; (at[0] + 1..=at[2]).filter(|r| self.shown(*r).is_some()).count() }
+
+    // ── 지키기 ──
+
+    pub fn keep(&self, first: &Kept) -> Kept { Kept { tables: self.tables.clone(), rows_off: self.rows_off.clone(), cols_off: self.cols_off.clone(), same: [self.rows_off == first.rows_off, self.cols_off == first.cols_off] } }
+    pub fn first(&self) -> Kept { Kept { tables: vec![], rows_off: self.rows_off.clone(), cols_off: self.cols_off.clone(), same: [true; 2] } }
+    pub fn back(&mut self, k: &Kept) {
+        // 파일이 바뀌었을 수 있으므로 손대지 않은 것은 파일을 따른다.
+        if !k.same[0] { self.rows_off = k.rows_off.iter().copied().filter(|r| *r < 1 << 20).collect() }
+        if !k.same[1] { self.show_cols(); for c in k.cols_off.keys() { self.hide_cols(*c, *c) } }
+        let end = self.ends[0];
+        self.tables = k.tables.iter().filter(|t| t.at[0] < end).map(|t| Table { at: [t.at[0], t.at[1], if t.full { end } else { t.at[2].min(end) }, t.at[3]], ..t.clone() }).collect();
+        self.arrange();
+    }
+
+    // ── 셈 ──
+
+    pub fn tally(&self, at: [u32; 4]) -> Tally {
+        let mut t = Tally { all: 0, n: 0, sum: 0.0, lo: f64::INFINITY, hi: f64::NEG_INFINITY, kind: None };
+        let mut same = true;
+        for (_, v) in self.within(at).filter(|(_, v)| !v.text.is_empty() && self.cols.size(v.c) > 0.0) {
+            t.all += 1;
+            let Some(n) = v.num else { continue };
+            (t.n, t.sum, t.lo, t.hi) = (t.n + 1, t.sum + n, t.lo.min(n), t.hi.max(n));
+            let f = self.fmts.get(v.st).copied().unwrap_or(0);
+            match t.kind { None => t.kind = Some((v.st, f)), Some((_, k)) => same &= k == f }
+        }
+        if !same { t.kind = None }
+        t
+    }
+    /// 열 하나의 요약: 이름과 [이름, 값]. 걸러진 표에서는 보이는 행만 센다.
+    #[allow(clippy::type_complexity)]
+    pub fn summary(&self, r: u32, c: u32) -> Option<(String, Vec<(String, String)>, Vec<(String, String)>)> {
+        let at = self.table_at(r, c).map(|t| self.tables[t].at).or_else(|| self.region(r, c))?;
+        let (mut all, mut nums, mut blank, mut n) = (HashMap::<&str, usize>::new(), vec![], 0usize, 0usize);
+        let mut dated = false;
+        for r in (at[0] + 1..=at[2]).filter(|r| self.shown(*r).is_some()) {
+            let Some(v) = self.val(r, c).filter(|v| !v.text.is_empty()) else { blank += 1; continue };
+            n += 1;
+            *all.entry(v.text).or_default() += 1;
+            if let Some(x) = v.num { nums.push(x); dated |= self.fmts.get(v.st).is_some_and(|f| *f < 0) }
+        }
+        let num = |n: usize| crate::view::number(n as f64);
+        let mut l = vec![("값이 있는 칸".into(), num(n)), ("빈 칸".into(), num(blank)), ("서로 다른 값".into(), num(all.len()))];
+        nums.sort_by(f64::total_cmp);
+        if !nums.is_empty() && !dated {
+            let h = nums.len() / 2;
+            l.push(("중앙값".into(), crate::view::number(if nums.len() % 2 == 1 { nums[h] } else { (nums[h - 1] + nums[h]) / 2.0 })));
+        }
+        let mut top: Vec<(&str, usize)> = all.into_iter().filter(|x| x.1 > 1).collect();
+        top.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+        let top = top.into_iter().take(5).map(|(t, k)| (t.chars().take(80).collect(), format!("{}개 ({}%)", num(k), crate::view::number((k as f64 / n.max(1) as f64 * 1000.0).round() / 10.0)))).collect();
+        Some((self.head_of(at[0], c), l, top))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::*;
+    use super::Term;
+
+    /// 줄마다의 글을 탭으로 나눠 적은 시트
+    fn sheet(rows: &[&str], more: &str) -> Sheet {
+        let cell = |c: usize, t: &str| match t.replace(',', "").parse::<f64>() { Ok(n) => format!("[{c},0,\"{t}\",1,{n}]"), _ => format!("[{c},0,\"{t}\",0]") };
+        let all: Vec<Vec<&str>> = rows.iter().map(|r| r.split('|').collect()).collect();
+        let body: Vec<String> = all.iter().enumerate().map(|(r, l)| format!("[{r},[{}]]", l.iter().enumerate().filter(|t| !t.1.is_empty()).map(|(c, t)| cell(c, t)).collect::<Vec<_>>().join(","))).collect();
+        let head = format!("{{\"defW\":60,\"defH\":20,\"grid\":true,\"maxR\":{},\"maxC\":{}{more}}}", rows.len() - 1, all.iter().map(Vec::len).max().unwrap() - 1);
+        Sheet::parse(format!("{head}\n[{}]", body.join(",")).as_bytes(), &[Look::default()]).unwrap()
+    }
+    fn col(s: &Sheet, c: u32) -> Vec<&str> { (0..=s.used[0]).map(|i| s.cell(i, c).map_or("", |v| v.text)).collect() }
+
+    #[test]
+    fn sorts_and_filters() {
+        let mut s = sheet(&["매출", "지점|금액", "나|30", "가|1,200", "apple|", "가|5", "합계|1,235"], "");
+        assert_eq!(s.region(3, 1), Some([1, 0, 5, 1]));
+        let t = s.table(3, 1, false).unwrap();
+        assert_eq!(s.sort(t, 1, false).unwrap(), "금액 오름차순으로 정렬했습니다");
+        assert_eq!(col(&s, 0), ["매출", "지점", "가", "나", "가", "apple", "합계"]);
+        assert_eq!((s.file(2), s.shown(2), s.shown(9), s.file(9)), (5, Some(3), Some(9), 9));
+        s.sort(t, 0, true).unwrap();
+        assert_eq!(col(&s, 0), ["매출", "지점", "apple", "나", "가", "가", "합계"]);
+        assert_eq!(s.sort(t, 0, true).unwrap(), "정렬을 풀었습니다");
+        // 거르면 줄이 줄고, 합계 줄은 바로 아래로 온다.
+        s.tables[t].rules.insert(0, Rule { set: Some(["가".to_string()].into()), ..Rule::default() });
+        s.arrange();
+        assert_eq!((col(&s, 1), s.left(t), s.shown(2), s.near(2)), (vec!["", "금액", "1,200", "5", "1,235"], 2, None, 2));
+        assert_eq!(s.copy([2, 0, 3, 1], Some(1)), "지점\t금액\n가\t1,200\n가\t5");
+        assert_eq!(s.find("가"), [(2, 0), (3, 0)]);
+        let more = s.term("100", false);
+        s.tables[t].rules.insert(1, Rule { op: Some((Op::Gt, more, Term::default())), ..Rule::default() });
+        s.arrange();
+        assert_eq!(s.left(t), 1);
+        // 시트를 다녀와도 그대로다.
+        let first = sheet(&["매출", "지점|금액", "나|30", "가|1,200", "apple|", "가|5", "합계|1,235"], "");
+        let mut again = first.clone();
+        again.back(&s.keep(&first.first()));
+        assert_eq!(col(&again, 1), col(&s, 1));
+        s.wipe(t);
+        s.arrange();
+        assert!(s.used[0] == 6 && !s.dirty());
+    }
+
+    #[test]
+    fn hides_freezes_and_joins() {
+        let mut s = sheet(&["a|b|c", "1|2|3", "4|5|6", "7|8|9"], ",\"cols\":[[1,1,0,0,70]],\"hidden\":[[2,30]],\"heights\":[[2,0]],\"merges\":[[1,2,3,2]],\"freeze\":[3,0],\"tables\":[{\"at\":[0,0,3,2],\"on\":[0]}]");
+        assert_eq!((col(&s, 0), s.freeze, s.merges.clone(), s.lines.pos(3)), (vec!["a", "1", "7"], [2, 0], vec![[1, 2, 2, 2]], 60.0));
+        assert_eq!((s.cols.pos(3), s.copy([0, 0, 1, 2], None)), (120.0, "a\tc\n1\t3".into()));
+        assert!(s.sort(0, 0, false).unwrap_err().starts_with("C2:C4"));
+        // 합친 칸의 첫 행이 숨어도 값은 보인다.
+        s.rows_off = [1].into();
+        s.arrange();
+        assert_eq!((s.merges[0], s.base(2, 2), s.at(1, 2).unwrap().text), ([1, 2, 2, 2], (1, 2), "3"));
+        s.show_cols();
+        s.show_rows();
+        assert_eq!((s.cols.size(1), s.lines.size(2), s.used, s.freeze), (70.0, 30.0, [3, 2], [3, 0]));
+        assert_eq!((s.held([500.0, 100.0]), s.held([500.0, 130.0]), s.freeze_at(2, 1)), ([0, 0], [3, 0], [2, 1]));
+    }
+
+    #[test]
+    fn reads_addresses_and_dates() {
+        assert_eq!(address("'1월 ''매출'''!$b$12:C20"), Some((Some("1월 '매출'".into()), 11, 1)));
+        assert_eq!([address("AB3"), address("3"), address("ABCD1"), address("B0"), address("매출")], [Some((None, 2, 27)), None, None, None, None]);
+        assert_eq!([super::day("2024-03-01"), super::day("2024. 3. 1."), super::day("2024/03/01 12:00"), super::day("2024-13-01"), super::day("12.5")], [Some(45352.0), Some(45352.0), Some(45352.5), None, None]);
+        let s = sheet(&["날짜|비율", "2024-03-01|5%"], ",\"csv\":{\"enc\":\"UTF-8\",\"sep\":\",\",\"rows\":2,\"cols\":2}");
+        assert_eq!((s.num(&s.at(1, 0).unwrap()), s.num(&s.at(1, 1).unwrap()), s.fixed), (Some(45352.0), Some(0.05), [1, 0]));
+        let mut l = vec!["b", "가", "A", "漢", "2", "a", "나", "-"];
+        super::by_text(&mut l);
+        assert_eq!(l, ["-", "2", "가", "나", "漢", "a", "A", "b"]);
+    }
+}

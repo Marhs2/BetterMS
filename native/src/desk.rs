@@ -55,13 +55,14 @@ impl Shell {
         ];
         if let Some(v) = self.now() {
             l.extend(v.read(cx).commands(v, cx));
+            if v.read(cx).is_book() { l.push(Cmd::new("칸으로 이동", "Ctrl+G", act(&me, |s, w, cx| s.ask_page(w, cx))).of("이동")) }
             if let Some((_, unit)) = v.read(cx).jumps() { l.push(Cmd::new(format!("{unit}{} 이동", if unit == "슬라이드" { "로" } else if unit == "줄" { "로" } else { "으로" }), "Ctrl+G", act(&me, |s, w, cx| s.ask_page(w, cx))).of("이동")) }
         }
         l.push(Cmd::new("검색", "Ctrl+K", act(&me, |s, w, cx| s.palette(w, cx))).of("도움"));
         l.push(Cmd::new("단축키 보기", "F1", act(&me, |s, w, cx| s.help(w, cx))).of("도움"));
         l.push(Cmd::new("설정", "Ctrl+,", act(&me, |s, w, cx| s.settings(w, cx))).of("도움"));
         // 같은 묶음끼리 모은다.
-        let order = ["파일", "탭", "보기", "이동", "이 문서", "발표", "도움"];
+        let order = ["파일", "탭", "보기", "이동", "이 문서", "시트", "발표", "도움"];
         l.sort_by_key(|c| order.iter().position(|g| *g == c.group));
         l
     }
@@ -174,6 +175,11 @@ impl Shell {
     }
 
     pub fn ask_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(v) = self.now().filter(|v| v.read(cx).is_book()).cloned() {
+            let go = move |t: String, w: &mut Window, cx: &mut gpui::App| v.update(cx, |v, cx| v.go_text(&t, w, cx));
+            self.panel(Kind::Ask(Rc::new(go)), "칸으로 이동", "B12 또는 시트이름!C3", window, cx);
+            return;
+        }
         let Some((v, (n, unit))) = self.now().and_then(|v| Some((v.clone(), v.read(cx).jumps()?))) else { return };
         let go = move |t: String, _: &mut Window, cx: &mut gpui::App| { let d: String = t.chars().filter(|c| c.is_ascii_digit()).collect(); if let Ok(i) = d.parse::<usize>() { v.update(cx, |v, cx| v.jump(i.saturating_sub(1), cx)) } };
         self.panel(Kind::Ask(Rc::new(go)), match unit { "쪽" => "쪽으로 이동", "줄" => "줄로 이동", _ => "슬라이드로 이동" }, &format!("1~{n}"), window, cx);
@@ -182,7 +188,7 @@ impl Shell {
     pub fn help(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut l: Vec<Entry> = self.commands(cx).into_iter().filter(|c| !c.key.is_empty()).map(|c| Entry { cmd: c, sub: String::new(), plus: 0, more: false }).collect();
         // 목록에는 없지만 알려 줄 만한 것
-        for (g, name, key) in [("탭", "1~8번째 탭, 마지막 탭", "Ctrl+1~9"), ("보기", "확대와 축소", "Ctrl+휠"), ("시트", "글이 있는 칸의 끝으로", "Ctrl+화살표"), ("시트", "범위 넓혀 고르기", "Shift+화살표"), ("시트", "모두 고르기", "Ctrl+A"), ("시트", "복사", "Ctrl+C"), ("이 문서", "그림: 창에 맞춤과 실제 크기", "두 번 누르기"), ("이 문서", "그림: 폴더의 앞뒤 그림", "←/→"), ("이 문서", "그림: 확대와 축소", "휠")] {
+        for (g, name, key) in [("탭", "1~8번째 탭, 마지막 탭", "Ctrl+1~9"), ("보기", "확대와 축소", "Ctrl+휠"), ("시트", "글이 있는 칸의 끝으로", "Ctrl+화살표"), ("시트", "범위 넓혀 고르기", "Shift+화살표"), ("시트", "모두 고르기", "Ctrl+A"), ("시트", "복사", "Ctrl+C"), ("시트", "행을 목록으로 보기", "Space"), ("시트", "열 전체, 행 전체 고르기", "Ctrl+Space Shift+Space"), ("이 문서", "그림: 창에 맞춤과 실제 크기", "두 번 누르기"), ("이 문서", "그림: 폴더의 앞뒤 그림", "←/→"), ("이 문서", "그림: 확대와 축소", "휠")] {
             l.push(Entry { cmd: Cmd { key, ..Cmd::head(name) }.of(g), sub: String::new(), plus: 0, more: false });
         }
         let order = ["파일", "탭", "보기", "이동", "이 문서", "시트", "발표", "도움"];

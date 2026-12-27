@@ -2,6 +2,7 @@
 
 use jiff::{civil::Weekday, tz::TimeZone, Timestamp, Zoned};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// 고정하지 않은 것을 남기는 개수. 지금 앱과 같다.
@@ -13,7 +14,12 @@ pub struct Doc { pub path: String, /** 마지막으로 연 때(ms) */ pub t: i64
 /// 문서에서 보던 자리
 #[derive(Clone, Default, Serialize, Deserialize, PartialEq, Debug)]
 #[serde(default)]
-pub struct Place { pub tab: String, pub zoom: f64, pub scroll: [f64; 2], pub sel: [u32; 4], pub text: [u32; 2], /** 텍스트에서 맨 위에 보이던 글자. 창의 폭이 달라져도 찾아간다. */ pub top: u32 }
+pub struct Place { pub tab: String, pub zoom: f64, pub scroll: [f64; 2], pub sel: [u32; 4], pub text: [u32; 2], /** 텍스트에서 맨 위에 보이던 글자. 창의 폭이 달라져도 찾아간다. */ pub top: u32, /** 시트마다 바꾼 것 */ #[serde(skip_serializing_if = "BTreeMap::is_empty")] pub sheets: BTreeMap<String, Mine>, /** CSV를 읽는 인코딩과 구분자 */ pub read: [String; 2] }
+
+/// 시트 하나에서 바꾼 것: 열 너비, 행 높이, 틀 고정(파일의 행과 열)
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq, Debug)]
+#[serde(default)]
+pub struct Mine { pub w: BTreeMap<u32, f64>, pub h: BTreeMap<u32, f64>, pub fz: Option<[u32; 2]> }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Recent {

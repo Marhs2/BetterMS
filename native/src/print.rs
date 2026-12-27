@@ -46,14 +46,15 @@ fn split(s: &Sheet) -> Result<(Vec<Part>, [f32; 2]), String> {
     let used = s.inked().ok_or("인쇄할 내용이 없습니다.")?;
     // 합친 칸이 마지막 칸에서 시작하면 끝까지 넣는다.
     let used = s.merges.iter().filter(|m| m[0] <= used[0] && m[1] <= used[1]).fold(used, |u, m| [u[0].max(m[2]), u[1].max(m[3])]);
-    let areas: Vec<[u32; 4]> = if s.page.area.is_empty() { vec![[0, 0, used[0], used[1]]] } else { s.page.area.iter().map(|a| [a[0], a[1], a[2].min(used[0].max(a[0])), a[3].min(used[1].max(a[1]))]).collect() };
+    let areas: Vec<[u32; 4]> = if s.page.area.is_empty() { vec![[0, 0, used[0], used[1]]] } else { s.page.area.iter().filter_map(|a| { let [r, e] = s.span(a[0], a[2].min(s.ends[0].max(a[0])))?; Some([r, a[1], e.min(used[0].max(r)), a[3].min(used[1].max(a[1]))]) }).collect() };
     let wide = |a: &[u32; 4]| s.cols.pos(a[3] + 1) - s.cols.pos(a[1]);
     let size = PAPERS.iter().find(|p| p.0 == s.page.paper).unwrap_or(&PAPERS[0]).1.map(|n| n * MM);
     let side = s.page.wide.unwrap_or_else(|| areas.iter().map(wide).fold(0.0, f64::max) > size[0] as f64 * 1.25);
     let [w, h] = if side { [size[1], size[0]] } else { size };
     let [top, right, bottom, left] = s.page.margin.map(|n| n * 96.0);
     let (room, high) = ((w as f64 - left - right - 2.0).max(50.0), (h as f64 - top - bottom).max(50.0));
-    let titles = s.page.titles.or((s.freeze[0] > 0).then(|| [0, s.freeze[0] - 1]));
+    // 화면에서 거르고 정렬한 그대로 찍는다.
+    let titles = s.page.titles.and_then(|t| s.span(t[0], t[1])).or((s.fixed[0] > 0).then(|| s.fixed_rows()).filter(|n| *n > 0).map(|n| [0, n - 1])).or(s.tables.first().and_then(|t| s.shown(t.at[0])).map(|r| [r, r]));
     let mut parts = vec![];
     for a in areas {
         let zoom = (room / wide(&a).max(1.0)).min(1.0);
@@ -127,7 +128,7 @@ impl Job {
             What::Book(s) => {
                 let p = &self.parts[i];
                 let [top, _, _, left] = s.page.margin.map(|n| n * 96.0);
-                let v = Frame { zoom: p.zoom, scroll: [0.0; 2], sel: [0; 4], ring: [0.0; 4], theme: theme("xlsx", false) };
+                let v = Frame { zoom: p.zoom, scroll: [0.0; 2], sel: [0; 4], ring: [0.0; 4], cross: None, theme: theme("xlsx", false) };
                 let mut y = top;
                 for rows in [p.head.clone(), p.rows.clone()] {
                     if rows.is_empty() { continue }
@@ -290,9 +291,9 @@ mod tests {
         let p = std::env::temp_dir().join(format!("betterms-print-{}.csv", std::process::id()));
         std::fs::write(&p, csv).unwrap();
         let m = crate::sheet::meta(&crate::sheet::ask("/api/open", serde_json::json!({ "path": p })).unwrap()).unwrap();
-        let mut s = Sheet::load(&m, 0).unwrap();
+        let mut s = Sheet::load(&m, 0, &Default::default()).unwrap();
         std::fs::remove_file(&p).unwrap();
-        s.freeze = [1, 0];
+        s.fixed = [1, 0];
         let (parts, [w, h]) = split(&s).unwrap();
         let high = (h - 96.0) as f64;
         assert!(w < h && parts.len() > 2 && parts[0].head.is_empty() && parts[1].head == (0..1));
