@@ -1,6 +1,6 @@
 """발표 화면에서 영상이 정말 움직이는지 화면의 점으로, 복사한 표에 서식이 있는지 클립보드로 확인한다. Windows CI에서만 돌린다: python play.py 시제품.exe
 준비: pip install psutil pillow pypdf"""
-import base64, ctypes, io, os, subprocess, sys, tempfile, time, zipfile
+import ctypes, os, subprocess, sys, tempfile, time, zipfile
 from PIL import ImageChops, ImageGrab, ImageStat
 from bench import OUT, SAMPLES, keys, run
 
@@ -42,18 +42,14 @@ def watch(_):
         for f in (2, 4):
             ctypes.windll.user32.mouse_event(f, 0, 0, 0, 0)
         shots = []
-        for _ in range(8):
+        # 소리 장치가 없으면 Windows가 장치를 찾느라 2초쯤 늦게 시작한다.
+        for _ in range(30):
             time.sleep(0.2)
             shots.append(ImageGrab.grab(box))
         far = lambda a, b: sum(ImageStat.Stat(ImageChops.difference(a.convert("RGB"), b.convert("RGB"))).mean) / 3
         steps = [far(a, b) for a, b in zip(shots, shots[1:])]
         moved[name] = sum(s > 0.05 for s in steps)
-        shot = ImageGrab.grab()
-        shot.save(f"{OUT}/play-{name}.png")
-        # 로그만 보고도 무엇이 보였는지 알 수 있게 작은 그림을 남긴다.
-        small = io.BytesIO()
-        shot.convert("RGB").resize((400, 400 * H // W)).save(small, "WEBP", quality=50)
-        print(f"그림: {name} {base64.b64encode(small.getvalue()).decode()}", flush=True)
+        ImageGrab.grab().save(f"{OUT}/play-{name}.png")
         print(f"재생: {name} 처음 그림과 다른 정도 {far(still, shots[2]):.1f}, 0.2초마다 바뀐 정도 {' '.join(f'{s:.2f}' for s in steps)}", flush=True)
 
 
@@ -80,6 +76,8 @@ if __name__ == "__main__":
         with open(os.path.join(d, "log"), "w+b") as log:
             run(os.path.abspath(sys.argv[1]), film(d), "play", watch, log)
             log.seek(0)
-            print("재생: 앱이 남긴 말", log.read().decode("utf-8", "replace").split("\n"), flush=True)
+            said = log.read().decode("utf-8", "replace").strip()
+            print("재생: 앱이 남긴 말", said, flush=True)
     run(os.path.abspath(sys.argv[1]), os.path.join(SAMPLES, "매출.xlsx"), "copy", copy)
-    sys.exit("<table" not in copied[0] or "지점" not in copied[1] or any(n < 2 for n in moved.values()) or len(moved) < 3)
+    # 2초짜리라 0.2초마다 아홉 번쯤 바뀐다. 0xc00d36fa는 소리를 낼 장치가 없다는 뜻이고, CI에는 장치가 없다.
+    sys.exit("<table" not in copied[0] or "지점" not in copied[1] or moved["MP4"] < 6 or moved["WMV"] < 6 or (moved["WAV"] < 6 and "0xc00d36fa" not in said))

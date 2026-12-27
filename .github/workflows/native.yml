@@ -57,7 +57,6 @@ jobs:
           (New-Object -ComObject WScript.Network).SetDefaultPrinter("Microsoft Print to PDF")
           python native/print.py native/target/release/betterms-native.exe
       - name: 영상과 소리, 복사 확인
-        continue-on-error: true
         shell: pwsh
         run: |
           # Server에는 영상을 푸는 것이 빠져 있고, 소리를 낼 장치가 없다.
