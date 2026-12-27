@@ -174,8 +174,12 @@ pub fn paint(d: &Doc, s: Sight, t: Theme, sel: [u32; 2], hits: &[(u32, u32)], on
         let c = d.corner(p, s, wide);
         let (left, top) = (snap(ox + c[0] as f32), snap(oy + c[1] as f32));
         let sheet = area(left, top, p.w * z, p.h * z);
+        use crate::probe::on as try_;
         window.paint_quad(fill(sheet, rgba(0xffffffff)));
-        window.paint_quad(outline(sheet, rgba(t.ink & !0xff | 0x26), BorderStyle::Solid));
+        if try_('o') {
+            let (w, h, n, ink) = (p.w * z, p.h * z, 1.0 / sf, rgba(t.ink & !0xff | 0x26));
+            for q in [area(left, top, w, n), area(left, top + h - n, w, n), area(left, top, n, h), area(left + w - n, top, n, h)] { window.paint_quad(fill(q, ink)) }
+        } else { window.paint_quad(outline(sheet, rgba(t.ink & !0xff | 0x26), BorderStyle::Solid)) }
         // 종이 밖으로 나간 것은 보이지 않는다.
         window.with_content_mask(Some(gpui::ContentMask { bounds: sheet }), |window| for s in &p.slices {
             let k = &d.canvases[s.canvas as usize];
@@ -220,6 +224,7 @@ pub fn paint(d: &Doc, s: Sight, t: Theme, sel: [u32; 2], hits: &[(u32, u32)], on
                 let Some(i) = shots.get(&p.src).and_then(|i| i.image.clone()) else { continue };
                 // 화면의 점에 딱 맞춰야 글자가 번지지 않는다.
                 let mut put = |x: f32, y: f32, w: f32, h: f32, i| { let at = area(snap(sx + x * z), snap(sy + y * z), snap(w * z), snap(h * z)); let _ = window.paint_image(at, at, Default::default(), i, 0, false); };
+                if try_('n') { continue }
                 put(p.x, p.y, p.w, p.h, i);
                 if let Some((t, i)) = shots.get(&(p.src | SHARP)).and_then(|t| Some((t, t.image.clone()?))) { put(t.at[0], t.at[1], t.at[2], t.at[3], i) }
             }

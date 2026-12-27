@@ -21,6 +21,15 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// 임시 계측
+pub mod probe {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    pub static N: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+    pub fn add(i: usize, t: std::time::Instant) { N[i].fetch_add(t.elapsed().as_micros() as u64, Relaxed); }
+    pub fn on(c: char) -> bool { static T: std::sync::OnceLock<String> = std::sync::OnceLock::new(); T.get_or_init(|| std::env::var("TRY").unwrap_or_default()).contains(c) }
+    pub fn start() { if let Ok(p) = std::env::var("STATS") { std::thread::spawn(move || loop { let _ = std::fs::write(&p, N.each_ref().map(|n| n.load(Relaxed).to_string()).join(" ")); std::thread::sleep(std::time::Duration::from_millis(50)) }); } }
+}
+
 /// 끌고 있는 것
 #[derive(Clone, Copy, PartialEq)]
 enum Drag { None, Cells, Cols, Rows, Text, Bar(usize, f64) }
@@ -647,9 +656,11 @@ impl Shell {
             let less = if d.pdf.is_some() && k & paper::SHARP == 0 { (BIG / (w.max(h) * scale)).min(1.0) } else { 1.0 };
             let n = [w, h].map(|n| gpui::DevicePixels((n * scale * less).round().clamp(1.0, if d.pdf.is_some() { 8192.0 } else { 4096.0 }) as i32));
             let work = cx.background_spawn(async move {
+                let from = Instant::now(); let r = (|| {
                 if let Some(p) = &d.pdf { return pdf::paint(p, (k & !paper::SHARP) as usize, area, n.map(|n| n.0 as u16)).map(Arc::new) }
                 let tree = svg.parse_svg(d.svg(k).as_bytes()).ok()?;
                 svg.render_parsed(&tree, gpui::SvgSize::ExactSize(size(n[0], n[1]))).ok()
+                })(); probe::add(3, from); r
             });
             shot.job = cx.spawn_in(window, async move |me, cx| {
                 let image = work.await;
@@ -672,7 +683,9 @@ impl Shell {
         let draw = canvas(move |b, _, cx| me.update(cx, |s, cx| if s.area != b { s.area = b; cx.notify() }), move |mut b, _, window, cx| {
             window.with_content_mask(Some(gpui::ContentMask { bounds: b }), |window| {
                 b.origin.y += px((slide * 60.0) as f32);
+                let from = Instant::now();
                 paper::paint(&doc, sight, t, sel, &hits, on, &shots.borrow(), b, window, cx);
+                probe::add(2, from);
             });
         });
         self.stage(draw, cx).bg(rgba(self.theme().desk))
@@ -718,6 +731,7 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        probe::N[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if self.tick() { window.request_animation_frame() }
         let t = self.theme();
         let root = div().id("root").size_full().flex().flex_col().bg(rgba(t.desk)).font_family(FONT).text_size(px(14.0)).text_color(rgba(t.ink))
@@ -739,6 +753,7 @@ impl Render for Shell {
 }
 
 fn main() {
+    probe::start();
     gpui_platform::application().run(|cx: &mut App| {
         cx.on_window_closed(|cx, _| if cx.windows().is_empty() { cx.quit() }).detach();
         let options = WindowOptions {
