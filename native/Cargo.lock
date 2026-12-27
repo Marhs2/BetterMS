@@ -653,6 +653,7 @@ dependencies = [
  "gpui_platform",
  "hayro",
  "image",
+ "jiff",
  "serde",
  "serde_json",
  "unicode-bidi",

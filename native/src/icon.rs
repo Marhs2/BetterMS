@@ -1,0 +1,82 @@
+//! 파일 그림과 작은 그림, 처음 화면의 종이 세 장. 모양은 지금 앱(ui/index.html, ui/app.css)과 같다.
+
+use gpui::{canvas, img, point, prelude::*, px, rgba, Image, ImageFormat, Img, PathBuilder};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::Arc;
+
+thread_local!(static MADE: RefCell<HashMap<(&'static str, u32), Arc<Image>>> = Default::default());
+
+/// 16×16 자리에 그린 선 그림
+pub fn line(name: &'static str, color: u32, w: f32) -> Img {
+    let d = match name {
+        "x" => "M4 4l8 8M12 4l-8 8",
+        "plus" => "M8 3v10M3 8h10",
+        "pin" | "pinned" => "M5.5 2.5h5M6.3 2.5v4L4 9.5h8L9.7 6.5v-4M8 9.5v4.2",
+        _ => "",
+    };
+    make(name, color, || format!("<svg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 16 16'><path d='{d}' fill='{}' fill-opacity='.35' stroke='#{:06x}' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/></svg>", if name == "pinned" { format!("#{:06x}", color >> 8) } else { "none".into() }, color >> 8)).w(px(w)).h(px(w))
+}
+
+/// 문서 종류를 나타내는 그림. 높이는 너비의 1.2배.
+pub fn file(kind: &'static str, w: f32) -> Img {
+    let (color, d) = match kind {
+        "docx" => (0x1f5fd0ff, "<path d='M5 10h10M5 14h10M5 18h6'/>"),
+        "xlsx" => (0x0e7a48ff, "<path d='M5 10h10v9H5zM5 14.5h10M10 10v9'/>"),
+        "pptx" => (0xc4461dff, "<path d='M4.5 10h11v7h-11zM10 17v3'/>"),
+        "hwp" => (0x0a6f9eff, "<path d='M6 9.5h8M10 7.5v2M5 20h10M10 17v3'/><circle cx='10' cy='14.2' r='2.4'/>"),
+        "pdf" => (0xb0213bff, "<path d='M6 19v-8h4a2.5 2.5 0 0 1 0 5H6'/>"),
+        "image" => (0x0f7480ff, "<path d='M4 19l4-6 3 4 2-2 3 4zM12.5 10.5h.01'/>"),
+        _ => (0x56606fff, "<path d='M5 11h10M10 11v8'/>"),
+    };
+    make(kind, color, || format!("<svg xmlns='http://www.w3.org/2000/svg' width='40' height='48' viewBox='0 0 20 24'><path fill='#{:06x}' d='M2 1h11l5 5v16a1 1 0 0 1-1 1H2a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1z'/><g fill='none' stroke='#fff' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'>{d}</g></svg>", color >> 8)).w(px(w)).h(px(w * 1.2))
+}
+
+fn make(name: &'static str, color: u32, svg: impl FnOnce() -> String) -> Img {
+    img(MADE.with_borrow_mut(|m| m.entry((name, color)).or_insert_with(|| Arc::new(Image::from_bytes(ImageFormat::Svg, svg().into_bytes()))).clone())).flex_none()
+}
+
+/// 종이의 자리: [기울기(도), 오른쪽, 아래, 크기]. 가만히 있을 때, 가리킬 때, 파일을 끌어 올 때
+const PLACES: [[[f32; 4]; 3]; 3] = [
+    [[-13.0, -30.0, 0.0, 1.0], [-18.0, -42.0, -8.0, 1.0], [-24.0, -56.0, -34.0, 1.0]],
+    [[13.0, 30.0, 0.0, 1.0], [18.0, 42.0, -8.0, 1.0], [24.0, 56.0, -34.0, 1.0]],
+    [[0.0, 0.0, -9.0, 1.0], [0.0, 0.0, -19.0, 1.0], [0.0, 0.0, -46.0, 1.05]],
+];
+
+/// 종이 한 장(126×166)에 그린 것: [왼쪽, 위, 너비, 높이], 색
+fn marks(sheet: usize) -> Vec<([f32; 4], u32)> {
+    match sheet {
+        0 => {
+            let grid = (0..5).map(|i| ([15.0 + i as f32 * 24.0, 22.0, 1.0, 128.0], 0xb9d3c6ff)).chain((0..9).map(|i| ([15.0, 22.0 + i as f32 * 16.0, 96.0, 1.0], 0xb9d3c6ff)));
+            [([0.0, 0.0, 126.0, 6.0], 0x0e7a48ff), ([15.0, 22.0, 96.0, 16.0], 0x0e7a4833)].into_iter().chain(grid).chain([([110.0, 22.0, 1.0, 128.0], 0xb9d3c6ff)]).collect()
+        }
+        1 => [(0.0, 0.34, 0xc4461dff), (0.26, 0.58, 0xe08b6cff), (0.52, 0.46, 0xc4461dff), (0.82, 0.78, 0xe08b6cff)].map(|(x, h, c)| ([15.0 + x * 96.0, 22.0 + 128.0 * (1.0 - h), 17.0, 128.0 * h], c)).into_iter().chain([([0.0, 0.0, 126.0, 6.0], 0xc4461dff)]).collect(),
+        _ => (0..5).map(|i| ([15.0, 46.0 + i as f32 * 13.0, 96.0, 4.0], 0xcfd6e2ff)).chain([([0.0, 0.0, 126.0, 6.0], 0x1f5fd0ff), ([15.0, 22.0, 56.0, 9.0], 0x1f5fd0ff), ([15.0, 124.0, 61.0, 4.0], 0xcfd6e2ff)]).collect(),
+    }
+}
+
+/// 종이 세 장. `open`은 0(모음)~1(가리킴)~2(끌어 옴)만큼 벌어지고, `k`배로 그린다.
+pub fn fan(open: f32, k: f32) -> impl IntoElement {
+    canvas(|_, _, _| (), move |b, _, window, _| {
+        for (i, place) in PLACES.iter().enumerate() {
+            let at = (open.clamp(0.0, 1.999)) as usize;
+            let [turn, dx, dy, big] = std::array::from_fn(|n| place[at][n] + (place[at + 1][n] - place[at][n]) * (open - at as f32));
+            let (sin, cos) = turn.to_radians().sin_cos();
+            // 종이 아래 한 점을 가운데로 돌린다.
+            let spot = |x: f32, y: f32| {
+                let (x, y) = ((x - 63.0) * big + dx, (y - 215.8) * big + dy);
+                point(b.origin.x + px((125.0 + x * cos - y * sin) * k), b.origin.y + px((237.8 + x * sin + y * cos) * k))
+            };
+            // 모서리마다 세 점으로 둥글린다.
+            let mut shape = |[x, y, w, h]: [f32; 4], r: f32, color: u32| {
+                let mut p = PathBuilder::fill();
+                let round = [(x + r, y + r, 180.0f32), (x + w - r, y + r, 270.0), (x + w - r, y + h - r, 0.0), (x + r, y + h - r, 90.0)].into_iter().flat_map(|(cx, cy, from)| [0.0, 30.0, 60.0, 90.0].map(|a| { let (s, c) = (from + a).to_radians().sin_cos(); spot(cx + r * c, cy + r * s) }));
+                p.add_polygon(&round.collect::<Vec<_>>(), true);
+                if let Ok(p) = p.build() { window.paint_path(p, rgba(color)) }
+            };
+            for n in 0..6 { let n = n as f32 * 2.6; shape([-n + 3.0, 4.0 - n + 3.0, 120.0 + n * 2.0, 162.0 + n * 2.0], 4.0 + n, 0x1a1f2809) }
+            shape([0.0, 0.0, 126.0, 166.0], 3.5, 0xffffffff);
+            for (a, c) in marks(i) { shape(a, if a[1] == 0.0 { 2.0 } else { 0.1 }, c) }
+        }
+    }).w(px(250.0 * k)).h(px(188.0 * k)).flex_none()
+}

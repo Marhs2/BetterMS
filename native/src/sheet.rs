@@ -173,8 +173,8 @@ pub struct Sheet {
 
 fn cut(rows: u64, cols: u64) -> String {
     match (rows > 1 << 20, cols > 1 << 14) {
-        (true, _) => format!("{}행 중 1,048,576행까지만 표시", crate::number(rows as f64)),
-        (_, true) => format!("{}열 중 16,384열까지만 표시", crate::number(cols as f64)),
+        (true, _) => format!("{}행 중 1,048,576행까지만 표시", crate::view::number(rows as f64)),
+        (_, true) => format!("{}열 중 16,384열까지만 표시", crate::view::number(cols as f64)),
         _ => String::new(),
     }
 }
@@ -422,7 +422,7 @@ mod tests {
     fn failures_say_why() {
         let sample = |n: &str| {
             let ts = Arc::new(gpui::TextSystem::new(gpui_platform::bench_text_system()));
-            crate::load(&format!("{}/../tests/samples/{n}", env!("CARGO_MANIFEST_DIR")), crate::page::Maker::new(ts)).err().unwrap()
+            crate::view::load(&format!("{}/../tests/samples/{n}", env!("CARGO_MANIFEST_DIR")), crate::page::Maker::new(ts)).err().unwrap()
         };
         assert!(sample("make.py").contains("PDF만"));
         let (gone, locked) = (sample("없는 파일.xlsx"), sample("잠금2010.xlsx"));

@@ -27,6 +27,7 @@ impl Field {
     pub fn new(cx: &mut Context<Self>) -> Field {
         Field { text: String::new(), focus: cx.focus_handle(), ink: 0xff, pick: 0..0, mark: None, line: None }
     }
+    pub fn clear(&mut self) { (self.text, self.pick, self.mark) = (String::new(), 0..0, None) }
     pub fn select_all(&mut self) {
         self.pick = 0..self.text.len();
     }

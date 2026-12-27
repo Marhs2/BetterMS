@@ -274,7 +274,7 @@ mod tests {
     #[test]
     fn opens_a_pdf() {
         let m = Maker::new(Arc::new(TextSystem::new(gpui_platform::bench_text_system())));
-        let Ok(crate::Opened::Pages(d)) = crate::load(concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/samples/보고서.pdf"), m) else { panic!() };
+        let Ok(crate::view::Opened::Pages(d)) = crate::view::load(concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/samples/보고서.pdf"), m) else { panic!() };
         let pdf = d.pdf.clone().unwrap();
         let mut w = Words::default();
         for (i, p) in d.pages.iter().enumerate() { w.read(&pdf, i, [p.w, p.h]) }

@@ -17,20 +17,41 @@ const PAPER: u32 = 0xffffffff;
 pub struct Theme { pub desk: u32, pub bar: u32, pub line: u32, pub surface: u32, pub ink: u32, pub ink2: u32, pub mark: u32, pub pick: u32, pub accent: u32, pub head: u32, pub head_ink: u32, pub head_line: u32, pub head_on: u32, pub head_on_ink: u32 }
 
 /// 지금 앱의 엑셀 색을 그대로 옮겼다.
-pub const LIGHT: Theme = Theme { desk: 0xd8e8e0ff, bar: 0xb9d6c7ff, line: 0xb0ccc1ff, surface: 0xffffffff, ink: 0x1a1f28ff, ink2: 0x4b5462ff, mark: 0x0e7a48ff, pick: 0xd4ebddff, accent: 0x0e7a48ff, head: 0xf1f3f5ff, head_ink: 0x4c5563ff, head_line: 0xd5d9deff, head_on: 0xc8dad0ff, head_on_ink: 0x0b3d25ff };
-pub const DARK: Theme = Theme { desk: 0x1e2828ff, bar: 0x0f1615ff, line: 0x3c4d4fff, surface: 0x282b32ff, ink: 0xeceff4ff, ink2: 0xb3bbc7ff, mark: 0x96bea4ff, pick: 0x2e463fff, accent: 0x0e7a48ff, head: 0x2d3138ff, head_ink: 0xb3bac5ff, head_line: 0x42474fff, head_on: 0x285c43ff, head_on_ink: 0xffffffff };
+const LIGHT: Theme = Theme { desk: 0xd8e8e0ff, bar: 0xb9d6c7ff, line: 0xb0ccc1ff, surface: 0xffffffff, ink: 0x1a1f28ff, ink2: 0x4b5462ff, mark: 0x0e7a48ff, pick: 0xd4ebddff, accent: 0x0e7a48ff, head: 0xf1f3f5ff, head_ink: 0x4c5563ff, head_line: 0xd5d9deff, head_on: 0xc8dad0ff, head_on_ink: 0x0b3d25ff };
+const DARK: Theme = Theme { desk: 0x1e2828ff, bar: 0x0f1615ff, line: 0x3c4d4fff, surface: 0x282b32ff, ink: 0xeceff4ff, ink2: 0xb3bbc7ff, mark: 0x96bea4ff, pick: 0x2e463fff, accent: 0x0e7a48ff, head: 0x2d3138ff, head_ink: 0xb3bac5ff, head_line: 0x42474fff, head_on: 0x285c43ff, head_on_ink: 0xffffffff };
 
 /// Word 문서를 열었을 때
-pub const WORD_LIGHT: Theme = Theme { desk: 0xd8e3f7ff, bar: 0xb9cdf0ff, line: 0xb0c4e5ff, mark: 0x1f5fd0ff, pick: 0xd4e4ffff, accent: 0x1f5fd0ff, ..LIGHT };
-pub const WORD_DARK: Theme = Theme { desk: 0x1e2534ff, bar: 0x0f141dff, line: 0x3d4960ff, mark: 0x93b4edff, pick: 0x2f3f5cff, accent: 0x1f5fd0ff, ..DARK };
+const WORD_LIGHT: Theme = Theme { desk: 0xd8e3f7ff, bar: 0xb9cdf0ff, line: 0xb0c4e5ff, mark: 0x1f5fd0ff, pick: 0xd4e4ffff, accent: 0x1f5fd0ff, ..LIGHT };
+const WORD_DARK: Theme = Theme { desk: 0x1e2534ff, bar: 0x0f141dff, line: 0x3d4960ff, mark: 0x93b4edff, pick: 0x2f3f5cff, accent: 0x1f5fd0ff, ..DARK };
 
 /// PowerPoint 문서를 열었을 때
-pub const SHOW_LIGHT: Theme = Theme { desk: 0xf5e5dbff, bar: 0xecd0beff, line: 0xddc7b9ff, mark: 0xc4461dff, pick: 0xfee6d4ff, accent: 0xc4461dff, ..LIGHT };
-pub const SHOW_DARK: Theme = Theme { desk: 0x2d2725ff, bar: 0x1a1513ff, line: 0x534b4bff, mark: 0xe9a996ff, pick: 0x544238ff, accent: 0xc4461dff, ..DARK };
+const SHOW_LIGHT: Theme = Theme { desk: 0xf5e5dbff, bar: 0xecd0beff, line: 0xddc7b9ff, mark: 0xc4461dff, pick: 0xfee6d4ff, accent: 0xc4461dff, ..LIGHT };
+const SHOW_DARK: Theme = Theme { desk: 0x2d2725ff, bar: 0x1a1513ff, line: 0x534b4bff, mark: 0xe9a996ff, pick: 0x544238ff, accent: 0xc4461dff, ..DARK };
 
 /// PDF를 열었을 때
-pub const PDF_LIGHT: Theme = Theme { desk: 0xf3e3e5ff, bar: 0xe9cacfff, line: 0xdcc3c7ff, mark: 0xb0213bff, pick: 0xfcdfe3ff, accent: 0xb0213bff, ..LIGHT };
-pub const PDF_DARK: Theme = Theme { desk: 0x2c2627ff, bar: 0x191314ff, line: 0x524a4cff, mark: 0xeba5afff, pick: 0x53373cff, accent: 0xb0213bff, ..DARK };
+const PDF_LIGHT: Theme = Theme { desk: 0xf3e3e5ff, bar: 0xe9cacfff, line: 0xdcc3c7ff, mark: 0xb0213bff, pick: 0xfcdfe3ff, accent: 0xb0213bff, ..LIGHT };
+const PDF_DARK: Theme = Theme { desk: 0x2c2627ff, bar: 0x191314ff, line: 0x524a4cff, mark: 0xeba5afff, pick: 0x53373cff, accent: 0xb0213bff, ..DARK };
+
+/// 한글 문서를 열었을 때
+const HWP_LIGHT: Theme = Theme { desk: 0xd9e8f2ff, bar: 0xbbd6e8ff, line: 0xb2ccddff, mark: 0x0a6f9eff, pick: 0xd6ebf7ff, accent: 0x0a6f9eff, ..LIGHT };
+const HWP_DARK: Theme = Theme { desk: 0x1e2831ff, bar: 0x10161cff, line: 0x3d4d5cff, mark: 0x94b9d1ff, pick: 0x2f4656ff, accent: 0x0a6f9eff, ..DARK };
+
+/// 연 문서가 없을 때
+const HOME_LIGHT: Theme = Theme { desk: 0xeceff4ff, bar: 0xdce2eaff, line: 0xd0d6e0ff, mark: 0x3b4a63ff, pick: 0xf2f5faff, accent: 0x3b4a63ff, ..LIGHT };
+const HOME_DARK: Theme = Theme { desk: 0x1f222aff, bar: 0x101217ff, line: 0x3f4553ff, mark: 0x9ba4b2ff, pick: 0x323846ff, accent: 0x3b4a63ff, ..DARK };
+
+/// 엔진이 말하는 문서 종류의 색
+pub fn theme(kind: &str, dark: bool) -> Theme {
+    let [light, night] = match kind {
+        "xlsx" => [LIGHT, DARK],
+        "docx" => [WORD_LIGHT, WORD_DARK],
+        "pptx" => [SHOW_LIGHT, SHOW_DARK],
+        "hwp" => [HWP_LIGHT, HWP_DARK],
+        "pdf" => [PDF_LIGHT, PDF_DARK],
+        _ => [HOME_LIGHT, HOME_DARK],
+    };
+    if dark { night } else { light }
+}
 
 /// 한 화면을 그리는 데 필요한 것
 #[derive(Clone, Copy)]

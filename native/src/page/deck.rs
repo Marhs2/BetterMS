@@ -337,7 +337,7 @@ mod tests {
     #[test]
     fn opens_a_presentation() {
         let m = Maker::new(Arc::new(TextSystem::new(gpui_platform::bench_text_system())));
-        let Ok(crate::Opened::Pages(d)) = crate::load(concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/samples/발표.pptx"), m) else { panic!() };
+        let Ok(crate::view::Opened::Pages(d)) = crate::view::load(concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/samples/발표.pptx"), m) else { panic!() };
         assert_eq!((d.pages.len(), d.deck, d.find("제품 계획").len()), (5, true, 1));
         assert!(d.svg(d.canvases.iter().rev().find_map(|c| c.pics.first()).unwrap().src).contains("data:image/"));
     }
