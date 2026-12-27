@@ -1,8 +1,8 @@
 """발표 화면에서 영상이 정말 움직이는지 화면의 점으로, 복사한 표에 서식이 있는지 클립보드로 확인한다. Windows CI에서만 돌린다: python play.py 시제품.exe
 준비: pip install psutil pillow pypdf"""
-import ctypes, os, subprocess, sys, tempfile, time, zipfile
+import base64, ctypes, io, os, subprocess, sys, tempfile, time, zipfile
 from PIL import ImageChops, ImageGrab, ImageStat
-from bench import OUT, SAMPLES, keys, run, write
+from bench import OUT, SAMPLES, keys, run
 
 
 def film(d):
@@ -25,7 +25,7 @@ moved = {}
 def watch(_):
     keys(0x74)
     time.sleep(1.5)
-    write("5")
+    keys(0x35)
     keys(0x0D)
     time.sleep(1.5)
     W, H = ImageGrab.grab().size
@@ -48,7 +48,12 @@ def watch(_):
         far = lambda a, b: sum(ImageStat.Stat(ImageChops.difference(a.convert("RGB"), b.convert("RGB"))).mean) / 3
         steps = [far(a, b) for a, b in zip(shots, shots[1:])]
         moved[name] = sum(s > 0.05 for s in steps)
-        ImageGrab.grab().save(f"{OUT}/play-{name}.png")
+        shot = ImageGrab.grab()
+        shot.save(f"{OUT}/play-{name}.png")
+        # 로그만 보고도 무엇이 보였는지 알 수 있게 작은 그림을 남긴다.
+        small = io.BytesIO()
+        shot.convert("RGB").resize((400, 400 * H // W)).save(small, "WEBP", quality=50)
+        print(f"그림: {name} {base64.b64encode(small.getvalue()).decode()}", flush=True)
         print(f"재생: {name} 처음 그림과 다른 정도 {far(still, shots[2]):.1f}, 0.2초마다 바뀐 정도 {' '.join(f'{s:.2f}' for s in steps)}", flush=True)
 
 
