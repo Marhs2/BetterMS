@@ -72,7 +72,11 @@ pub struct Way { pub marks: bool, pub read: bool, pub two: bool }
 
 /// 링크가 가리키는 곳
 #[derive(Clone, PartialEq, Debug)]
-pub enum Goal { Url(String), Id(String), /** 쪽과 쪽 안의 높이 */ At(u32, f32), /** 슬라이드의 이름이나 next, prev, first, last, back, end */ Show(String), /** 영상과 소리: 다른 앱으로 연다 */ App }
+pub enum Goal { Url(String), Id(String), /** 쪽과 쪽 안의 높이 */ At(u32, f32), /** 슬라이드의 이름이나 next, prev, first, last, back, end */ Show(String), /** 슬라이드에 든 영상과 소리 */ Play(Arc<Film>), /** 여기서 틀 수 없는 것: 다른 앱으로 연다 */ App }
+
+/// 영상이나 소리: 엔진에서의 주소와, 몇 번째 슬라이드의 `Talk::hot` 몇 번째인지
+#[derive(PartialEq, Debug)]
+pub struct Film { pub src: String, pub sound: bool, pub key: (usize, usize) }
 
 /// 글의 한 부분에 붙은 것. 바뀐 곳과 메모는 그 번호다.
 pub enum Pin { Link(Goal), Id(String), Note(String), Head(u8), Edit(u32), Memo(u32) }

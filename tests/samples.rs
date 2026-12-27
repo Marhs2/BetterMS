@@ -89,6 +89,9 @@ fn powerpoint_show() {
     let r = betterms::handle(src, b"");
     assert_eq!((r.status, r.mime), (200, "video/webm"));
     assert!(r.csp.contains("sandbox") && html.contains("WMV 영상은"));
+    // 브라우저가 못 트는 형식은 주소만 적어 둔다.
+    let src = html.split("data-video=\"").nth(1).and_then(|t| t.split('"').next()).expect("WMV 주소");
+    assert_eq!(betterms::handle(src, b"").mime, "video/x-ms-wmv");
 }
 
 #[test]

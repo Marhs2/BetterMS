@@ -1,6 +1,8 @@
 //! 발표 문서를 볼 때의 일: 발표 시작, 슬라이드 아래의 노트, 목록의 구역 이름
 
 use super::*;
+use super::player::{Do, Fail, Place, Player};
+use crate::page::{Film, Goal};
 use gpui::CursorStyle;
 
 impl View {
@@ -26,6 +28,7 @@ impl View {
             Cmd::new("지금 슬라이드부터 발표", "Shift+F5", act(me, |s, _, cx| { let at = s.deck().map(|d| s.here_slide(d)); s.present(at, false, cx) })).of("발표"),
             Cmd::new("발표자 보기로 발표", "Alt+F5", act(me, |s, _, cx| s.present(None, true, cx))).of("발표"),
             Cmd::new("슬라이드 노트", "Ctrl+Shift+N", act(me, Self::toggle_notes)).of("보기").on(self.read.notes),
+            Cmd::new("영상·소리 재생과 멈춤", "Alt+P", act(me, |s, _, cx| if let Some(f) = s.film() { s.run_film(f, cx) })).of("보기").off(self.film().is_none()),
         ];
         for (name, n) in [("유인물로 인쇄 (한 쪽에 3장)", 3), ("유인물로 인쇄 (한 쪽에 6장)", 6), ("노트와 함께 인쇄", 1)] { l.push(Cmd::new(name, "", act(me, move |s, _, cx| s.print(true, n, cx))).of("파일")) }
         l
@@ -33,6 +36,33 @@ impl View {
     pub(super) fn deck_menu(&self, me: &Entity<View>, i: Option<usize>) -> Vec<Cmd> {
         i.map(|i| Cmd::new("이 슬라이드부터 발표", "", act(me, move |s, _, cx| s.present(Some(i), false, cx)))).into_iter()
             .chain([Cmd::new(if self.read.notes { "노트 닫기" } else { "노트 보기" }, "Ctrl+Shift+N", act(me, Self::toggle_notes))]).collect()
+    }
+
+    /// 문서 화면에서 영상과 소리를 튼다. 하나를 틀면 나머지는 멈춘다.
+    pub(super) fn run_film(&mut self, f: Arc<Film>, cx: &mut Context<Self>) {
+        let p = self.player.get_or_insert_with(|| {
+            let p = cx.new(|cx| Player::new(true, cx));
+            cx.subscribe(&p, |s: &mut View, _, f: &Fail, cx| {
+                let path = s.path.clone();
+                cx.emit(Say::Note(Note::new("film", format!("이 {} 여기서 재생할 수 없습니다", if f.0 { "소리는" } else { "영상은" })).act("다른 앱으로 열기", std::rc::Rc::new(move |_, cx| crate::os::launch(&path, cx)))))
+            }).detach();
+            p
+        });
+        p.update(cx, |p, cx| p.run(f.key, &f, Do::Toggle, cx));
+        cx.notify();
+    }
+    pub fn hush(&self, cx: &mut Context<Self>) { if let Some(p) = &self.player { p.update(cx, |p, cx| p.pause(cx)) } }
+    /// 지금 슬라이드의 첫 영상이나 소리
+    fn film(&self) -> Option<Arc<Film>> { let d = self.deck()?; d.talk[self.here_slide(d)].hot.iter().find_map(|h| match &h.2 { Goal::Play(f) => Some(f.clone()), _ => None }) }
+    /// 재생기에 자리를 알려 준다.
+    pub(super) fn place_films(&self, d: &Doc, scale: f32, cx: &mut Context<Self>) {
+        let (Some(p), s) = (&self.player, self.sight()) else { return };
+        let z = s.zoom as f32;
+        p.update(cx, |p, _| p.place([f32::from(self.area.origin.x), f32::from(self.area.origin.y)], scale, true, |(i, k)| {
+            let ([x, y], page) = (d.place(i, s)?.map(|n| n as f32), &d.pages[i]);
+            let [l, t, r, b] = d.talk.get(i)?.hot.get(k)?.1;
+            Some(Place { at: [x + l * z, y + t * z, (r - l) * z, (b - t) * z], page: [x, y, page.w * z, page.h * z], ink: 1.0 })
+        }));
     }
 
     pub(super) fn drag_notes(&mut self, bottom: f32, y: f64) { self.read.tall = Some((bottom - f32::from(self.area.origin.y) - y as f32).clamp(90.0, 600.0)) }

@@ -64,6 +64,9 @@ impl Doc {
         [(wide * s.zoom).max(s.room[0]) / 2.0 + p.x as f64 * s.zoom - s.scroll[0], if self.photo.is_some() { (h.max(s.room[1]) - h) / 2.0 } else { p.y as f64 * s.zoom } - s.scroll[1]]
     }
 
+    /// 화면에 보이는 쪽의 왼쪽 위
+    pub fn place(&self, i: usize, s: Sight) -> Option<[f64; 2]> { self.seen(s).contains(&i).then(|| self.corner(&self.pages[i], s, self.size()[0])) }
+
     pub fn seen(&self, s: Sight) -> Range<usize> {
         let (a, b) = (s.scroll[1] / s.zoom, (s.scroll[1] + s.room[1]) / s.zoom);
         let from = self.row(self.pages.partition_point(|p| p.y as f64 <= a).max(1) - 1);

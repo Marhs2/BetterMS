@@ -125,12 +125,7 @@ impl Maker {
         self.doc.id = r.id;
         self.doc.deck = true;
         self.doc.parts = r.sections.into_iter().map(|p| (p.name, p.at)).collect();
-        for mut s in r.slides {
-            // shortcut: 영상을 틀고 멈추는 단계는 눌러도 보이는 것이 없어 뺀다. 영상을 재생하게 되면 되살린다.
-            let first = s.talk.steps.first().is_some_and(|l| l.iter().any(|f| !["play", "stop", "toggle"].contains(&f.act.as_str())));
-            s.talk.auto &= first;
-            for l in &mut s.talk.steps { l.retain(|f| !["play", "stop", "toggle"].contains(&f.act.as_str())) }
-            s.talk.steps.retain(|l| !l.is_empty());
+        for s in r.slides {
             let r = Size { w: s.w.unwrap_or(r.w), h: s.h.unwrap_or(r.h) };
             let mut d = Deck { layers: vec![Layer::default()], talk: s.talk, ..Deck::default() };
             self.shapes(&mut d, &Tag::of("", parse(&s.html)), STILL, [r.w, r.h]);
@@ -225,13 +220,15 @@ impl Maker {
                 let wide = k.px("width").unwrap_or(w);
                 let y = f.y;
                 self.say(d, f, m, false, Some([0.0, 0.0, wide, y]));
-            } else if k.name == "video" {
-                // shortcut: 영상은 멈춘 그림과 재생 표시만 보이고, 소리는 그림만 보인다. 재생하려면 운영체제의 재생기를 붙여야 한다.
-                let mut o = String::new();
-                if first == Some("video") { let _ = write!(o, "<rect width=\"{w}\" height=\"{h}\" fill=\"#1b1e24\"/>"); }
-                let _ = write!(o, "<g transform=\"translate({} {})\"><circle r=\"38\" fill=\"#1b1e24\" fill-opacity=\".88\"/><path d=\"M-8 -15l25 15-25 15z\" fill=\"#fff\"/></g>", w / 2.0, h / 2.0);
-                d.draw(m, area, "", &o);
-                d.talk.hot.push((d.who, around(m, area), Goal::App));
+            } else if let Some((src, sound)) = [("video", false), ("audio", true)].iter().find_map(|(n, sound)| Some((k.a(if k.name == *n { "src" } else if *n == "video" { "data-video" } else { "data-audio" })?, *sound))) {
+                if !sound {
+                    let mut o = String::new();
+                    if first == Some(k.name) { let _ = write!(o, "<rect width=\"{w}\" height=\"{h}\" fill=\"#1b1e24\"/>"); }
+                    let _ = write!(o, "<g transform=\"translate({} {})\"><circle r=\"38\" fill=\"#1b1e24\" fill-opacity=\".88\"/><path d=\"M-8 -15l25 15-25 15z\" fill=\"#fff\"/></g>", w / 2.0, h / 2.0);
+                    d.draw(m, area, "", &o);
+                }
+                let key = (self.doc.pages.len(), d.talk.hot.len());
+                d.talk.hot.push((d.who, around(m, area), Goal::Play(Arc::new(Film { src: unescape(src).into(), sound, key }))));
             } else if k.is("nomedia") {
                 if !t.is("hot") { d.talk.hot.push((d.who, around(m, area), Goal::App)) }
                 let s: String = k.kids.iter().filter_map(|n| match n { Node::Text(s) => Some(s.as_ref()), _ => None }).collect();
@@ -243,7 +240,7 @@ impl Maker {
                 let mut f = self.apart(|s| { s.f.over = true; s.para(&Tag::of("style=\"color:#666666;font-size:12px;line-height:1.5;text-align:center\"", k.kids.clone()), &PLAIN, 0.0, w.max(8.0)) });
                 f.shift([0; 7], f.mark(), 0.0, (h - f.y) / 2.0);
                 self.say(d, f, m, false, None);
-            } else if !matches!(k.name, "audio" | "button") {
+            } else if k.name != "button" {
                 self.shapes(d, k, m, [w, h]);
             }
         }

@@ -3,7 +3,8 @@
 use super::*;
 use crate::over::{Done, Menu};
 use crate::page::talk::{aim, beyond, ease, Pose, Talk, HERE};
-use crate::page::{Goal, Pin};
+use super::player::{Do, Fail, Place, Player};
+use crate::page::{Film, Goal, Pin};
 use crate::icon;
 use gpui::{anchored, deferred, point, uniform_list, AnyWindowHandle, CursorStyle, LineCap, LineJoin, PathBuilder, PathStyle, ScrollStrategy, StrokeOptions, UniformListScrollHandle, WindowControlArea};
 use std::ops::Range;
@@ -12,18 +13,18 @@ pub type Shots = Rc<RefCell<HashMap<u32, Shot>>>;
 /// 왼쪽, 위, 너비, 높이
 type Area = [f32; 4];
 
-const BACK: u32 = 0x1b1e24ff;
+pub(super) const BACK: u32 = 0x1b1e24ff;
 const DESK: u32 = 0x14161aff;
-const PALE: u32 = 0xe6e9eeff;
+pub(super) const PALE: u32 = 0xe6e9eeff;
 const SOFT: u32 = 0xc0c7d1ff;
-const EDGE: u32 = 0xffffff26;
+pub(super) const EDGE: u32 = 0xffffff26;
 const LIT: u32 = 0xffb27aff;
 const INKS: [(&str, u32); 5] = [("빨강", 0xe5252aff), ("파랑", 0x1f6febff), ("노랑", 0xffd21fff), ("검정", 0x111111ff), ("흰색", 0xffffffff)];
 /// 지우개가 닿는 거리(슬라이드의 px)
 const NEAR: f32 = 14.0;
-pub const KEYS: [(&str, &str); 15] = [
+pub const KEYS: [(&str, &str); 16] = [
     ("Enter · Space · →", "다음"), ("Backspace · ←", "이전"), ("숫자 Enter", "그 번호의 슬라이드로 (숨긴 슬라이드도)"), ("Home · End", "처음 · 마지막 슬라이드"),
-    ("G", "슬라이드 고르기"), ("B 또는 .", "검은 화면"), ("W 또는 ,", "흰 화면"), ("Ctrl+휠", "확대와 축소 (+와 −도), 끌어서 옮기기"),
+    ("G", "슬라이드 고르기"), ("B 또는 .", "검은 화면"), ("W 또는 ,", "흰 화면"), ("Alt+P", "영상·소리 재생과 멈춤"), ("Ctrl+휠", "확대와 축소 (+와 −도), 끌어서 옮기기"),
     ("L 또는 길게 누르기", "레이저 포인터"), ("P", "펜"), ("Ctrl+E", "지우개"), ("E", "모두 지우기"), ("Ctrl+Z", "마지막 선 지우기"), ("F11", "전체 화면"), ("Esc", "끝내기"),
 ];
 
@@ -77,6 +78,9 @@ pub struct Show {
     help: bool,
     menu: Option<Entity<Menu>>,
     shots: Shots,
+    player: Entity<Player>,
+    /// 영상과 소리를 저절로 트는 때를 기다린다.
+    cue: Vec<Task<()>>,
     pub focus: FocusHandle,
     /// 발표자 보기와 함께일 때 청중에게 보이는 창
     pub window: Option<AnyWindowHandle>,
@@ -154,7 +158,7 @@ fn only(shots: &Shots, d: &Doc, pages: Vec<usize>, window: &mut Window) {
 }
 
 /// 어두운 막대에 놓는 단추
-fn tool(id: &'static str, name: &'static str, on: bool, text: &'static str, tall: f32) -> Stateful<Div> {
+pub(super) fn tool(id: &'static str, name: &'static str, on: bool, text: &'static str, tall: f32) -> Stateful<Div> {
     let ink = if on { BACK } else { PALE };
     div().id(id).flex().flex_none().items_center().justify_center().gap(px(6.0)).min_w(px(36.0)).h(px(tall)).px(px(10.0)).rounded(px(8.0)).text_color(rgba(ink)).when(on, |d| d.bg(rgba(PALE))).when(!on, |d| d.hover(|s| s.bg(rgba(0xffffff1f))))
         .role(gpui::Role::Button).aria_label(name).tooltip(move |_, cx| cx.new(|_| crate::Tip(name.into(), theme("pptx", true))).into())
@@ -177,7 +181,11 @@ impl Show {
         let now = Instant::now();
         // 처음부터 저절로 시작하는 단계는 곧바로 움직인다.
         let run = (n == 1 && !cx.reduce_motion()).then_some((now, 250.0));
-        Show { doc, at, n, was: at, veil: Veil::No, tool: Tool::No, typed: String::new(), tell: None, ink: HashMap::new(), color: INKS[0].1, zoom: (1.0, [0.0; 2]), run, turn: None, since: None, mouse: Point::default(), from: None, mute: false, held: None, beam: false, awake: false, over: false, idle: Task::ready(()), wheel: now, tiles: None, help: false, menu: None, shots: Default::default(), focus: cx.focus_handle(), window: None, fixed, calm: cx.reduce_motion() }
+        let player = cx.new(|cx| Player::new(false, cx));
+        cx.subscribe(&player, |s: &mut Show, _, f: &Fail, cx| s.say(format!("이 {} 여기서 재생할 수 없습니다", if f.0 { "소리는" } else { "영상은" }), cx)).detach();
+        let mut s = Show { player, cue: vec![], doc, at, n, was: at, veil: Veil::No, tool: Tool::No, typed: String::new(), tell: None, ink: HashMap::new(), color: INKS[0].1, zoom: (1.0, [0.0; 2]), run, turn: None, since: None, mouse: Point::default(), from: None, mute: false, held: None, beam: false, awake: false, over: false, idle: Task::ready(()), wheel: now, tiles: None, help: false, menu: None, shots: Default::default(), focus: cx.focus_handle(), window: None, fixed, calm: cx.reduce_motion() };
+        if n == 1 { s.cue(cx) }
+        s
     }
     fn talk(&self) -> &Talk { &self.doc.talk[self.at] }
     fn steps(&self, cx: &gpui::App) -> usize { if stepped(cx) { self.talk().steps.len() } else { 0 } }
@@ -190,6 +198,7 @@ impl Show {
         if Arc::ptr_eq(&self.doc, &doc) || doc.talk.is_empty() { return }
         sweep(&self.shots, |_| false, window);
         self.doc = doc;
+        self.hush(cx);
         (self.turn, self.run, self.tiles) = (None, None, None);
         self.at = self.at.min(self.doc.pages.len() - 1);
         self.was = self.was.min(self.doc.pages.len() - 1);
@@ -204,6 +213,7 @@ impl Show {
         self.veil = Veil::No;
         if i != old { self.was = old }
         self.at = i;
+        self.hush(cx);
         self.n = if done { self.steps(cx) } else { self.floor(cx) };
         self.zoom = (1.0, [0.0; 2]);
         let now = Instant::now();
@@ -212,6 +222,7 @@ impl Show {
         let way = kind.strip_prefix("push-").map(|d| match d { "r" => [-1.0, 0.0], "u" => [0.0, 1.0], "d" => [0.0, -1.0], _ => [1.0, 0.0] }.map(|n: f32| if by < 0 { -n } else { n }));
         self.turn = (i != old && kind != "cut" && !self.calm).then_some(Turn { from: old, n, way, at: now });
         self.run = (by >= 0 && self.n == 1 && self.floor(cx) == 1 && !self.calm).then_some((now, if self.turn.is_some() { 250.0 } else { 0.0 }));
+        if by >= 0 && !done && self.n == 1 { self.cue(cx) }
         cx.notify();
     }
 
@@ -225,12 +236,30 @@ impl Show {
             self.n = n as usize;
             self.turn = None;
             self.run = (by > 0 && !self.calm).then(|| (Instant::now(), 0.0));
+            if by > 0 { self.cue(cx) }
             return;
         }
         match beyond(&self.doc.talk, self.at, by) {
             Some(i) => self.go(i, by, by < 0, cx),
             // 마지막에서 한 번 더 눌러도 창이 드러나지 않는다.
-            None => if by > 0 { self.veil = Veil::Over },
+            None => if by > 0 { self.veil = Veil::Over; self.cue.clear(); self.player.update(cx, |p, cx| p.pause(cx)) },
+        }
+    }
+
+    /// 이 슬라이드의 영상과 소리
+    fn films(&self) -> impl Iterator<Item = (u32, &Arc<Film>)> { self.talk().hot.iter().filter_map(|h| match &h.2 { Goal::Play(f) => Some((h.0, f)), _ => None }) }
+    /// 영상과 소리를 치운다. 슬라이드를 떠날 때 부른다.
+    fn hush(&mut self, cx: &mut Context<Self>) { self.cue.clear(); self.player.update(cx, |p, cx| p.clear(cx)) }
+    /// 방금 지난 단계가 영상과 소리에 시키는 일을 한다.
+    fn cue(&mut self, cx: &mut Context<Self>) {
+        let t = self.talk();
+        let l: Vec<_> = t.steps.get(self.n.wrapping_sub(1)).into_iter().flatten().filter_map(|f| Some((f, match f.act.as_str() { "play" => Do::Play, "stop" => Do::Stop, "toggle" => Do::Toggle, _ => return None })))
+            .flat_map(|(f, what)| self.films().filter(|(who, _)| t.pieces.get((*who as usize).wrapping_sub(1)).is_some_and(|p| p.boxes.last() == Some(&f.s))).map(move |(_, m)| (f.at, what, m.clone()))).collect();
+        for (wait, what, film) in l {
+            self.cue.push(cx.spawn(async move |me, cx| {
+                if wait > 0.0 { cx.background_executor().timer(Duration::from_millis(wait as u64)).await }
+                let _ = me.update(cx, |s, cx| s.player.update(cx, |p, cx| p.run(film.key, &film, what, cx)));
+            }));
         }
     }
 
@@ -243,6 +272,7 @@ impl Show {
                 Some(None) => self.say("이 링크가 가리키는 슬라이드가 없습니다".into(), cx),
             },
             Goal::Url(u) => if !crate::os::browse(&u, cx) { self.say("이 링크는 열 수 없습니다".into(), cx) },
+            Goal::Play(f) => self.player.update(cx, |p, cx| p.run(f.key, &f, Do::Toggle, cx)),
             _ => self.step(1, cx),
         }
     }
@@ -295,6 +325,7 @@ impl Show {
             "b" | "." => self.cover(Veil::Black, cx),
             "w" | "," => self.cover(Veil::White, cx),
             "l" | "ctrl+l" => self.toggle(Tool::Dot, cx),
+            "alt+p" => { let f = self.films().next().map(|f| f.1.clone()); if let Some(f) = f { self.follow(Goal::Play(f), cx) } }
             "p" | "ctrl+p" => self.toggle(Tool::Pen, cx),
             "ctrl+e" => self.toggle(Tool::Rub, cx),
             "e" => { self.ink.remove(&self.at); }
@@ -421,7 +452,7 @@ impl Show {
     fn menu(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let me = cx.entity();
         let one = |name: &'static str, key: &'static str, k: &'static str| Cmd::new(name, key, act(&me, move |s: &mut Show, w, cx| { s.press(k, w, cx); }));
-        let l = vec![one("다음", "PageDown", "pagedown"), one("이전", "PageUp", "pageup"), one("슬라이드 고르기", "G", "g"), Cmd::line(), one("레이저 포인터", "L", "l").on(self.tool == Tool::Dot), one("펜", "P", "p").on(self.tool == Tool::Pen), one("검은 화면", "B", "b").on(self.veil == Veil::Black), Cmd::line(), one("단축키", "F1", "f1"), Cmd::new("발표 끝내기", "Escape", act(&me, |_, _, cx| cx.emit(End)))];
+        let l = vec![one("다음", "PageDown", "pagedown"), one("이전", "PageUp", "pageup"), one("슬라이드 고르기", "G", "g"), Cmd::line(), one("레이저 포인터", "L", "l").on(self.tool == Tool::Dot), one("펜", "P", "p").on(self.tool == Tool::Pen), one("영상·소리 재생과 멈춤", "Alt+P", "alt+p").off(self.films().next().is_none()), one("검은 화면", "B", "b").on(self.veil == Veil::Black), Cmd::line(), one("단축키", "F1", "f1"), Cmd::new("발표 끝내기", "Escape", act(&me, |_, _, cx| cx.emit(End)))];
         let m = cx.new(|cx| Menu::new(l, e.position, theme("pptx", true), cx));
         m.read(cx).focus.clone().focus(window, cx);
         cx.subscribe_in(&m, window, |s, _, _: &Done, w, cx| { s.menu = None; s.focus.focus(w, cx); cx.notify() }).detach();
@@ -509,6 +540,13 @@ impl Render for Show {
             }
         };
         let _ = base;
+        let z = now[2] / d.pages[self.at].w;
+        let hands = self.tool == Tool::No && self.veil == Veil::No;
+        self.player.update(cx, |p, _| p.place([now[0], now[1]], sf, hands, |(i, k)| {
+            let (who, [l, t, r, b], _) = d.talk.get(i).filter(|_| i == self.at)?.hot.get(k)?;
+            let o = n.map_or(HERE, |n| d.talk[i].pose(*who, n, run));
+            Some(Place { at: [l * z + o.at[0] * now[2], t * z + o.at[1] * now[3], (r - l) * z, (b - t) * z], page: whole, ink: o.ink })
+        }));
         let (me, at) = (cx.entity(), self.at);
         let ink = self.ink.get(&at).is_some_and(|l| !l.is_empty()).then(|| canvas(|_, _, _| (), move |b, _, window, cx| {
             let s = me.read(cx);
@@ -528,7 +566,7 @@ impl Render for Show {
             .on_key_down(cx.listener(Self::key)).on_scroll(cx.listener(Self::wheel))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::down)).on_mouse_down(MouseButton::Right, cx.listener(Self::menu))
             .on_mouse_move(cx.listener(Self::moved)).on_mouse_up(MouseButton::Left, cx.listener(Self::up))
-            .child(abs(div(), now).overflow_hidden().children(shown).children(ink))
+            .child(abs(div(), now).overflow_hidden().children(shown).child(self.player.clone()).children(ink))
             .children(veil).children(dot).children(self.tell.as_ref().map(|t| div().absolute().left(px(24.0)).bottom(px(20.0)).px(px(14.0)).py(px(6.0)).rounded(px(9.0)).bg(rgba(BACK)).border_1().border_color(rgba(EDGE)).text_size(px(15.0)).child(t.0.clone())))
             .children(self.awake.then(|| self.tools(cx))).children(help).children(self.tiles.clone())
             .children(self.menu.as_ref().map(|m| deferred(anchored().position(m.read(cx).pos).snap_to_window_with_margin(px(8.0)).child(m.clone()))))
@@ -596,7 +634,7 @@ impl Watch {
     fn hold(&mut self) { match self.stop.take() { Some(t) => self.held += t.elapsed(), None => self.stop = Some(Instant::now()) } }
     fn zero(&mut self) { let now = Instant::now(); (self.from, self.held) = (Some(now), Duration::ZERO); if self.stop.is_some() { self.stop = Some(now) } }
 }
-fn clock(s: u64) -> String { if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) } }
+pub(super) fn clock(s: u64) -> String { if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) } }
 
 pub struct Aside { show: Entity<Show>, pub focus: FocusHandle, watch: Watch, tiles: Option<Entity<Tiles>>, shots: [Shots; 2], page: usize, notes: gpui::ScrollHandle, _tick: Task<()> }
 
@@ -690,11 +728,14 @@ impl Render for Aside {
 mod tests {
     use super::*;
 
-    fn show(cx: &mut gpui::TestAppContext) -> Entity<Show> {
+    fn made(slides: serde_json::Value, cx: &mut gpui::TestAppContext) -> Entity<Show> {
         let m = Maker::new(Arc::new(gpui::TextSystem::new(gpui_platform::bench_text_system())));
-        let step = |s: &str| serde_json::json!([{ "s": s, "p": null, "do": "in", "fx": "fade", "ms": 300.0 }]);
-        let d = m.slides(serde_json::json!({ "id": 0, "w": 400, "h": 300, "slides": [{ "html": "", "steps": [step("1"), step("2")] }, { "html": "", "hidden": true }, { "html": "", "auto": true, "steps": [step("1")], "trans": "push-l" }] }).to_string().into_bytes()).unwrap();
+        let d = m.slides(serde_json::json!({ "id": 0, "w": 400, "h": 300, "slides": slides }).to_string().into_bytes()).unwrap();
         cx.update(|cx| { cx.set_global(Prefs::default()); cx.new(|cx| Show::new(Arc::new(d), 0, false, cx)) })
+    }
+    fn show(cx: &mut gpui::TestAppContext) -> Entity<Show> {
+        let step = |s: &str| serde_json::json!([{ "s": s, "p": null, "do": "in", "fx": "fade", "ms": 300.0 }]);
+        made(serde_json::json!([{ "html": "", "steps": [step("1"), step("2")] }, { "html": "", "hidden": true }, { "html": "", "auto": true, "steps": [step("1")], "trans": "push-l" }]), cx)
     }
 
     #[gpui::test]
@@ -710,6 +751,26 @@ mod tests {
             s.go(2, 1, false, cx);
             assert_eq!(s.turn.as_ref().and_then(|t| t.way), Some([1.0, 0.0]));
         });
+    }
+
+    #[gpui::test]
+    fn films_follow_the_steps(cx: &mut gpui::TestAppContext) {
+        let film = |s: &str, tag: &str| format!("<div class=\"sp\" data-s=\"{s}\" style=\"left:10px;top:20px;width:100px;height:50px\"><{tag} src=\"/m/0/a&amp;b.mp4\"></{tag}></div>");
+        let step = |s: &str, act: &str| serde_json::json!([{ "s": s, "p": null, "do": act, "at": 0.0, "ms": 1.0 }]);
+        let s = made(serde_json::json!([{ "html": film("7", "video") + &film("8", "audio"), "auto": true, "steps": [step("7", "play"), step("8", "play"), step("7", "toggle")] }, { "html": "" }]), cx);
+        let on = |cx: &mut gpui::TestAppContext| { cx.run_until_parked(); s.read_with(cx, |s, cx| s.player.read(cx).playing()) };
+        s.read_with(cx, |s, _| assert_eq!(s.films().map(|f| (f.1.key, f.1.sound, f.1.src.as_str())).collect::<Vec<_>>(), [((0, 0), false, "/m/0/a&b.mp4"), ((0, 1), true, "/m/0/a&b.mp4")]));
+        // 저절로 시작하는 단계는 들어오자마자, 나머지는 누를 때마다 튼다.
+        assert_eq!(on(cx), [((0, 0), true)]);
+        s.update(cx, |s, cx| s.step(1, cx));
+        assert_eq!(on(cx), [((0, 0), true), ((0, 1), true)]);
+        s.update(cx, |s, cx| s.step(1, cx));
+        assert_eq!(on(cx), [((0, 0), false), ((0, 1), true)]);
+        // 뒤로 갈 때는 틀지 않고, 슬라이드를 떠나면 치운다.
+        s.update(cx, |s, cx| s.step(-1, cx));
+        assert_eq!(on(cx), [((0, 0), false), ((0, 1), true)]);
+        s.update(cx, |s, cx| s.go(1, 1, false, cx));
+        assert_eq!(on(cx), []);
     }
 
     #[test]

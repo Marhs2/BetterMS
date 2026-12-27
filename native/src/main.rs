@@ -2,6 +2,7 @@
 #![windows_subsystem = "windows"]
 
 mod art;
+mod clip;
 mod cmd;
 mod desk;
 mod field;

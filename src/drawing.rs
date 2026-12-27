@@ -228,7 +228,9 @@ fn media(dc: &Dc, el: &El) -> Option<String> {
     }
     let ext = rel.target.rsplit('.').next().unwrap_or("");
     if crate::media_mime(ext).is_none() {
-        return Some(format!("<span class=\"nomedia\" data-app>{} {what}은 여기서 재생할 수 없습니다</span>", esc(&ext.to_uppercase())));
+        // 브라우저가 못 트는 것도 운영체제는 틀 수 있다. 네이티브 화면이 쓴다.
+        let src = crate::film_mime(ext).map_or(String::new(), |_| format!(" data-{tag}=\"{}\"", dc.pkg.media_url(&rel.target)));
+        return Some(format!("<span class=\"nomedia\"{src} data-app>{} {what}은 여기서 재생할 수 없습니다</span>", esc(&ext.to_uppercase())));
     }
     // 영상은 시작해야 조작 막대가 나온다. 그 전에는 아래의 그림과 재생 단추가 보인다.
     let controls = if tag == "audio" { " controls" } else { "" };

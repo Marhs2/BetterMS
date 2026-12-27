@@ -244,7 +244,10 @@ def deck():
         with wave.open(str(d / "a.wav"), "wb") as f:
             f.setnchannels(1); f.setsampwidth(2); f.setframerate(8000)
             f.writeframes(b"".join(struct.pack("<h", int(6000 * math.sin(i / 8000 * 440 * 2 * math.pi))) for i in range(8000)))
-        (d / "a.wmv").write_bytes(b"\x30\x26\xb2\x75" + bytes(60))
+        test = ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=160x90:rate=10:duration=2", "-f", "lavfi", "-i", "sine=440:duration=2"]
+        subprocess.run([*test, "-c:v", "wmv2", "-b:v", "60k", "-c:a", "wmav2", "-b:a", "32k", str(d / "a.wmv")], check=True)
+        # Windows에서 재생을 확인할 때 a.webm 자리에 넣는다. (native/play.py)
+        subprocess.run([*test, "-c:v", "libx264", "-profile:v", "baseline", "-pix_fmt", "yuv420p", "-b:v", "40k", "-c:a", "aac", "-b:a", "32k", "-movflags", "+faststart", str(HERE / "영상.mp4")], check=True)
         five.shapes.add_movie(str(d / "a.webm"), Inches(.8), Inches(1.7), Inches(6.4), Inches(3.6), picture(), "video/webm")
         s = five.shapes.add_movie(str(d / "a.wav"), Inches(8.4), Inches(1.9), Inches(1), Inches(1), picture(), "audio/wav")
         v = s._element.xpath(".//a:videoFile")[0]; v.tag = v.tag.replace("videoFile", "audioFile")

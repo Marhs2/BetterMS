@@ -3,6 +3,7 @@
 mod book;
 mod hunt;
 mod notes;
+mod player;
 mod read;
 pub mod show;
 
@@ -105,6 +106,7 @@ pub struct View {
     meta: Option<Arc<Meta>>,
     sheet: Option<Arc<Sheet>>,
     pages: Option<Arc<Doc>>,
+    player: Option<Entity<player::Player>>,
     /// 고르기 시작한 글자와 끝낸 글자
     text: [u32; 2],
     shots: Rc<RefCell<HashMap<u32, Shot>>>,
@@ -230,7 +232,7 @@ impl View {
     pub fn new(path: String, back: Option<Place>, dark: bool, window: &mut Window, cx: &mut Context<Self>) -> View {
         let (name, kind) = name_of(&path);
         let book = back.as_ref().map_or_else(Default::default, |b| book::Book::with(b));
-        let mut v = View { dark, tone: cx.try_global::<Prefs>().map_or(Tone::White, |p| p.tone), focus: cx.focus_handle(), path, name, kind, peek: false, lost: false, told: false, share: 1.0, went: None, meta: None, sheet: None, pages: None, text: [0; 2], shots: Default::default(), tab: 0, wait: false, fail: None, about: About::default(), pass: None, ask: Ask::default(), fit: false, leap: false, reel: None, laying: (Look::default(), Task::ready(())), back, still: false, print: None, zoom: 1.0, scroll: [0.0; 2], goal: [0.0; 2], sel: [0; 4], ring: [0.0; 4], slide: 0.0, last: Instant::now(), drag: Drag::None, area: Bounds::default(), tally: vec![], book, read: Default::default(), find: None, hunt: Default::default(), hits: Default::default(), hit: 0, job: Task::ready(()), search: Task::ready(()) };
+        let mut v = View { dark, tone: cx.try_global::<Prefs>().map_or(Tone::White, |p| p.tone), focus: cx.focus_handle(), path, name, kind, peek: false, lost: false, told: false, share: 1.0, went: None, meta: None, sheet: None, pages: None, player: None, text: [0; 2], shots: Default::default(), tab: 0, wait: false, fail: None, about: About::default(), pass: None, ask: Ask::default(), fit: false, leap: false, reel: None, laying: (Look::default(), Task::ready(())), back, still: false, print: None, zoom: 1.0, scroll: [0.0; 2], goal: [0.0; 2], sel: [0; 4], ring: [0.0; 4], slide: 0.0, last: Instant::now(), drag: Drag::None, area: Bounds::default(), tally: vec![], book, read: Default::default(), find: None, hunt: Default::default(), hits: Default::default(), hit: 0, job: Task::ready(()), search: Task::ready(()) };
         v.open(window, cx);
         v
     }
@@ -470,7 +472,7 @@ impl View {
                                 let kept = again && s.photo().is_some() && !s.fit;
                                 (s.fit, s.laying.0) = (d.photo.is_some() && !kept, Look::default());
                                 if d.photo.is_some() && !kept { back = None }
-                                (s.meta, s.sheet, s.pages, s.text) = (None, None, Some(Arc::new(d)), [0; 2]);
+                                (s.meta, s.sheet, s.pages, s.text, s.player) = (None, None, Some(Arc::new(d)), [0; 2], None);
                                 if s.fit { s.zoom = s.whole().unwrap_or(s.zoom.min(1.0)) }
                                 (s.scroll, s.goal) = ([0.0; 2], [0.0; 2]);
                                 if !again { s.slide = 0.3 }
@@ -1162,6 +1164,7 @@ impl View {
                 paper::paint(&doc, sight, t, (sel, &hits, on, &marks), &shots.borrow(), b, window, cx);
             });
         });
+        self.place_films(d, window.scale_factor(), cx);
         self.stage(draw, cx).bg(rgba(self.theme().desk))
     }
 
@@ -1202,7 +1205,7 @@ impl View {
             .child(div().id("grid").size_full().track_focus(&self.focus).opacity(1.0 - self.slide.abs() as f32).when_some(self.book.cursor, |d, c| d.cursor(c)).child(draw.size_full())
                 .on_key_down(cx.listener(Self::grid_key)).on_scroll(cx.listener(Self::wheel))
                 .on_mouse_down(MouseButton::Left, cx.listener(Self::down)).on_mouse_down(MouseButton::Right, cx.listener(Self::menu)))
-            .children(self.ticks()).children(bar(0)).children(bar(1))
+            .children(self.player.clone()).children(self.ticks()).children(bar(0)).children(bar(1))
             .children(line).children(self.note_card()).children(self.tip()).children(self.popped(cx))
             .children(self.find.as_ref().map(|f| self.find_box(f, cx)))
     }

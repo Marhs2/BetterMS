@@ -192,7 +192,7 @@ fn media(path: &str) -> Option<Reply> {
 fn part_of(part: &str, read: impl Fn(&str) -> Option<Vec<u8>>) -> Option<Reply> {
     let path = ooxml::url_decode(part);
     let ext = path.rsplit('.').next()?;
-    let mime = image_mime(ext).or(media_mime(ext))?;
+    let mime = image_mime(ext).or(media_mime(ext)).or(film_mime(ext))?;
     Some(Reply { csp: CSP_MEDIA, ..reply(mime, read(&path)?) })
 }
 
@@ -217,6 +217,20 @@ fn media_mime(ext: &str) -> Option<&'static str> {
         "mp3" => "audio/mpeg",
         "wav" => "audio/wav",
         "m4a" => "audio/mp4",
+        _ => return None,
+    })
+}
+
+/// 브라우저는 못 틀지만 Windows는 트는 영상과 소리
+fn film_mime(ext: &str) -> Option<&'static str> {
+    Some(match ext.to_ascii_lowercase().as_str() {
+        "wmv" | "asf" => "video/x-ms-wmv",
+        "avi" => "video/x-msvideo",
+        "mpg" | "mpeg" => "video/mpeg",
+        "3gp" => "video/3gpp",
+        "wma" => "audio/x-ms-wma",
+        "aac" => "audio/aac",
+        "flac" => "audio/flac",
         _ => return None,
     })
 }

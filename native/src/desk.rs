@@ -261,6 +261,7 @@ impl Shell {
         if self.play.is_some() { return }
         self.veil = Veil::None;
         v.read(cx).rest(window);
+        v.update(cx, |v, cx| v.hush(cx));
         let here = window.display(cx).map(|d| d.id());
         let wall = cx.displays().into_iter().find(|d| here.is_some_and(|h| h != d.id()));
         let aside = aside || wall.is_some();

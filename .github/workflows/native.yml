@@ -56,6 +56,14 @@ jobs:
           Get-Printer | Format-Table Name, DriverName, PortName
           (New-Object -ComObject WScript.Network).SetDefaultPrinter("Microsoft Print to PDF")
           python native/print.py native/target/release/betterms-native.exe
+      - name: 영상과 소리 확인
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          # Server에는 영상을 푸는 것이 빠져 있을 수 있고, 소리를 낼 장치가 없다.
+          Get-WindowsFeature Server-Media-Foundation | Format-Table Name, InstallState
+          Set-Service AudioSrv -StartupType Manual; Start-Service AudioSrv
+          python native/play.py native/target/release/betterms-native.exe
       - run: bunx --bun @tauri-apps/cli@2 build --no-bundle
       - name: 지금 앱과 견주기
         run: |
