@@ -24,7 +24,7 @@ def make(d):
         z.writestr("xl/workbook.xml", '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="자료" sheetId="1" r:id="r1"/></sheets></workbook>')
         z.writestr("xl/_rels/workbook.xml.rels", '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>')
         z.writestr("xl/worksheets/sheet1.xml", f'<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>{rows}</sheetData></worksheet>')
-    # 보고서의 본문을 60번 이어 300쪽쯤으로 늘린다.
+    # 보고서의 본문을 60번 이어 240쪽쯤으로 늘린다.
     report, long = os.path.join(SAMPLES, "보고서.docx"), os.path.join(d, "긴 보고서.docx")
     with zipfile.ZipFile(report) as a, zipfile.ZipFile(long, "w", zipfile.ZIP_DEFLATED) as z:
         for n in a.namelist():
