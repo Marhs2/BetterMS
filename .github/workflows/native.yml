@@ -56,7 +56,7 @@ jobs:
           Get-Printer | Format-Table Name, DriverName, PortName
           (New-Object -ComObject WScript.Network).SetDefaultPrinter("Microsoft Print to PDF")
           python native/print.py native/target/release/betterms-native.exe
-      - name: 영상과 소리 확인
+      - name: 영상과 소리, 복사 확인
         continue-on-error: true
         shell: pwsh
         run: |

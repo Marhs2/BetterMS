@@ -1,6 +1,6 @@
-"""발표 화면에서 영상이 정말 움직이는지 화면의 점으로 확인한다. Windows CI에서만 돌린다: python play.py 시제품.exe
+"""발표 화면에서 영상이 정말 움직이는지 화면의 점으로, 복사한 표에 서식이 있는지 클립보드로 확인한다. Windows CI에서만 돌린다: python play.py 시제품.exe
 준비: pip install psutil pillow pypdf"""
-import ctypes, os, sys, tempfile, time, zipfile
+import ctypes, os, subprocess, sys, tempfile, time, zipfile
 from PIL import ImageChops, ImageGrab, ImageStat
 from bench import OUT, SAMPLES, keys, run, write
 
@@ -52,9 +52,26 @@ def watch(_):
         print(f"재생: {name} 처음 그림과 다른 정도 {far(still, shots[2]):.1f}, 0.2초마다 바뀐 정도 {' '.join(f'{s:.2f}' for s in steps)}", flush=True)
 
 
+copied = []
+
+
+def copy(_):
+    """모두 골라 복사하고 클립보드의 HTML과 글을 읽는다."""
+    keys(0x11, 0x41)
+    keys(0x11, 0x43)
+    time.sleep(1)
+    for kind in ("Html", "UnicodeText"):
+        r = subprocess.run(["powershell", "-NoProfile", "-Command", f"[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-Clipboard -TextFormatType {kind} | Out-String -Width 9999999"], capture_output=True, timeout=30)
+        copied.append(r.stdout.decode("utf-8", "replace"))
+    html, text = copied
+    print(f"복사: HTML {len(html)}자, 칸 {html.count('<td')}개, 배경색 {html.count('background:')}개, 테두리 {html.count('border-')}개, 글 {len(text)}자", flush=True)
+    print("복사:", html[:420].replace("\r\n", " "), "|", text[:80].replace("\r\n", " / "), flush=True)
+
+
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
     os.makedirs(OUT, exist_ok=True)
     with tempfile.TemporaryDirectory() as d:
         run(os.path.abspath(sys.argv[1]), film(d), "play", watch)
-    sys.exit(any(n < 2 for n in moved.values()) or len(moved) < 3)
+    run(os.path.abspath(sys.argv[1]), os.path.join(SAMPLES, "매출.xlsx"), "copy", copy)
+    sys.exit("<table" not in copied[0] or "지점" not in copied[1] or any(n < 2 for n in moved.values()) or len(moved) < 3)

@@ -583,7 +583,7 @@ impl View {
         let (Some(s), at) = (self.sheet.clone(), self.norm()) else { return };
         let r = s.file(at[0]);
         let top = head.then(|| s.table_at(r, at[1]).map(|t| s.tables[t].at).or_else(|| s.region(r, at[1])).map(|t| t[0])).flatten().filter(|h| s.shown(*h).is_some_and(|i| i < at[0]));
-        cx.write_to_clipboard(ClipboardItem::new_string(s.copy(at, top)));
+        crate::os::copy(s.copy(at, top), s.html(at, top), cx);
         let rows = at[2].min(s.used[0].max(at[0])) - at[0] + 1 + top.is_some() as u32;
         let cols = (at[1]..=at[3].min(s.used[1].max(at[1]))).filter(|c| s.cols.size(*c) > 0.0).count();
         let said = if s.single(at) && top.is_none() { "복사했습니다".into() } else { format!("{}행 {}열을 복사했습니다", number(rows as f64), number(cols as f64)) };

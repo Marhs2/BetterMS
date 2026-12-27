@@ -9,6 +9,7 @@ use std::fmt;
 use std::ops::Range;
 use std::sync::Arc;
 
+mod rich;
 mod table;
 pub use table::{address, by_text, Kept, Op, Rule, Table};
 
