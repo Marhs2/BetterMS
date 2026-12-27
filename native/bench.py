@@ -96,9 +96,9 @@ def titled(pids):
     return bool(found)
 
 
-def run(exe, file, shot, then=None):
+def run(exe, file, shot, then=None, log=None):
     t = time.time()
-    p = psutil.Process(subprocess.Popen([exe, file]).pid)
+    p = psutil.Process(subprocess.Popen([exe, file], stderr=log).pid)
     used, last, peak = 0, t, 0
     # 문서 이름이 창 제목에 오르고 1.5초 동안 CPU를 거의 쓰지 않으면 다 열린 것이다. 두 앱에 같은 잣대를 쓴다.
     ready = False

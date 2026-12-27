@@ -72,6 +72,9 @@ if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
     os.makedirs(OUT, exist_ok=True)
     with tempfile.TemporaryDirectory() as d:
-        run(os.path.abspath(sys.argv[1]), film(d), "play", watch)
+        with open(os.path.join(d, "log"), "w+b") as log:
+            run(os.path.abspath(sys.argv[1]), film(d), "play", watch, log)
+            log.seek(0)
+            print("재생: 앱이 남긴 말", log.read().decode("utf-8", "replace").split("\n"), flush=True)
     run(os.path.abspath(sys.argv[1]), os.path.join(SAMPLES, "매출.xlsx"), "copy", copy)
     sys.exit("<table" not in copied[0] or "지점" not in copied[1] or any(n < 2 for n in moved.values()) or len(moved) < 3)
