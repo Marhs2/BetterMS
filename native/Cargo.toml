@@ -8,6 +8,8 @@ publish = false
 [dependencies]
 betterms = { path = ".." }
 gpui = "0.3.0"
+# GPUI가 이미 쓰는 것. SVG 그리개가 못 읽는 BMP를 옮긴다.
+image = { version = "0.25", default-features = false, features = ["bmp", "png"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 unicode-linebreak = "0.1.5"

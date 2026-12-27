@@ -81,7 +81,7 @@ pub fn parse(mut s: &str) -> Vec<Node<'_>> {
 }
 
 impl<'a> Tag<'a> {
-    pub fn of(kids: Vec<Node<'a>>) -> Tag<'a> { Tag { kids, ..Tag::default() } }
+    pub fn of(attrs: &'a str, kids: Vec<Node<'a>>) -> Tag<'a> { Tag { attrs, kids, ..Tag::default() } }
     pub fn a(&self, name: &str) -> Option<&'a str> {
         let mut s = self.attrs;
         while let Some((k, v)) = s.split_once("=\"") {
@@ -110,6 +110,19 @@ impl<'a> Tag<'a> {
                 o = [top, right, at(2).unwrap_or(top), at(3).unwrap_or(right)];
             } else if let Some(i) = k.strip_prefix(key).and_then(|k| ["-top", "-right", "-bottom", "-left"].iter().position(|s| *s == k)) {
                 o[i] = px(v).unwrap_or(0.0);
+            }
+        }
+        o
+    }
+    /// 남는 폭을 나눠 갖는 옆 여백: 오른쪽, 왼쪽
+    pub fn auto(&self) -> [bool; 2] {
+        let mut o = [false; 2];
+        for (k, v) in self.css() {
+            match k {
+                "margin" => { let v: Vec<&str> = v.split(' ').collect(); let r = v.get(1).unwrap_or(&v[0]); o = [r, v.get(3).unwrap_or(r)].map(|v| *v == "auto") }
+                "margin-right" => o[0] = v == "auto",
+                "margin-left" => o[1] = v == "auto",
+                _ => {}
             }
         }
         o
@@ -156,6 +169,8 @@ pub fn settle(kids: &mut Vec<Node>, cell: bool) {
         if let Some(f) = t.a("data-f").filter(|_| t.is("bu")) { t.kids = vec![Node::Text(plain(f))] }
         let had = !t.kids.is_empty();
         if t.is("p") && t.is("break") && !cell { t.turn = 2 }
+        // 한글의 단 나누기. 쪽 나누기는 `page.rs`가 먼저 갈라 두었다.
+        if t.name == "div" && t.is("break") && !t.is("p") { t.turn = 1 }
         let cell = cell || t.name == "td" || t.is("im");
         settle(&mut t.kids, cell);
         // 글이 다 지워진 문단도 한 줄을 차지한다.

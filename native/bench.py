@@ -33,7 +33,16 @@ def make(d):
                 i, j = body.index(b"<w:body>") + 8, body.rindex(b"<w:sectPr")
                 body = body[:i] + body[i:j] * 60 + body[j:]
             z.writestr(n, body)
-    return [os.path.join(SAMPLES, "매출.xlsx"), xlsx, csv, report, long]
+    # 공문도 60번 이어 200쪽 남짓으로 늘린다.
+    gong, longer = os.path.join(SAMPLES, "공문.hwpx"), os.path.join(d, "긴 공문.hwpx")
+    with zipfile.ZipFile(gong) as a, zipfile.ZipFile(longer, "w", zipfile.ZIP_DEFLATED) as z:
+        for n in a.namelist():
+            body = a.read(n)
+            if n == "Contents/section0.xml":
+                i, j = body.index(b"<hp:p"), body.rindex(b"</hs:sec>")
+                body = body[:i] + body[i:j] * 60 + body[j:]
+            z.writestr(n, body)
+    return [os.path.join(SAMPLES, "매출.xlsx"), xlsx, csv, report, long, gong, longer]
 
 
 def tree(p):
@@ -144,7 +153,7 @@ if __name__ == "__main__":
                 got = sorted(run(exe, f, f"{i}-{name}") for _ in range(3))
                 s, mb, peak, cpu, _ = got[1]
                 print(f"측정: {os.path.basename(f)} {name}: 열기 {s:.2f}초, 메모리 {mb}MB (여는 동안 {peak}MB), CPU {cpu:.2f}초", flush=True)
-        for i in (2, 4):
+        for i in (2, 4, 6):
             for name, exe in (("webview2", old), ("native", new)):
                 print(f"측정: {os.path.basename(files[i])} {name}: 3초 스크롤에 CPU {run(exe, files[i], f'{i}-scroll-{name}', scroll)[4]:.2f}초", flush=True)
         run(new, files[0], "5-search", search)

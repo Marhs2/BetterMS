@@ -36,7 +36,7 @@ impl Doc {
     }
 
     fn lines<'a>(&'a self, s: &'a Slice) -> impl Iterator<Item = &'a Line> {
-        self.canvases[s.canvas as usize].lines[s.lines.start as usize..s.lines.end as usize].iter().filter(|l| l.y > s.from - 0.1 && l.y < s.to - 0.01)
+        self.canvases[s.canvas as usize].lines[s.lines.start as usize..s.lines.end as usize].iter().filter(|l| s.has(l.y + l.base))
     }
 
     /// 글의 `at`번째 바이트가 줄의 어디인지
@@ -55,7 +55,7 @@ impl Doc {
         let q = [0, 1].map(|i| ((p[i] - o[i]) / s.zoom) as f32);
         let away = |v: f32, a: f32, b: f32| (a - v).max(v - b).max(0.0);
         let near = page.slices.iter().filter(|s| s.body).flat_map(|s| self.lines(s).map(move |l| (s, l))).min_by(|a, b| {
-            let d = |(s, l): &(&Slice, &Line)| away(q[1], s.y + l.y - s.from, s.y + l.y - s.from + l.h) * 1000.0 + away(q[0], s.x + l.x, s.x + l.x + l.w);
+            let d = |(s, l): &(&Slice, &Line)| away(q[1], s.y + l.y - s.zero(), s.y + l.y - s.zero() + l.h) * 1000.0 + away(q[0], s.x + l.x, s.x + l.x + l.w);
             d(a).total_cmp(&d(b))
         })?;
         let (slice, l) = near;
@@ -71,7 +71,7 @@ impl Doc {
     pub fn spot(&self, at: u32) -> Option<(f32, f32)> {
         self.pages.iter().flat_map(|p| p.slices.iter().filter(|s| s.body).map(move |s| (p, s))).find_map(|(p, s)| {
             let l = self.lines(s).find(|l| l.text.contains(&at))?;
-            Some((p.y + s.y + l.y - s.from, l.h))
+            Some((p.y + s.y + l.y - s.zero(), l.h))
         })
     }
 
@@ -100,7 +100,7 @@ impl Doc {
     /// 보이는 그림: (그림, 화면에서의 배율까지 넣은 크기)
     pub fn pics(&self, pages: Range<usize>) -> impl Iterator<Item = (u32, [f32; 2])> + '_ {
         self.pages[pages].iter().flat_map(|p| &p.slices).flat_map(|s| {
-            self.canvases[s.canvas as usize].pics[s.pics.start as usize..s.pics.end as usize].iter().filter(|p| p.y < s.to && p.y + p.h > s.from).map(|p| (p.src, [p.w, p.h]))
+            self.canvases[s.canvas as usize].pics[s.pics.start as usize..s.pics.end as usize].iter().filter(|p| s.has(p.y + p.h / 2.0)).map(|p| (p.src, [p.w, p.h]))
         })
     }
 
@@ -112,12 +112,20 @@ impl Doc {
             let end = b.find('"').unwrap_or(b.len());
             let r = betterms::handle(&b[..end].replace("&amp;", "&"), b"");
             o += a;
-            o += &format!("data:{};base64,", r.mime);
-            base64(&r.body, &mut o);
+            let png = (r.mime == "image/bmp").then(|| bmp(&r.body)).flatten();
+            o += &format!("data:{};base64,", if png.is_some() { "image/png" } else { r.mime.as_ref() });
+            base64(png.as_deref().unwrap_or(&r.body), &mut o);
             s = &b[end..];
         }
         o + s
     }
+}
+
+/// SVG 그리개는 BMP를 읽지 못한다.
+fn bmp(b: &[u8]) -> Option<Vec<u8>> {
+    let mut o = std::io::Cursor::new(Vec::new());
+    image::load_from_memory_with_format(b, image::ImageFormat::Bmp).ok()?.write_to(&mut o, image::ImageFormat::Png).ok()?;
+    Some(o.into_inner())
 }
 
 fn base64(b: &[u8], o: &mut String) {
@@ -144,7 +152,7 @@ pub fn paint(d: &Doc, s: Sight, t: Theme, sel: [u32; 2], hits: &[(u32, u32)], on
         window.paint_quad(outline(sheet, rgba(t.ink & !0xff | 0x26), BorderStyle::Solid));
         for s in &p.slices {
             let k = &d.canvases[s.canvas as usize];
-            let (sx, sy) = (left + s.x * z, top + (s.y - if s.from == f32::MIN { 0.0 } else { s.from }) * z);
+            let (sx, sy) = (left + s.x * z, top + (s.y - s.zero()) * z);
             let rects = |over: bool, window: &mut Window| for r in k.rects[s.rects.start as usize..s.rects.end as usize].iter().filter(|r| r.over == over) {
                 let flat = r.w >= r.h;
                 let (mut a, mut e) = (r.y, r.y + r.h);
@@ -181,7 +189,7 @@ pub fn paint(d: &Doc, s: Sight, t: Theme, sel: [u32; 2], hits: &[(u32, u32)], on
                 }
             };
             rects(false, window);
-            for p in k.pics[s.pics.start as usize..s.pics.end as usize].iter().filter(|p| p.y < s.to && p.y + p.h > s.from) {
+            for p in k.pics[s.pics.start as usize..s.pics.end as usize].iter().filter(|p| s.has(p.y + p.h / 2.0)) {
                 let Some(i) = shots.get(&p.src).and_then(|i| i.image.clone()) else { continue };
                 let at = area(sx + p.x * z, sy + p.y * z, p.w * z, p.h * z);
                 let _ = window.paint_image(at, at, Default::default(), i, 0, false);
@@ -214,6 +222,13 @@ pub fn paint(d: &Doc, s: Sight, t: Theme, sel: [u32; 2], hits: &[(u32, u32)], on
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn bitmaps_become_png() {
+        let mut b = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(3, 2).write_to(&mut b, image::ImageFormat::Bmp).unwrap();
+        assert!(super::bmp(&b.into_inner()).unwrap().starts_with(b"\x89PNG") && super::bmp(b"BM").is_none());
+    }
+
     #[test]
     fn base64_pads() {
         let f = |b: &[u8]| { let mut o = String::new(); super::base64(b, &mut o); o };

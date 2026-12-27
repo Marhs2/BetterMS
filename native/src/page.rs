@@ -1,7 +1,8 @@
-//! 엔진이 준 쪽 문서(Word)를 종이에 놓는다. 줄 나누기, 양쪽 맞춤, 표, 쪽 나누기를 스스로 한다.
+//! 엔진이 준 쪽 문서(Word, 한글)를 종이에 놓는다. 줄 나누기, 양쪽 맞춤, 표, 쪽 나누기를 스스로 한다.
 //!
 //! 구역 하나를 끝없이 긴 띠(`Canvas`)에 한 번 놓은 뒤, 글줄이나 그림이 걸리지 않는 자리에서 잘라 쪽마다 보여 줄 조각(`Slice`)을 정한다.
 
+use crate::art;
 use crate::html::{parse, px as len, settle, tags, Node, Tag};
 use crate::sheet::color;
 use gpui::{font, px, Font, FontFallbacks, FontId, FontStyle, FontWeight, SharedString, TextRun, TextSystem, WindowTextSystem};
@@ -47,6 +48,12 @@ pub struct Slice {
     pub body: bool,
 }
 
+impl Slice {
+    /// 띠에서 `y`에 놓이는 높이. 통째로 놓은 것은 끝이 없어 0부터 잰다.
+    pub fn zero(&self) -> f32 { if self.from == f32::MIN { 0.0 } else { self.from } }
+    pub fn has(&self, y: f32) -> bool { y > self.from && y <= self.to }
+}
+
 pub struct Page { pub w: f32, pub h: f32, /** 문서 맨 위에서의 거리 */ pub y: f32, pub slices: Vec<Slice> }
 
 #[derive(Default)]
@@ -66,16 +73,25 @@ impl Drop for Doc {
 // ───────────── 글 모양 ─────────────
 
 #[derive(Clone)]
-struct Face { font: Font, id: FontId, up: f32, down: f32 }
+struct Face { font: Font, id: FontId, up: f32, down: f32, /** 한글처럼 빈칸이 글자 크기의 절반이다 */ half: bool }
 
 #[derive(Clone, PartialEq)]
 struct Ink<'a> {
     family: &'a str, size: f32, bold: bool, italic: bool, color: u32, back: u32, under: bool, strike: bool,
     space: f32,
+    /// 빈칸에만 더하는 폭
+    word: f32,
     /// 줄 높이: 글자 크기의 배수이거나 px
     tall: (f32, bool),
     drop: f32,
+    /// 줄 높이에 들지 않게 내린 만큼
+    rise: f32,
+    over: bool,
+    /// 밑줄의 모양과 색
+    deco: Option<(Kind, u32)>,
 }
+
+const PLAIN: Ink = Ink { family: crate::grid::FONT, size: 16.0, bold: false, italic: false, color: 0x000000ff, back: 0, under: false, strike: false, space: 0.0, word: 0.0, tall: (1.2, false), drop: 0.0, rise: 0.0, over: false, deco: None };
 
 fn named(v: &str) -> Option<u32> {
     color(v).or_else(|| Some(match v {
@@ -89,26 +105,43 @@ fn named(v: &str) -> Option<u32> {
 impl<'a> Ink<'a> {
     fn over(&self, t: &Tag<'a>) -> Ink<'a> {
         let mut o = self.clone();
-        if t.name == "sup" { (o.drop, o.size, o.tall) = (o.drop - self.size / 3.0 - 1.0, self.size * 0.833, (0.0, false)) }
+        if t.name == "sup" { (o.drop, o.size) = (o.drop - self.size / 3.0 - 1.0, self.size * 0.833); if !self.family.starts_with("hwp") { o.tall = (0.0, false) } }
         if t.name == "a" { o.under = true }
+        if t.name == "s" { o.strike = true }
+        let em = |v: &str, size: f32| v.strip_suffix("em").map_or_else(|| len(v), |n| len(n).map(|n| n * size));
+        let (mut space, mut word, mut rise) = (None, None, None);
         for (k, v) in t.css() {
             match k {
                 "font-family" => o.family = v,
-                "font-size" => o.size = len(v).filter(|s| (0.5..2000.0).contains(s)).unwrap_or(o.size),
+                "font-size" => o.size = em(v, self.size).filter(|s| (0.5..2000.0).contains(s)).unwrap_or(o.size),
                 "font-weight" => o.bold = v == "bold" || v.parse::<u32>().is_ok_and(|w| w >= 600),
                 "font-style" => o.italic = v == "italic",
                 "color" => o.color = named(v).unwrap_or(o.color),
                 "background" | "background-color" if t.name != "td" && !t.is("p") => o.back = named(v).unwrap_or(0),
-                "text-decoration" => { o.under |= v.contains("underline"); o.strike |= v.contains("line-through") }
-                "letter-spacing" => o.space = len(v).unwrap_or(0.0),
+                "text-decoration" => {
+                    o.under |= v.contains("underline");
+                    o.over |= v.contains("overline");
+                    o.strike |= v.contains("line-through");
+                    let kind = if v.contains("dashed") { Kind::Dashed } else if v.contains("dotted") { Kind::Dotted } else if v.contains("double") { Kind::Double } else { Kind::Fill };
+                    if let Some(c) = color(v) { o.deco = Some((kind, c)) }
+                }
+                "letter-spacing" => space = Some(v),
+                "word-spacing" => word = Some(v),
+                "top" if t.get("position") == Some("relative") => rise = Some(v),
+                // shortcut: 외곽선 글자는 선의 색으로 채워 그린다. 글자를 선으로만 그리는 길이 GPUI에 없다.
+                "-webkit-text-stroke" => o.color = color(v).unwrap_or(o.color),
                 "line-height" => o.tall = (len(v).unwrap_or(1.2), v.ends_with("px")),
                 "vertical-align" if v == "super" => o.drop = self.drop - self.size / 3.0 - 1.0,
                 "vertical-align" if v == "sub" => o.drop = self.drop + self.size / 5.0 + 1.0,
                 _ => {}
             }
         }
+        if let Some(v) = space { o.space = em(v, o.size).unwrap_or(0.0) }
+        if let Some(v) = word { o.word = em(v, o.size).unwrap_or(0.0) }
+        if let Some(v) = rise { o.rise += em(v, o.size).unwrap_or(0.0) }
         o
     }
+    fn whole(&self, t: &Tag) -> bool { t.get("word-break") == Some("keep-all") }
     fn height(&self) -> f32 { if self.tall.1 { self.tall.0 } else { self.tall.0 * self.size } }
 }
 
@@ -120,7 +153,13 @@ enum What { Glyph, Space, Tab, Break, Box(u32) }
 struct Unit { what: What, font: FontId, id: u16, emoji: bool, wide: bool, at: u32, adv: f32, ink: u16, /** 이 앞에서 줄을 바꿀 수 있다 */ cut: bool }
 
 #[derive(Default)]
-struct Para<'a, 'b> { units: Vec<Unit>, inks: Vec<(Ink<'a>, Face)>, boxes: Vec<&'b Tag<'a>> }
+struct Para<'a, 'b> { units: Vec<Unit>, inks: Vec<(Ink<'a>, Face)>, boxes: Vec<&'b Tag<'a>>,
+    /// 상자마다 바깥 여백까지 넣은 크기와, 놓아 보아야 크기를 아는 것은 놓은 결과
+    outer: Vec<[f32; 2]>,
+    /// 상자 안의 글이 뒤에 붙기 전, 이 문단의 글이 끝나는 자리
+    end: u32,
+    made: Vec<Option<Flow>>,
+}
 
 // ───────────── 띠에 놓기 ─────────────
 
@@ -128,7 +167,8 @@ struct Para<'a, 'b> { units: Vec<Unit>, inks: Vec<(Ink<'a>, Face)>, boxes: Vec<&
 struct Anchor { canvas: u32, y: f32, x: f32, size: [f32; 2], /** 가로와 세로의 (어디서, 맞춤, 거리) */ at: [(String, String, f32); 2], front: bool }
 
 /// 여러 단으로 놓인 부분
-struct Cols { from: f32, to: f32, n: usize, step: f32 }
+#[derive(Clone, Copy)]
+struct Cols { from: f32, to: f32, n: usize, step: f32, gap: f32, /** 마지막 쪽에서 단의 높이를 맞춘다 */ even: bool, /** 단 사이의 줄 */ rule: Option<(f32, Kind, u32)> }
 
 #[derive(Default)]
 struct Flow {
@@ -151,6 +191,12 @@ struct Flow {
     floats: Vec<(f32, f32, f32, f32, bool)>,
     anchors: Vec<Anchor>,
     over: bool,
+    /// 떠 있는 것 안이라, 다시 떠 있는 것도 같은 띠에 그린다.
+    flat: bool,
+    /// 자리를 정해 둔 상자의 기준: 가장 가까운 바깥 상자
+    frame: Option<art::Area>,
+    /// 여러 단으로 놓인 쪽과 그 단 사이의 줄
+    rules: Vec<(usize, Rect)>,
 }
 
 type Mark = [usize; 7];
@@ -159,6 +205,33 @@ impl Flow {
     fn atom(&mut self, y: f32, h: f32) {
         self.hard.push([y, y + h]);
         if let Some(k) = self.keep.take() { self.soft.push([k, y + h]) }
+    }
+    /// 다른 띠를 통째로 옮겨 온다. 안에서는 쪽을 나누지 않는다.
+    fn stamp(&mut self, mut f: Flow, dx: f32, dy: f32) {
+        let (g, r, a) = (self.c.glyphs.len() as u32, self.c.runs.len() as u32, self.mark());
+        for k in &mut f.c.runs { k.glyphs = k.glyphs.start + g..k.glyphs.end + g }
+        for l in &mut f.c.lines { l.runs = l.runs.start + r..l.runs.end + r }
+        self.c.glyphs.append(&mut f.c.glyphs);
+        self.c.runs.append(&mut f.c.runs);
+        self.c.lines.append(&mut f.c.lines);
+        self.c.rects.append(&mut f.c.rects);
+        self.c.pics.append(&mut f.c.pics);
+        self.anchors.append(&mut f.anchors);
+        self.shift(a, self.mark(), dx, dy);
+    }
+    /// 놓은 것을 모두 `z`배로 줄인다.
+    fn zoom(&mut self, z: f32) {
+        for l in &mut self.c.lines { for v in [&mut l.x, &mut l.y, &mut l.w, &mut l.h, &mut l.base] { *v *= z } }
+        for g in &mut self.c.glyphs { g.x *= z }
+        for r in &mut self.c.runs { r.size *= z; r.drop *= z }
+        for r in &mut self.c.rects { for v in [&mut r.x, &mut r.y, &mut r.w, &mut r.h] { *v *= z } }
+        for p in &mut self.c.pics { for v in [&mut p.x, &mut p.y, &mut p.w, &mut p.h] { *v *= z } }
+        for i in self.hard.iter_mut().chain(&mut self.soft) { *i = i.map(|y| y * z) }
+        for y in &mut self.rows { *y *= z }
+        for t in &mut self.turns { t.0 *= z }
+        for h in &mut self.heads { *h = h.map(|y| y * z) }
+        for a in &mut self.anchors { a.x *= z; a.y *= z }
+        self.y *= z;
     }
     fn mark(&self) -> Mark { [self.c.lines.len(), self.c.rects.len(), self.c.pics.len(), self.hard.len(), self.soft.len(), self.rows.len(), self.anchors.len()] }
     /// `a`와 `b` 사이에 놓은 것을 옮긴다.
@@ -190,6 +263,7 @@ pub struct Maker {
     f: Flow,
     numbers: Numbers,
     jobs: usize,
+    hwp: bool,
 }
 
 fn edge(v: &str) -> Option<(f32, Kind, u32)> {
@@ -203,7 +277,7 @@ const SIDES: [&str; 4] = ["border-top", "border-right", "border-bottom", "border
 
 impl Maker {
     pub fn new(ts: Arc<TextSystem>) -> Maker {
-        Maker { ts: WindowTextSystem::new(ts.clone()), raw: ts, faces: HashMap::new(), doc: Doc::default(), f: Flow::default(), numbers: Numbers::default(), jobs: 0 }
+        Maker { ts: WindowTextSystem::new(ts.clone()), raw: ts, faces: HashMap::new(), doc: Doc::default(), f: Flow::default(), numbers: Numbers::default(), jobs: 0, hwp: false }
     }
 
     /// CSS의 글꼴 목록에서 이 컴퓨터에 있는 첫 글꼴. 나머지는 없는 글자를 채운다.
@@ -224,7 +298,10 @@ impl Maker {
         if !have.is_empty() { f.fallbacks = Some(FontFallbacks::from_fonts(have)) }
         let id = self.ts.resolve_font(&f);
         let m = |p: gpui::Pixels| f32::from(p).abs() / 1000.0;
-        let face = Face { id, up: m(self.ts.ascent(id, px(1000.0))), down: m(self.ts.descent(id, px(1000.0))), font: f };
+        // `hwp`는 지금 앱의 ui/hwp.ttf다: 밑선은 글자 크기의 85% 자리, 빈칸은 절반.
+        let half = k.family.starts_with("hwp");
+        let (up, down) = if half { (0.85, 0.15) } else { (m(self.ts.ascent(id, px(1000.0))), m(self.ts.descent(id, px(1000.0)))) };
+        let face = Face { id, up, down, half, font: f };
         self.faces.insert((k.family.to_string(), k.bold, k.italic), face.clone());
         face
     }
@@ -238,9 +315,14 @@ impl Maker {
                 Node::Tag(t) => t,
             };
             let i = ink.over(t);
-            if t.name == "br" { self.put(What::Break, "\n", &i, p) }
+            // 빈 상자도 제 글자 크기만큼 줄을 높인다.
+            if t.name == "i" && t.kids.is_empty() { if t.get("font-size").is_some() { self.put(What::Space, "", &i, p) } }
+            // shortcut: 덧말은 괄호에 넣어 뒤에 적는다. 줄 위에 얹으려면 줄마다 높이를 따로 재야 한다.
+            else if t.name == "rt" { self.shape("(", &i, p, false); self.gather(&t.kids, &i, p); self.shape(")", &i, p, false) }
+            else if t.name == "math" { self.math(t, &i, p) }
+            else if t.name == "br" { self.put(What::Break, "\n", &i, p) }
             else if t.is("ts") { self.put(What::Tab, "\t", &i, p) }
-            else if t.is("im") {
+            else if t.is("im") || t.name == "table" {
                 p.boxes.push(t);
                 self.put(What::Box(p.boxes.len() as u32 - 1), "\u{fffc}", &i, p);
             }
@@ -265,6 +347,31 @@ impl Maker {
         }
     }
 
+    /// shortcut: 수식은 한 줄로 풀어 적는다(분수는 a/b, 근호는 √). 제대로 쌓으려면 수식만의 배치가 있어야 한다.
+    fn math<'a, 'b>(&mut self, t: &'b Tag<'a>, i: &Ink<'a>, p: &mut Para<'a, 'b>) {
+        let k: Vec<&Tag> = t.tags().collect();
+        let small = |by: f32| Ink { size: i.size * 0.7, drop: i.drop + i.size * by, tall: (0.0, false), ..i.clone() };
+        let wrap = |k: &Tag| k.tags().count() > 1;
+        match (t.name, k.as_slice()) {
+            ("mfrac", [a, b]) => for (n, k) in [a, b].into_iter().enumerate() {
+                if n > 0 { self.shape("/", i, p, false) }
+                if wrap(k) { self.shape("(", i, p, false) }
+                self.math(k, i, p);
+                if wrap(k) { self.shape(")", i, p, false) }
+            },
+            ("msup" | "mover", [a, b]) => { self.math(a, i, p); self.math(b, &small(-0.35), p) }
+            ("msub" | "munder", [a, b]) => { self.math(a, i, p); self.math(b, &small(0.2), p) }
+            ("msubsup" | "munderover", [a, b, c]) => { self.math(a, i, p); self.math(b, &small(0.2), p); self.math(c, &small(-0.35), p) }
+            ("mroot", [a, b]) => { self.math(b, &small(-0.35), p); self.shape("√", i, p, false); self.math(a, i, p) }
+            ("mspace", _) => self.shape(" ", i, p, false),
+            _ => {
+                if t.name == "msqrt" { self.shape("√", i, p, false) }
+                for n in &t.kids { match n { Node::Text(s) => self.shape(s, i, p, false), Node::Tag(k) => self.math(k, i, p) } }
+                if matches!(t.name, "mtd" | "mtr") { self.shape(" ", i, p, false) }
+            }
+        }
+    }
+
     fn ink<'a>(&mut self, i: &Ink<'a>, p: &mut Para<'a, '_>) -> u16 {
         if p.inks.last().is_none_or(|k| k.0 != *i) { let f = self.face(i); p.inks.push((i.clone(), f)) }
         p.inks.len() as u16 - 1
@@ -281,7 +388,7 @@ impl Maker {
             let word = part.trim_end_matches(['\n', '\t']);
             if !word.is_empty() {
                 let ink = self.ink(i, p);
-                let f = p.inks[ink as usize].1.font.clone();
+                let (f, half) = (p.inks[ink as usize].1.font.clone(), p.inks[ink as usize].1.half);
                 let start = self.doc.text.len();
                 self.doc.text += word;
                 let run = TextRun { len: word.len(), font: f, color: gpui::black(), background_color: None, underline: None, strikethrough: None };
@@ -303,6 +410,7 @@ impl Maker {
                     let next = p.units.get(k + 1).map_or(line.width.into(), |u| u.adv);
                     let more = p.units.get(k + 1).is_none_or(|u| u.at != p.units[k].at);
                     p.units[k].adv = next - p.units[k].adv + if more { i.space } else { 0.0 };
+                    if matches!(self.doc.text.as_bytes()[p.units[k].at as usize], b' ' | 0xc2) && p.units[k].id == GAP { p.units[k].adv = i.word + if half { i.size / 2.0 + i.space } else { p.units[k].adv } }
                 }
             }
             match part.as_bytes().last() {
@@ -334,6 +442,12 @@ impl Maker {
             while c.peek().is_some_and(|c| **c < u.at) { c.next(); }
             u.cut = c.peek().is_some_and(|c| **c == u.at);
         }
+        if ink.whole(t) {
+            // 낱말 안에서는 줄을 바꾸지 않는다.
+            let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+            for u in &mut p.units { let (a, b) = self.doc.text.split_at(u.at as usize); u.cut &= !(word(a.chars().next_back()) && word(b.chars().next())) }
+        }
+        self.measure(&mut p, &ink, w);
         self.f.skip(m[0]);
         let (pad, lines) = (t.four("padding"), SIDES.map(|s| t.get(s).and_then(edge)));
         let b = lines.map(|l| l.map_or(0.0, |l| l.0));
@@ -346,24 +460,27 @@ impl Maker {
         self.f.y += b[0] + pad[0];
 
         // 떠 있는 그림은 문단 맨 위에 놓고 글이 비켜 가게 한다.
-        let boxes: Vec<&Tag> = p.boxes.clone();
+        let (boxes, outer) = (p.boxes.clone(), p.outer.clone());
         let mut loose: Vec<&Tag> = vec![];
+        let made = &mut p.made;
         p.units.retain(|u| {
             let What::Box(i) = u.what else { return true };
             let b = boxes[i as usize];
             // 크기가 없는 옛 글상자는 문단 뒤에 풀어 놓는다.
             if b.get("width").is_none() { loose.push(b); return false }
-            let (bw, bh, bm) = (b.px("width").unwrap_or(0.0), b.px("height").unwrap_or(0.0), b.four("margin"));
-            if b.is("anc") { self.anchor(b, x0, top, [bw, bh]); return false }
+            let [bw, bh] = outer[i as usize];
+            if b.is("anc") { let f = made[i as usize].take(); self.anchor(b, x0, top, [bw, bh], f); return false }
+            if b.get("position") == Some("absolute") { self.fixed(b, &ink, x0, inner); return false }
             let Some(side) = b.get("float").filter(|s| *s != "none") else { return true };
             let y = self.f.y;
-            let bx = if side == "left" { x0 + bm[3] } else { x0 + inner - bw - bm[1] };
-            self.picture(b, bx, y + bm[0], bw, bh);
-            self.f.atom(y, bh + bm[0] + bm[2]);
-            self.f.floats.push((y, y + bh + bm[0] + bm[2], bx - bm[3], bx + bw + bm[1], side == "left"));
+            let bx = if side == "left" { x0 } else { x0 + inner - bw };
+            self.set(b, made[i as usize].take(), bx, y);
+            self.f.atom(y, bh);
+            self.f.floats.push((y, y + bh, bx, bx + bw, side == "left"));
             false
         });
-        self.lines(t, &p, &ink, x0, inner);
+        // 떠 있는 것만 매어 둔 문단에는 줄이 없다.
+        if t.get("height") != Some("0") { self.lines(t, &mut p, &ink, x0, inner) }
 
         self.f.y += b[2] + pad[2];
         let (y, h) = (self.f.y, self.f.y - top);
@@ -371,19 +488,36 @@ impl Maker {
         // 테두리와 안쪽 여백은 글과 떨어지지 않는다.
         if b[0] + pad[0] > 0.0 { self.f.hard.push([top, top + b[0] + pad[0] + 1.0]) }
         if b[2] + pad[2] > 0.0 { self.f.hard.push([y - b[2] - pad[2] - 1.0, y]) }
-        for (i, l) in lines.iter().enumerate() {
-            let Some((n, kind, color)) = *l else { continue };
-            let r = [[left, top, wide, n], [left + wide - n, top, n, h], [left, y - n, wide, n], [left, top, n, h]][i];
-            self.f.c.rects.push(Rect { x: r[0], y: r[1], w: r[2], h: r[3], color, kind, over: self.f.over });
-        }
+        self.sides(lines, [left, top, wide, h]);
         if t.get("break-inside") == Some("avoid") { self.f.soft.push([top, y]) }
         if t.get("break-after") == Some("avoid") { self.f.keep = Some(top) }
         self.f.gap = m[2];
         for b in loose { self.blocks(&b.kids, base, x, w) }
     }
 
-    fn lines<'a>(&mut self, t: &Tag<'a>, p: &Para<'a, '_>, base: &Ink<'a>, x0: f32, inner: f32) {
+    /// 글 속의 상자가 차지할 크기를 잰다. 표처럼 놓아 보아야 아는 것은 미리 놓는다.
+    fn measure<'a>(&mut self, p: &mut Para<'a, '_>, base: &Ink<'a>, w: f32) {
+        p.end = self.doc.text.len() as u32;
+        for b in p.boxes.clone() {
+            let (m, bw) = (b.four("margin"), b.px("width").unwrap_or(0.0));
+            let f = if b.name == "table" { Some(self.apart(|s| { s.table(b, base, 0.0, w); s.f.y += s.f.gap })) }
+                else if self.hwp && b.get("height").is_none() { Some(self.apart(|s| { s.f.y = m[0]; s.blocks(&b.kids, base, m[3], bw); s.f.y += s.f.gap + m[2] })) }
+                else { None };
+            p.outer.push([bw + m[1] + m[3], f.as_ref().map_or_else(|| b.px("height").unwrap_or(0.0) + m[0] + m[2], |f| f.y)]);
+            p.made.push(f);
+        }
+    }
+
+    /// 잰 상자를 바깥 여백의 왼쪽 위가 (x, y)에 오게 놓는다.
+    fn set<'a>(&mut self, b: &Tag<'a>, f: Option<Flow>, x: f32, y: f32) {
+        let m = b.four("margin");
+        match f { Some(f) => self.f.stamp(f, x, y), None => self.picture(b, x + m[3], y + m[0], b.px("width").unwrap_or(0.0), b.px("height").unwrap_or(0.0)) }
+    }
+
+    fn lines<'a>(&mut self, t: &Tag<'a>, p: &mut Para<'a, '_>, base: &Ink<'a>, x0: f32, inner: f32) {
         let align = t.get("text-align").unwrap_or("");
+        let all = t.get("text-align-last") == Some("justify");
+        let each = t.get("text-justify") == Some("inter-character");
         let indent = if t.rest { 0.0 } else { t.px("text-indent").unwrap_or(0.0) };
         let hang = t.a("data-left").and_then(len).unwrap_or(0.0);
         let stops: Vec<(f32, &str, &str)> = t.a("data-tabs").unwrap_or("").split(';').filter_map(|s| {
@@ -391,7 +525,7 @@ impl Maker {
             Some((len(s.next()?)?, s.next()?, s.next().unwrap_or("")))
         }).collect();
         // 문단의 첫 글꼴이 빈 줄의 높이를 정한다.
-        let strut = p.inks.first().map_or_else(|| self.face(base), |k| k.1.clone());
+        let strut = if base.family.starts_with("hwp") { self.face(base) } else { p.inks.first().map_or_else(|| self.face(base), |k| k.1.clone()) };
         let extent = |tall: f32, size: f32, f: &Face| {
             let (a, d) = ((f.up * size).round(), (f.down * size).round());
             let half = (tall - a - d) / 2.0;
@@ -422,7 +556,10 @@ impl Maker {
                 if k.what == What::Break { i += 1; break i }
                 let w = match k.what {
                     What::Tab => {
-                        let at = x + hang;
+                        // 가운데나 오른쪽에 맞춘 줄은 이미 밀려난 자리에서 다음 탭 자리를 찾는다.
+                        let rest: f32 = u[i..].iter().take_while(|k| k.what != What::Break).map(|k| if k.what == What::Tab { 4.0 } else { k.adv }).sum();
+                        let push = (room - x - rest).max(0.0) * match align { "center" => 0.5, "right" | "end" => 1.0, _ => 0.0 };
+                        let at = x + hang + push;
                         let stop = stops.iter().find(|s| s.0 > at + 1.0).copied().unwrap_or((((at / 48.0 + 0.02).floor() + 1.0) * 48.0, "left", ""));
                         let after = || u[i + 1..].iter().take_while(|k| !matches!(k.what, What::Tab | What::Break)).map(|k| k.adv).sum::<f32>();
                         let back = match stop.1 { "right" | "end" => after(), "center" => after() / 2.0, _ => 0.0 };
@@ -430,7 +567,7 @@ impl Maker {
                         widths.push((i, w, stop.2));
                         w
                     }
-                    What::Box(b) => { let b = p.boxes[b as usize]; let m = b.four("margin"); b.px("width").unwrap_or(0.0) + m[1] + m[3] }
+                    What::Box(b) => p.outer[b as usize][0],
                     _ => k.adv,
                 };
                 let whole = matches!(k.what, What::Box(b) if p.boxes[b as usize].is("tb"));
@@ -445,17 +582,23 @@ impl Maker {
             };
             i = end;
             let hard = end == u.len() || u[end - 1].what == What::Break;
-            let seen = u[from..end].iter().rposition(|k| k.what != What::Space && k.what != What::Break).map_or(from, |k| from + k + 1);
+            let mut seen = u[from..end].iter().rposition(|k| k.what != What::Space && k.what != What::Break).map_or(from, |k| from + k + 1);
             let width = |k: usize| match u[k].what {
                 What::Tab => widths.iter().find(|w| w.0 == k).map_or(4.0, |w| w.1),
-                What::Box(b) => { let b = p.boxes[b as usize]; let m = b.four("margin"); b.px("width").unwrap_or(0.0) + m[1] + m[3] }
+                What::Box(b) => p.outer[b as usize][0],
                 _ => u[k].adv,
             };
-            let used: f32 = (from..seen).map(width).sum();
+            let mut used: f32 = (from..seen).map(width).sum();
+            // 한글은 문단 끝의 빈칸도 글자로 쳐서 가운데를 맞춘다.
+            if self.hwp && hard {
+                let tail = (seen..end).filter(|k| u[*k].what == What::Space).count();
+                let more: f32 = (seen..seen + tail).map(width).sum();
+                if used + more <= room - start { (seen, used) = (seen + tail, used + more) }
+            }
             let spare = room - start - used;
             // 마지막 탭 뒤의 빈칸만 늘린다. 앞을 늘리면 탭 자리가 어긋난다.
             let loose = u[from..seen].iter().rposition(|k| k.what == What::Tab).map_or(from, |k| from + k + 1);
-            let slots = if align == "justify" && !hard && spare > 0.0 { u[loose..seen].iter().take(seen.saturating_sub(loose + 1)).filter(|k| k.wide).count() } else { 0 };
+            let slots = if align == "justify" && (!hard || all) && spare > 0.0 { u[loose..seen].iter().take(seen.saturating_sub(loose + 1)).filter(|k| k.wide || each).count() } else { 0 };
             let more = if slots > 0 { spare / slots as f32 } else { 0.0 };
             let whole = u[from..end].iter().any(|k| matches!(k.what, What::Box(b) if p.boxes[b as usize].is("tb")));
             let shift = match align { _ if whole => spare / 2.0, "center" => spare / 2.0, "right" | "end" => spare, _ => 0.0 };
@@ -465,7 +608,7 @@ impl Maker {
             let mut tall: f32 = 0.0;
             for k in &u[from..end] {
                 let (ink, f) = &p.inks[k.ink as usize];
-                if let What::Box(b) = k.what { let b = p.boxes[b as usize]; let m = b.four("margin"); tall = tall.max(b.px("height").unwrap_or(0.0) + m[0] + m[2]); continue }
+                if let What::Box(b) = k.what { tall = tall.max(p.outer[b as usize][1]); continue }
                 let e = extent(ink.height(), ink.size, f);
                 ext = [ext[0].max(e[0] - ink.drop), ext[1].max(e[1] + ink.drop)];
             }
@@ -474,7 +617,7 @@ impl Maker {
             let left = l + start + shift;
 
             // 글자와 그림을 놓는다.
-            let text = u.get(from).map_or(self.doc.text.len() as u32 - 1, |k| k.at);
+            let text = u.get(from).map_or(p.end - 1, |k| k.at);
             let runs = self.f.c.runs.len() as u32;
             let mut x = 0.0;
             let mut key = None;
@@ -482,12 +625,10 @@ impl Maker {
                 let (g, (ink, _)) = (u[k], &p.inks[u[k].ink as usize]);
                 let shown = k < seen;
                 let mut w = if shown || g.what == What::Space { width(k) } else { 0.0 };
-                if shown && k >= loose && k + 1 < seen && g.wide { w += more }
+                if shown && k >= loose && k + 1 < seen && (g.wide || each) { w += more }
                 match g.what {
                     What::Box(b) => {
-                        let b = p.boxes[b as usize];
-                        let (m, bw, bh) = (b.four("margin"), b.px("width").unwrap_or(0.0), b.px("height").unwrap_or(0.0));
-                        later.push((b, left + x + m[3], y + h - bh - m[2], bw, bh));
+                        later.push((b as usize, left + x, y + h - p.outer[b as usize][1]));
                     }
                     What::Tab => if let Some((_, w, lead)) = widths.iter().find(|w| w.0 == k).filter(|w| !w.2.is_empty() && w.2 != "none") {
                         let kind = if matches!(*lead, "dot" | "middleDot") { Kind::Dots } else { Kind::Fill };
@@ -499,25 +640,28 @@ impl Maker {
                 let at = self.f.c.glyphs.len() as u32;
                 if key != Some(now) {
                     key = Some(now);
-                    self.f.c.runs.push(Run { font: g.font, size: ink.size, color: ink.color, drop: ink.drop, emoji: g.emoji, glyphs: at..at });
+                    self.f.c.runs.push(Run { font: g.font, size: ink.size, color: ink.color, drop: ink.drop + ink.rise, emoji: g.emoji, glyphs: at..at });
                 }
                 self.f.c.glyphs.push(Glyph { id: g.id, at: (g.at - text).min(u16::MAX as u32) as u16, x });
                 self.f.c.runs.last_mut().unwrap().glyphs.end = at + 1;
                 if shown && w > 0.0 {
-                    let (sx, sy) = (left + x, y + base_y + ink.drop);
-                    let mut bar = |y: f32, h: f32, color: u32| {
+                    let (sx, sy) = (left + x, y + base_y + ink.drop + ink.rise);
+                    let mut bar = |y: f32, h: f32, color: u32, kind: Kind| {
                         // 이어진 밑줄은 하나로 잇는다.
-                        if let Some(r) = self.f.c.rects.last_mut().filter(|r| r.y == y && r.h == h && r.color == color && (r.x + r.w - sx).abs() < 0.1) { r.w += w } else { self.f.c.rects.push(Rect { x: sx, y, w, h, color, kind: Kind::Fill, over: self.f.over }) }
+                        if let Some(r) = self.f.c.rects.last_mut().filter(|r| r.y == y && r.h == h && r.color == color && r.kind == kind && (r.x + r.w - sx).abs() < 0.1) { r.w += w } else { self.f.c.rects.push(Rect { x: sx, y, w, h, color, kind, over: self.f.over }) }
                     };
+                    let (kind, tint) = ink.deco.unwrap_or((Kind::Fill, ink.color));
                     let f = &p.inks[g.ink as usize].1;
-                    if ink.back & 255 > 0 { bar(sy - f.up * ink.size, (f.up + f.down) * ink.size, ink.back) }
+                    if ink.back & 255 > 0 { bar(sy - f.up * ink.size, (f.up + f.down) * ink.size, ink.back, Kind::Fill) }
                     // 목차의 점선처럼 탭에는 밑줄을 긋지 않는다. 지금 앱과 같다.
-                    if ink.under && g.what != What::Tab { bar(sy + ink.size * 0.11, (ink.size / 16.0).max(1.0), ink.color) }
-                    if ink.strike { bar(sy - ink.size * 0.3, (ink.size / 16.0).max(1.0), ink.color) }
+                    let thick = (ink.size / 16.0).max(if kind == Kind::Double { 3.0 } else { 1.0 });
+                    if ink.under && (self.hwp || g.what != What::Tab) { bar(sy + ink.size * 0.11, thick, tint, kind) }
+                    if ink.over { bar(sy - f.up * ink.size, thick, tint, kind) }
+                    if ink.strike { bar(sy - ink.size * 0.3, thick, tint, kind) }
                 }
                 x += w;
             }
-            let stop = u.get(end).map_or(self.doc.text.len() as u32 - 1, |k| k.at);
+            let stop = u.get(end).map_or(p.end - 1, |k| k.at);
             let c = &mut self.f.c;
             c.lines.push(Line { x: left, y, w: x, h, base: base_y, runs: runs..c.runs.len() as u32, text: text..stop.max(text) });
             self.f.atom(y, h);
@@ -526,13 +670,13 @@ impl Maker {
             if u.is_empty() { break }
         }
         // 문단의 첫 줄이나 끝 줄 하나만 다른 쪽에 두지 않는다.
-        if n > 1 {
+        if n > 1 && (!self.hwp || t.get("orphans") == Some("2")) {
             let l = &self.f.c.lines[first..];
             let (a, b) = ([l[0].y, l[1].y + l[1].h], [l[n - 2].y, l[n - 1].y + l[n - 1].h]);
             self.f.soft.extend([a, b]);
         }
         // 글상자도 줄을 만든다. 문단의 줄 사이에 끼지 않게 다 놓은 뒤에 그린다.
-        for (b, x, y, w, h) in later { self.picture(b, x, y, w, h) }
+        for (b, x, y) in later { let f = p.made[b].take(); self.set(p.boxes[b], f, x, y) }
     }
 
     // ── 그림과 글상자 ──
@@ -542,7 +686,46 @@ impl Maker {
         self.f.c.pics.push(Pic { x, y, w, h, src: self.doc.pics.len() as u32 - 1 });
     }
 
+    /// 따로 놓은 띠
+    fn apart(&mut self, lay: impl FnOnce(&mut Self)) -> Flow {
+        let own = Flow { over: self.f.over, flat: self.f.flat, frame: self.f.frame, ..Flow::default() };
+        let mine = std::mem::replace(&mut self.f, own);
+        lay(self);
+        std::mem::replace(&mut self.f, mine)
+    }
+
+    /// 글상자 안에 놓는다. 안의 줄은 쪽을 나누는 데 끼지 않고, 그림이 통째로 움직인다.
+    fn inside(&mut self, [x, y, _, h]: art::Area, at: &str, lay: impl FnOnce(&mut Self)) {
+        let f = self.apart(|s| {
+            (s.f.over, s.f.flat, s.f.frame) = (true, s.hwp || s.f.flat, None);
+            lay(s);
+        });
+        let spare = h - f.y - f.gap;
+        self.f.stamp(f, x, y + match at { "center" => spare / 2.0, "flex-end" => spare, _ => 0.0 });
+    }
+
+    /// 한글 개체 안의 글
+    fn words<'a>(&mut self, t: &Tag<'a>, b: art::Area) {
+        for k in t.tags() {
+            // shortcut: 돌린 도형의 글은 바로 놓는다. GPUI는 글자를 돌려 그리지 못한다.
+            let r = if k.get("position") == Some("absolute") { art::spot(k, b) } else { b };
+            if k.name == "table" { self.inside(r, "", |s| s.table(k, &PLAIN, 0.0, r[2])) }
+            else if k.get("display") == Some("flex") { self.inside(r, k.get("justify-content").unwrap_or(""), |s| s.blocks(&k.kids, &PLAIN, 0.0, r[2])) }
+            else if k.get("display") == Some("grid") || k.is("noimg") { self.inside(r, "center", |s| { let ink = PLAIN.over(k); s.para(&Tag::of("style=\"text-align:center\"", k.kids.clone()), &ink, 0.0, r[2]) }) }
+            else if !matches!(k.name, "svg" | "img" | "i") { self.words(k, r) }
+        }
+    }
+
     fn picture<'a>(&mut self, t: &Tag<'a>, x: f32, y: f32, w: f32, h: f32) {
+        if self.hwp {
+            let mut o = String::new();
+            art::draw(t, [0.0, 0.0, w, h], &mut o);
+            // 선의 굵기, 화살표, 그림자는 상자 밖으로 나온다.
+            let p = if o.contains("stroke") || o.contains("drop-shadow") { 16.0 } else { 0.0 };
+            let (bw, bh) = (w + p * 2.0, h + p * 2.0);
+            if !o.is_empty() { self.svg(format!("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"{0} {0} {bw} {bh}\">{o}</svg>", -p), x - p, y - p, bw, bh) }
+            return self.words(t, [x, y, w, h]);
+        }
         for k in t.tags() {
             if k.name == "svg" {
                 let raw = if k.raw.contains("xmlns=") { k.raw.to_string() } else { k.raw.replacen("<svg", "<svg xmlns=\"http://www.w3.org/2000/svg\"", 1) };
@@ -561,28 +744,60 @@ impl Maker {
                 let pad = k.four("padding");
                 let (bx, by) = (x + g("left") + pad[3], y + g("top") + pad[0]);
                 let (bw, bh) = (w - g("left") - g("right") - pad[1] - pad[3], h - g("top") - g("bottom") - pad[0] - pad[2]);
-                let (mark, at) = (self.f.mark(), (self.f.y, self.f.gap, self.f.over, std::mem::take(&mut self.f.floats), self.f.keep.take()));
-                (self.f.y, self.f.gap, self.f.over) = (by, 0.0, true);
-                self.blocks(&k.kids, &Ink { family: crate::grid::FONT, size: 16.0, bold: false, italic: false, color: 0x000000ff, back: 0, under: false, strike: false, space: 0.0, tall: (1.2, false), drop: 0.0 }, bx, bw.max(8.0));
-                let spare = bh - (self.f.y + self.f.gap - by);
-                let dy = match k.get("justify-content") { Some("center") => spare / 2.0, Some("flex-end") => spare, _ => 0.0 };
-                let end = self.f.mark();
-                self.f.shift(mark, end, 0.0, dy);
-                // 글상자 안의 줄은 쪽을 나누는 데 끼지 않는다. 그림이 통째로 움직인다.
-                self.f.hard.truncate(mark[3]);
-                self.f.soft.truncate(mark[4]);
-                self.f.rows.truncate(mark[5]);
-                (self.f.y, self.f.gap, self.f.over, self.f.floats, self.f.keep) = at;
+                self.inside([bx, by, bw, bh], k.get("justify-content").unwrap_or(""), |s| s.blocks(&k.kids, &PLAIN, 0.0, bw.max(8.0)));
             } else {
                 self.picture(k, x, y, w, h);
             }
         }
     }
 
-    fn anchor(&mut self, t: &Tag, x: f32, y: f32, size: [f32; 2]) {
-        let mine = std::mem::take(&mut self.f);
-        self.picture(t, 0.0, 0.0, size[0], size[1]);
-        let c = std::mem::replace(&mut self.f, mine).c;
+    /// 자리를 정해 둔 상자. 글의 자리를 차지하지 않는다.
+    fn fixed<'a>(&mut self, t: &Tag<'a>, base: &Ink<'a>, x: f32, w: f32) {
+        let still = self.f.y + self.f.gap;
+        let frame = self.f.frame.unwrap_or([0.0, 0.0, w, still]);
+        let m = t.four("margin");
+        // 높이를 적지 않은 것은 놓아 보아야 안다.
+        let mut r = art::spot(t, frame);
+        if t.get("width").is_none() && t.get("left").is_none() && t.get("inset").is_none() { r[2] = w }
+        if t.get("left").is_none() && t.get("inset").is_none() { r[0] = x }
+        let tall = t.px("height").or(t.get("inset").map(|_| r[3]));
+        let mut f = self.apart(|s| {
+            (s.f.flat, s.f.frame) = (true, Some([0.0, 0.0, r[2], tall.unwrap_or(0.0)]));
+            let one = |s: &mut Self, k: &Tag<'a>| s.para(k, base, 0.0, r[2]);
+            if t.name == "i" { s.block(t, [0.0, 0.0, r[2], r[3]]) }
+            else if t.is("im") && tall.is_some() { s.picture(t, 0.0, 0.0, r[2], r[3]) }
+            else if t.tags().next().is_some_and(|k| k.name == "span" && !k.is("im")) && t.name == "div" { one(s, t) }
+            else { s.blocks(&t.kids, base, 0.0, r[2]) }
+        });
+        let h = tall.unwrap_or(f.y + f.gap);
+        let y = if t.get("top").is_some() || t.get("inset").is_some() { r[1] } else { t.px("bottom").map_or(still, |b| frame[1] + frame[3] - b - h) } + m[0];
+        let x = r[0] + m[3];
+        if self.f.flat { return self.f.stamp(f, x, y) }
+        self.doc.canvases.push(std::mem::take(&mut f.c));
+        let here = |off: f32| ("paragraph".to_string(), String::new(), off);
+        self.f.anchors.push(Anchor { canvas: self.doc.canvases.len() as u32 - 1, y: self.f.y, x, size: [r[2], h], at: [here(0.0), here(y - self.f.y)], front: t.px("z-index").unwrap_or(0.0) > 0.0 });
+    }
+
+    /// 쪽을 두르는 테두리와 바탕. 곧은 선과 한 가지 색은 그림으로 만들지 않는다.
+    fn block(&mut self, t: &Tag, [x, y, w, h]: art::Area) {
+        let over = self.f.over;
+        match t.get("background") {
+            Some(v) if v.contains('(') => { let mut o = String::new(); art::paint(v, [0.0, 0.0, w, h], [0.0; 2], None, &mut o); self.svg(format!("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {w} {h}\">{o}</svg>"), x, y, w, h) }
+            v => if let Some(color) = v.and_then(named) { self.f.c.rects.push(Rect { x, y, w, h, color, kind: Kind::Fill, over }) }
+        }
+        self.sides(SIDES.map(|s| t.get(s).and_then(edge)), [x, y, w, h]);
+    }
+
+    fn sides(&mut self, lines: [Option<(f32, Kind, u32)>; 4], [x, y, w, h]: art::Area) {
+        for (i, l) in lines.iter().enumerate() {
+            let Some((n, kind, color)) = *l else { continue };
+            let r = [[x, y, w, n], [x + w - n, y, n, h], [x, y + h - n, w, n], [x, y, n, h]][i];
+            self.f.c.rects.push(Rect { x: r[0], y: r[1], w: r[2], h: r[3], color, kind, over: self.f.over });
+        }
+    }
+
+    fn anchor(&mut self, t: &Tag, x: f32, y: f32, size: [f32; 2], made: Option<Flow>) {
+        let c = made.unwrap_or_else(|| self.apart(|s| { (s.f.flat, s.f.frame) = (s.hwp, None); s.picture(t, 0.0, 0.0, size[0], size[1]) })).c;
         self.doc.canvases.push(c);
         let a = |k: &str| t.a(k).unwrap_or("").to_string();
         let n = |k: &str| t.a(k).and_then(len).unwrap_or(0.0);
@@ -593,21 +808,36 @@ impl Maker {
 
     // shortcut: 세로로 합친 칸이 쪽에 걸치면 글을 한 번만, 합친 높이에 맞춰 놓는다. 지금 앱처럼 쪽마다 맞추려면 나눈 뒤 다시 놓아야 한다.
     fn table<'a>(&mut self, t: &Tag<'a>, base: &Ink<'a>, x: f32, w: f32) {
-        self.f.skip(0.0);
+        let m = t.four("margin");
+        self.f.skip(m[0]);
         let mut cols: Vec<f32> = t.tags().filter(|k| k.name == "colgroup").flat_map(|g| g.tags()).map(|c| c.px("width").unwrap_or(0.0)).collect();
         let sum: f32 = cols.iter().sum();
         let want = t.get("width").and_then(|v| v.strip_suffix('%').map_or(len(v), |p| p.parse::<f32>().ok().map(|p| w * p / 100.0))).unwrap_or(sum);
         if want > sum && sum > 0.0 { for c in &mut cols { *c *= want / sum } }
         let full = want.max(sum);
-        let left = x + match (t.get("margin-left"), t.get("margin-right")) {
-            (Some("auto"), Some("auto")) => ((w - full) / 2.0).max(0.0),
-            (Some("auto"), _) => w - full,
-            (m, _) => m.and_then(len).unwrap_or(0.0),
+        let mut left = x + match t.auto() { [true, true] => ((w - full) / 2.0).max(0.0), [_, true] => w - full - m[1], _ => m[3] };
+        // 띄운 그림 옆에 들어가면 나란히, 아니면 그 아래에 놓는다.
+        while let Some(end) = {
+            let y = self.f.y;
+            let near: Vec<_> = self.f.floats.iter().filter(|f| f.0 < y + 1.0 && f.1 > y + 0.5 && f.3 > f.2).collect();
+            let (l, r) = near.iter().fold((left, x + w), |(l, r), f| if f.4 { (l.max(f.3), r) } else { (l, r.min(f.2)) });
+            if full <= r - l + 0.5 && !near.is_empty() { left = l; None } else { near.iter().map(|f| f.1).reduce(f32::min) }
+        } { self.f.y = end }
+        let from = self.f.y;
+        let note = t.tags().find(|k| k.name == "caption");
+        let above = note.is_some_and(|k| k.get("caption-side") == Some("top"));
+        let label = |s: &mut Self| if let Some(k) = note {
+            let pad = k.four("padding");
+            s.f.y += pad[0];
+            s.blocks(&k.kids, base, left, full);
+            s.f.y += s.f.gap + pad[2];
+            s.f.gap = 0.0;
         };
+        if above { label(self); self.f.soft.push([from, self.f.y + 1.0]) }
         let mut rows: Vec<&Tag> = vec![];
         let mut heads = 0;
         for k in t.tags() {
-            if k.name == "tr" { rows.push(k) } else if k.name != "colgroup" { rows.extend(k.tags().filter(|r| r.name == "tr")); if k.name == "thead" { heads = rows.len() } }
+            if k.name == "tr" { rows.push(k) } else if k.name != "colgroup" && k.name != "caption" { rows.extend(k.tags().filter(|r| r.name == "tr")); if k.name == "thead" { heads = rows.len() } }
         }
         // 칸마다 격자에서의 자리를 정한다.
         struct Cell<'b, 'a> { t: &'b Tag<'a>, r: usize, c: usize, rs: usize, cs: usize, line: [Option<(f32, Kind, u32)>; 4] }
@@ -626,8 +856,6 @@ impl Maker {
             }
         }
         if cells.is_empty() { return }
-        let mut xs = vec![left];
-        for c in &cols { xs.push(xs.last().unwrap() + c) }
         // 맞닿은 칸의 테두리는 굵은 쪽이 이긴다. 가로줄과 세로줄: (줄, 칸) → 테두리
         type Edges = HashMap<(usize, usize), (f32, Kind, u32)>;
         let mut lines: [Edges; 2] = Default::default();
@@ -639,10 +867,15 @@ impl Maker {
             }
         }
         let half = |axis: usize, at: usize, span: usize| lines[axis].get(&(at, span)).map_or(0.0, |l| l.0 / 2.0);
+        // 표를 두르는 테두리는 절반이 표 안쪽의 자리를 차지한다.
+        let rim = |axis: usize, at: usize| lines[axis].iter().filter(|l| l.0.0 == at).map(|l| l.1.0 / 2.0).fold(0.0, f32::max);
+        let mut xs = vec![left + rim(1, 0)];
+        for c in &cols { xs.push(xs.last().unwrap() + c) }
+        self.f.y += rim(0, 0);
         let mut ys = vec![self.f.y];
         let (floats, top) = (std::mem::take(&mut self.f.floats), self.f.y);
         // 여러 줄에 걸쳐 아직 끝나지 않은 칸: (칸, 처음 표시, 끝 표시, 필요한 높이, 바탕)
-        let mut open: Vec<(usize, Mark, Mark, f32, Option<usize>)> = vec![];
+        let mut open: Vec<(usize, Mark, Mark, f32, Option<(usize, bool)>)> = vec![];
         let mut next = 0;
         for (r, tr) in rows.iter().enumerate() {
             let y = ys[r];
@@ -652,16 +885,19 @@ impl Maker {
                 let pad = c.t.four("padding");
                 let (cx, cw) = (xs[c.c], xs[c.c + c.cs] - xs[c.c]);
                 let b = [half(0, c.r, c.c), half(1, c.c + c.cs, c.r), half(0, c.r + c.rs, c.c), half(1, c.c, c.r)];
-                let back = c.t.get("background").and_then(named).map(|color| {
+                // 번지는 색, 무늬, 대각선은 높이를 안 뒤에 그림으로 채운다.
+                let wash = c.t.get("background").filter(|v| self.hwp && v.contains('('));
+                if wash.is_some() { self.svg(String::new(), cx, y, cw, 0.0) }
+                let back = if wash.is_some() { Some((self.f.c.pics.len() - 1, true)) } else { c.t.get("background").and_then(named).map(|color| {
                     self.f.c.rects.push(Rect { x: cx, y, w: cw, h: 0.0, color, kind: Kind::Fill, over: self.f.over });
-                    self.f.c.rects.len() - 1
-                });
+                    (self.f.c.rects.len() - 1, false)
+                }) };
                 let mark = self.f.mark();
                 (self.f.y, self.f.gap) = (y + b[0] + pad[0], 0.0);
                 self.blocks(&c.t.kids, base, cx + b[3] + pad[3], (cw - b[1] - b[3] - pad[1] - pad[3]).max(8.0));
                 self.f.keep = None;
                 self.f.floats.clear();
-                let need = self.f.y + self.f.gap.max(0.0) + pad[2] + b[2] - y;
+                let need = self.f.y + self.f.gap + pad[2] + b[2] - y;
                 if self.doc.text.ends_with('\n') { self.doc.text.pop(); }
                 self.doc.text.push('\t');
                 open.push((next, mark, self.f.mark(), need, back));
@@ -676,9 +912,20 @@ impl Maker {
                 let c = &cells[i];
                 if c.r + c.rs != r + 1 { return true }
                 let tall = y + h - ys[c.r];
-                if let Some(k) = back { self.f.c.rects[k].h = tall }
+                match back {
+                    Some((k, false)) => self.f.c.rects[k].h = tall,
+                    Some((k, true)) => {
+                        let (p, mut o) = (&mut self.f.c.pics[k], String::new());
+                        p.h = tall;
+                        art::paint(c.t.get("background").unwrap(), [0.0, 0.0, p.w, tall], [0.0; 2], None, &mut o);
+                        self.doc.pics[p.src as usize] = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {} {tall}\">{o}</svg>", p.w);
+                    }
+                    None => {}
+                }
                 let dy = match c.t.get("vertical-align") { Some("middle") => (tall - need) / 2.0, Some("bottom") => tall - need, _ => 0.0 };
                 if dy > 0.0 { self.f.shift(a, b, 0.0, dy) }
+                // 한글의 첫 줄과 끝 줄은 줄 간격이 칸 밖으로 나온다. 그 때문에 줄 사이에서 쪽을 못 나누지 않게 한다.
+                if self.hwp { for i in &mut self.f.hard[a[3]..b[3]] { *i = i.map(|v| v.clamp(ys[c.r], y + h)) } }
                 false
             });
             self.f.rows.push(y + h);
@@ -707,7 +954,10 @@ impl Maker {
         if heads > 0 && heads < rows.len() { self.f.heads.push([top, ys[heads], *ys.last().unwrap()]) }
         self.f.rows.push(top);
         self.f.floats = floats;
-        (self.f.y, self.f.gap) = (*ys.last().unwrap(), 0.0);
+        self.f.y = *ys.last().unwrap() + rim(0, rows.len());
+        if !above { label(self) }
+        if t.get("break-inside") == Some("avoid") { self.f.soft.push([from, self.f.y]) }
+        self.f.gap = m[2];
     }
 
     // ── 여러 문단 ──
@@ -718,7 +968,35 @@ impl Maker {
                 self.f.turns.push((self.f.y, t.turn));
                 (self.f.gap, self.f.keep) = (0.0, None);
             }
-            if t.name == "table" { self.table(t, base, x, w) }
+            if t.get("position") == Some("absolute") { self.fixed(t, base, x, w) }
+            else if t.name == "table" { self.table(t, base, x, w) }
+            else if t.name == "i" {
+                // 쪽의 정해진 자리에 놓인 것을 글이 비켜 가게 하는 빈 상자. 앞의 것들 아래에 온다.
+                let Some(side) = t.get("float") else { continue };
+                let (left, wide) = (side == "left", t.px("width").unwrap_or(0.0));
+                let y = self.f.floats.iter().fold(self.f.y, |y, f| y.max(f.1));
+                let at = if left { x } else { x + w - wide };
+                self.f.floats.push((y, y + t.px("height").unwrap_or(0.0), at, at + wide, left));
+            }
+            else if t.is("im") && t.get("display") == Some("block") {
+                let m = t.four("margin");
+                let mut p = Para { boxes: vec![t], ..Para::default() };
+                self.measure(&mut p, base, w);
+                self.f.skip(0.0);
+                let (y, [bw, bh]) = (self.f.y, p.outer[0]);
+                self.set(t, p.made[0].take(), x + match t.auto() { [true, true] => ((w - bw) / 2.0).max(0.0), [_, true] => w - bw, _ => 0.0 }, y);
+                self.f.atom(y + m[0].min(0.0), bh);
+                self.f.y += bh;
+            }
+            else if t.name == "div" && t.get("position") == Some("relative") {
+                // 나란히 놓인 개체들
+                self.f.skip(t.px("margin-top").unwrap_or(0.0));
+                let (y, h) = (self.f.y, t.px("height").unwrap_or(0.0));
+                let f = self.apart(|s| { (s.f.flat, s.f.frame) = (true, Some([0.0, 0.0, w, h])); s.blocks(&t.kids, base, 0.0, w) });
+                self.f.stamp(f, x, y);
+                self.f.atom(y, h);
+                self.f.y += h;
+            }
             else if t.is("cols") {
                 self.f.skip(0.0);
                 let gap = t.px("column-gap").unwrap_or(0.0);
@@ -726,7 +1004,7 @@ impl Maker {
                 let (from, each) = (self.f.y, (w - gap * (k - 1) as f32) / k as f32);
                 self.blocks(&t.kids, base, x, each.max(8.0));
                 self.f.skip(0.0);
-                self.f.cols.push(Cols { from, to: self.f.y, n: k, step: each + gap });
+                self.f.cols.push(Cols { from, to: self.f.y, n: k, step: each + gap, gap, even: t.get("column-fill") != Some("auto"), rule: t.get("column-rule").and_then(edge) });
             }
             else if t.is("notes") {
                 self.f.skip(28.0);
@@ -737,32 +1015,38 @@ impl Maker {
             else if t.is("note") {
                 // 번호와 글이 나란히 놓인다.
                 self.f.skip(0.0);
-                let (y, mut ink, mut p) = (self.f.y, base.clone(), Para::default());
-                ink.size = 12.0;
+                let (y, from, mut ink, mut p) = (self.f.y, self.f.hard.len(), base.clone(), Para::default());
+                // 나란히 놓인 번호는 위로 올라가지 않고 크기만 작다.
+                (ink.size, ink.tall) = (12.0 * 0.833, (1.5, false));
                 let (no, rest): (Vec<Node>, Vec<Node>) = t.tags().map(|k| Node::Tag(k.clone())).partition(|n| matches!(n, Node::Tag(k) if k.name == "sup"));
-                self.gather(&no, &ink, &mut p);
-                let wide: f32 = p.units.iter().map(|u| u.adv).sum();
-                ink.tall = (1.5, false);
-                self.lines(&Tag::default(), &p, &ink, x, w);
+                for n in &no { if let Node::Tag(k) = n { self.gather(&k.kids, &ink, &mut p) } }
                 self.doc.text.push(' ');
-                self.f.y = y;
-                self.blocks(&rest, &ink, x + wide + 6.0, w - wide - 6.0);
+                self.measure(&mut p, &ink, w);
+                let wide: f32 = p.units.iter().map(|u| u.adv).sum();
+                let gap = if no.is_empty() { 0.0 } else { self.lines(&Tag::default(), &mut p, &ink, x, w); wide + 6.0 };
+                let low = std::mem::replace(&mut self.f.y, y);
+                ink.size = 12.0;
+                self.blocks(&rest, &ink, x + gap, w - gap);
                 self.f.skip(0.0);
+                self.f.y = self.f.y.max(low);
+                // 글의 음수 여백으로 이웃 각주와 겹치면 쪽을 나눌 틈이 없어진다.
+                let end = self.f.y;
+                for i in &mut self.f.hard[from..] { *i = i.map(|v| v.clamp(y, end)) }
             }
             else if t.is("p") || t.name == "p" { self.para(t, base, x, w) }
-            else if t.is("im") { self.para(&Tag::of(vec![Node::Tag(t.clone())]), base, x, w) }
-            else { self.blocks(&t.kids, base, x, w) }
+            else if t.is("im") { self.para(&Tag::of("", vec![Node::Tag(t.clone())]), base, x, w) }
+            else {
+                // 첫 문단의 위 여백은 상자까지 함께 옮긴다.
+                let from = self.f.y + t.tags().next().map_or(0.0, |k| k.four("margin")[0]);
+                self.blocks(&t.kids, base, x, w);
+                if let Some(h) = t.px("min-height").filter(|h| self.f.y + self.f.gap < from + h) { (self.f.y, self.f.gap) = (from + h, 0.0) }
+            }
         }
     }
 
-    fn flow(&mut self, html: &str, w: f32) -> Flow {
-        let mut n = parse(html);
-        settle(&mut n, false);
-        let base = Ink { family: "'맑은 고딕','Malgun Gothic',Pretendard", size: 16.0, bold: false, italic: false, color: 0x000000ff, back: 0, under: false, strike: false, space: 0.0, tall: (1.6, false), drop: 0.0 };
-        let mine = std::mem::take(&mut self.f);
-        self.blocks(&n, &base, 0.0, w);
-        self.f.y += self.f.gap.max(0.0);
-        std::mem::replace(&mut self.f, mine)
+    fn flow(&mut self, n: &[Node], w: f32) -> Flow {
+        let base = Ink { family: "'맑은 고딕','Malgun Gothic',Pretendard", tall: (1.6, false), ..PLAIN };
+        self.apart(|s| s.blocks(n, &base, 0.0, w))
     }
 }
 
@@ -823,16 +1107,17 @@ fn paginate(f: &mut Flow, height: f32) -> Vec<Vec<Piece>> {
     let mut pages: Vec<Vec<Piece>> = vec![vec![]];
     let (mut y, mut used) = (0.0, 0.0);
     // 여러 단인 곳과 아닌 곳을 차례로
-    let mut parts: Vec<(f32, f32, usize, f32)> = vec![];
+    let one = |from: f32, to: f32| Cols { from, to, n: 1, step: 0.0, gap: 0.0, even: false, rule: None };
+    let mut parts: Vec<Cols> = vec![];
     f.cols.sort_by(|a, b| a.from.total_cmp(&b.from));
     let mut at = 0.0;
     for c in &f.cols {
-        if c.from > at + 0.05 { parts.push((at, c.from, 1, 0.0)) }
-        parts.push((c.from, c.to, c.n, c.step));
+        if c.from > at + 0.05 { parts.push(one(at, c.from)) }
+        parts.push(*c);
         at = c.to;
     }
-    if f.y > at + 0.05 || parts.is_empty() { parts.push((at, f.y, 1, 0.0)) }
-    for (from, to, n, wide) in parts {
+    if f.y > at + 0.05 || parts.is_empty() { parts.push(one(at, f.y)) }
+    for Cols { from, to, n, step: wide, gap, even, rule } in parts {
         y = f32::max(y, from);
         while y < to - 0.05 {
             let head = f.heads.iter().find(|t| y > t[1] - 0.05 && y < t[2] - 0.05 && used == 0.0 && t[1] - t[0] <= height / 4.0).copied();
@@ -858,7 +1143,7 @@ fn paginate(f: &mut Flow, height: f32) -> Vec<Vec<Piece>> {
                 (o, y, turn)
             };
             let mut got = fill(room);
-            if got.1 >= to - 0.05 && got.2 == 0 {
+            if even && got.1 >= to - 0.05 && got.2 == 0 {
                 let (mut lo, mut hi) = (1.0, room);
                 for _ in 0..14 {
                     let mid = (lo + hi) / 2.0;
@@ -869,6 +1154,9 @@ fn paginate(f: &mut Flow, height: f32) -> Vec<Vec<Piece>> {
             let tall = got.0.iter().map(|c| c.1 - c.0).fold(0.0, f32::max);
             if tall > room + 0.1 && used > 0.0 { pages.push(vec![]); used = 0.0; continue }
             for (i, c) in got.0.iter().enumerate() { pages.last_mut().unwrap().push((c.0, c.1, wide * i as f32, top)) }
+            if let Some((w, kind, color)) = rule {
+                for i in 1..got.0.len() { f.rules.push((pages.len() - 1, Rect { x: wide * i as f32 - (gap + w) / 2.0, y: top, w, h: tall, color, kind, over: false })) }
+            }
             (y, used) = (got.1, top + tall);
             if got.2 == 2 || y < to - 0.05 { pages.push(vec![]); used = 0.0 }
         }
@@ -890,10 +1178,13 @@ struct Section {
     #[serde(default)]
     hf: HashMap<String, String>,
     html: String,
+    /// 한글이 이 구역을 나눈 쪽 수
+    #[serde(default)]
+    pages: Option<usize>,
 }
 
 #[derive(Deserialize)]
-struct Reply { id: u64, sections: Vec<Section> }
+struct Reply { id: u64, #[serde(default)] kind: String, sections: Vec<Section> }
 
 impl Maker {
     /// 띠를 쪽의 (x, y)에 놓고, 떠 있는 그림도 종이에 맞춰 놓는다.
@@ -916,7 +1207,7 @@ impl Maker {
         }
         for a in f.anchors {
             // 그림이 매인 문단이 있는 쪽
-            let find = |p: &Vec<Piece>| p.iter().rfind(|p| a.y >= p.0 - 0.1 && a.y < p.1 + 0.1).copied();
+            let find = |p: &Vec<Piece>| p.iter().rfind(|p| a.y >= p.0 - 0.1 && a.y < p.1 + 0.1).map(|p| (if p.0 == f32::MIN { 0.0 } else { p.0 }, p.1, p.2, p.3));
             let Some((i, p)) = pieces.iter().enumerate().find_map(|(i, p)| Some((i, find(p)?))) else { continue };
             let spot = |k: usize, page: f32, m: [f32; 2], own: f32| {
                 let (from, align, off) = &a.at[k];
@@ -930,14 +1221,49 @@ impl Maker {
             if a.front { v.push(one) } else { v.insert(0, one) }
         }
         self.doc.canvases.push(f.c);
+        for (i, r) in f.rules {
+            let one = Slice { canvas: self.doc.canvases.len() as u32, from: f32::MIN, to: f32::MAX, x, y, lines: 0..0, rects: 0..1, pics: 0..0, body };
+            self.doc.pages[first + i].slices.push(one);
+            self.doc.canvases.push(Canvas { rects: vec![r], ..Canvas::default() });
+        }
     }
 
     fn head(&mut self, html: &str, w: f32) -> Flow {
         // 머리글의 글은 본문을 찾을 때 끼지 않는다.
         let text = std::mem::take(&mut self.doc.text);
-        let f = self.flow(html, w);
+        let mut n = parse(html);
+        settle(&mut n, false);
+        let mut f = self.flow(&n, w);
+        // 본문 끝의 여백은 쪽을 넘기지 않지만, 머리글의 여백은 본문을 민다.
+        f.y += f.gap;
         self.doc.text = text;
         f
+    }
+
+    /// 놓고 쪽을 나눈다. 글꼴이 달라 한글이 담은 쪽 수(`want`)를 조금 넘치면, 지금 앱처럼 넘친 만큼 줄여 다시 놓는다.
+    fn fit(&mut self, n: &[Node], w: f32, height: f32, want: Option<usize>) -> (Flow, Vec<Vec<Piece>>) {
+        let old = (self.doc.text.len(), self.doc.canvases.len(), self.doc.pics.len());
+        let mut lay = |z: f32| {
+            self.doc.text.truncate(old.0);
+            self.doc.canvases.truncate(old.1);
+            self.doc.pics.truncate(old.2);
+            let mut f = self.flow(n, w / z);
+            if z != 1.0 { f.zoom(z) }
+            let p = paginate(&mut f, height);
+            (f, p)
+        };
+        let mut got = lay(1.0);
+        let Some(want) = want.filter(|n| *n > 0) else { return got };
+        if tags(n).any(|t| t.is("cols") || t.is("notes")) { return got }
+        let mut z = 1.0;
+        for _ in 0..5 {
+            if got.1.len() <= want { return got }
+            let used = (got.1.len() - 1) as f32 + got.1.last().unwrap().iter().map(|p| p.3 + p.1 - p.0).fold(0.0, f32::max) / height;
+            z *= (want as f32 / used * 0.995).max(0.97);
+            if z < 0.86 || used > want as f32 + 1.0 { break }
+            got = lay(z);
+        }
+        if got.1.len() <= want { got } else { lay(1.0) }
     }
 
     /// 엔진의 답을 받아 모든 쪽을 놓는다.
@@ -945,22 +1271,40 @@ impl Maker {
         let r: Reply = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
         drop(bytes);
         self.doc.id = r.id;
+        self.hwp = r.kind == "hwp";
         let mut made = vec![];
         let mut no = 1;
         for s in &r.sections {
             let w = (s.w - s.ml - s.mr).max(20.0);
             let mut tall = [0.0_f32; 2];
+            let old = (self.doc.canvases.len(), self.doc.pics.len());
             for (k, html) in &s.hf { let h = self.head(html, w).y; let i = k.starts_with("footer") as usize; tall[i] = tall[i].max(h) }
+            self.doc.canvases.truncate(old.0);
+            self.doc.pics.truncate(old.1);
             let top = s.mt.max((s.h * 0.4).min(s.hd + tall[0]));
             let foot = s.mb.max((s.h * 0.4).min(s.ft + tall[1]));
-            let mut f = self.flow(&s.html, w);
-            let pieces = paginate(&mut f, (s.h - top - foot).floor().max(40.0));
+            let height = (s.h - top - foot).floor().max(40.0);
             let first = self.doc.pages.len();
-            self.doc.pages.extend(pieces.iter().map(|_| Page { w: s.w, h: s.h, y: 0.0, slices: vec![] }));
-            self.place(f, &pieces, first, s.ml, top, s, top, true);
+            let mut n = parse(&s.html);
+            settle(&mut n, false);
+            // 한글이 쪽을 나눈 곳마다 따로 놓는다: (한글에서 앞에 있던 쪽 수, 그 뒤의 글)
+            let mut parts: Vec<(usize, Vec<Node>)> = vec![(0, vec![])];
+            for k in n {
+                match &k { Node::Tag(t) if t.is("break") && t.a("data-at").is_some() => parts.push((t.a("data-at").and_then(|v| v.parse().ok()).unwrap_or(0), vec![])), _ => parts.last_mut().unwrap().1.push(k) }
+            }
+            let ends: Vec<Option<usize>> = (1..=parts.len()).map(|i| parts.get(i).map(|p| p.0).or(s.pages)).collect();
+            let whole = parts.iter().all(|p| p.1.is_empty());
+            for ((at, n), end) in parts.iter().zip(ends) {
+                if n.is_empty() && !whole { continue }
+                let (f, pieces) = self.fit(n, w, height, end.filter(|_| s.pages.is_some()).map(|e| e.saturating_sub(*at)));
+                let from = self.doc.pages.len();
+                self.doc.pages.extend(pieces.iter().map(|_| Page { w: s.w, h: s.h, y: 0.0, slices: vec![] }));
+                self.place(f, &pieces, from, s.ml, top, s, top, true);
+            }
             if let Some(n) = s.start { no = n as u32 }
-            made.push((first, pieces.len(), no));
-            no += pieces.len() as u32;
+            let count = self.doc.pages.len() - first;
+            made.push((first, count, no));
+            no += count as u32;
         }
         let total = self.doc.pages.len().to_string();
         for (s, (first, count, no)) in r.sections.iter().zip(made) {
@@ -973,8 +1317,8 @@ impl Maker {
                     self.numbers = Numbers { page, label, total: total.clone(), section: count.to_string() };
                     // shortcut: 머리글을 쪽마다 다시 놓는다. 수천 쪽에서 느리면 번호가 없는 것은 돌려 쓴다.
                     let f = self.head(html, (s.w - s.ml - s.mr).max(20.0));
-                    let (y, h) = (if name == "header" { s.hd } else { s.h - s.ft - f.y }, f.y);
-                    self.place(f, &[vec![(0.0, h, 0.0, 0.0)]], first + i, s.ml, y, s, s.mt, false);
+                    let y = if name == "header" { s.hd } else { s.h - s.ft - f.y };
+                    self.place(f, &[vec![(f32::MIN, f32::MAX, 0.0, 0.0)]], first + i, s.ml, y, s, s.mt, false);
                 }
             }
         }
@@ -997,8 +1341,8 @@ mod tests {
         let body = serde_json::json!({ "id": 0, "sections": [{ "w": 240, "h": 140, "mt": 20, "mb": 20, "ml": 20, "mr": 20, "hd": 0, "ft": 0, "html": html }] });
         let d = maker().open(body.to_string().into_bytes()).unwrap();
         let pages = d.pages.iter().map(|p| p.slices.iter().flat_map(|s| {
-            d.canvases[s.canvas as usize].lines[s.lines.start as usize..s.lines.end as usize].iter().filter(|l| l.y > s.from - 0.1 && l.y < s.to - 0.01)
-                .map(|l| (s.x + l.x, s.y + l.y - s.from, l.w, d.text[l.text.start as usize..l.text.end as usize].trim().to_string()))
+            d.canvases[s.canvas as usize].lines[s.lines.start as usize..s.lines.end as usize].iter().filter(|l| s.has(l.y + l.base))
+                .map(|l| (s.x + l.x, s.y + l.y - s.zero(), l.w, d.text[l.text.start as usize..l.text.end as usize].trim().to_string()))
         }).collect()).collect();
         (d, pages)
     }
@@ -1050,5 +1394,39 @@ mod tests {
         assert!(d.pages.len() >= 4 && d.text.contains("하반기 운영 보고서"));
         // 그림은 다른 파일을 부르지 않는, 그 자체로 그려지는 SVG여야 한다.
         assert!(!d.pics.is_empty() && (0..d.pics.len() as u32).all(|i| { let s = d.svg(i); !s.contains("\"/m/") && gpui::SvgRenderer::new(Arc::new(())).render_single_frame(s.as_bytes(), 1.0).is_ok() }));
+    }
+
+    fn hwp(sections: serde_json::Value) -> Doc { maker().open(serde_json::json!({ "id": 0, "kind": "hwp", "sections": [sections] }).to_string().into_bytes()).unwrap() }
+
+    #[test]
+    fn hangul_spaces_are_half_an_em() {
+        let wide = |s: &str| hwp(serde_json::json!({ "w": 240, "h": 140, "mt": 20, "mb": 20, "ml": 20, "mr": 20, "hd": 0, "ft": 0, "html": format!("<div class=\"p\" style=\"font-family:hwp;font-size:12px;line-height:20px\">{s}</div>") })).canvases[0].lines[0].w;
+        assert!((wide("a b") - wide("ab") - 6.0).abs() < 0.01);
+        // 문단 끝의 빈칸도 자리를 차지한다.
+        assert!((wide("ab ") - wide("ab") - 6.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn shrinks_a_page_that_barely_overflows() {
+        let pages = |n: usize| hwp(serde_json::json!({ "w": 240, "h": 140, "mt": 20, "mb": 20, "ml": 20, "mr": 20, "hd": 0, "ft": 0, "pages": 2,
+            "html": p("line-height:17px;", "a").repeat(n) + "<div class=\"break\" data-at=\"1\"></div>" + &p("", "z") })).pages.len();
+        // 102픽셀은 줄여서 한 쪽에 담고, 153픽셀은 그대로 넘긴다.
+        assert_eq!([pages(6), pages(9)], [2, 3]);
+    }
+
+    #[test]
+    fn notes_go_on_to_the_next_page() {
+        let note = format!("<div class=\"note\"><sup>1)</sup><div>{}</div></div>", p("margin:-4px 0px -4px 0px;", "n"));
+        let d = hwp(serde_json::json!({ "w": 240, "h": 140, "mt": 20, "mb": 20, "ml": 20, "mr": 20, "hd": 0, "ft": 0, "html": format!("<div class=\"notes\">{}</div>", note.repeat(12)) }));
+        assert!(d.pages.len() > 1 && d.pages.iter().flat_map(|p| &p.slices).all(|s| s.to - s.from <= 100.1));
+    }
+
+    #[test]
+    fn opens_a_hangul_document() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/samples/공문.hwpx");
+        let d = maker().open(crate::sheet::ask("/api/open", serde_json::json!({ "path": path })).unwrap()).unwrap();
+        let s = d.pages[3].slices.iter().find(|s| s.body).unwrap();
+        let last: Vec<_> = d.canvases[s.canvas as usize].lines[s.lines.start as usize..s.lines.end as usize].iter().filter(|l| s.has(l.y + l.base)).map(|l| d.text[l.text.start as usize..l.text.end as usize].trim()).collect();
+        assert_eq!((d.pages.len(), &last[last.len() - 2..]), (4, &["1)", "시범 운영 결과는 다음 달에 따로 알린다."][..]));
     }
 }

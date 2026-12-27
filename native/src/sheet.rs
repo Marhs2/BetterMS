@@ -424,9 +424,9 @@ mod tests {
             let ts = Arc::new(gpui::TextSystem::new(gpui_platform::bench_text_system()));
             crate::load(&format!("{}/../tests/samples/{n}", env!("CARGO_MANIFEST_DIR")), crate::page::Maker::new(ts)).err().unwrap()
         };
-        assert!(sample("공문.hwpx").contains("Word만"));
+        assert!(sample("발표.pptx").contains("한글만"));
         let (gone, locked) = (sample("없는 파일.xlsx"), sample("잠금2010.xlsx"));
-        assert!(!gone.contains("Word만") && locked.contains("암호"), "{gone} / {locked}");
+        assert!(!gone.contains("한글만") && locked.contains("암호"), "{gone} / {locked}");
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! WebView2 없이 엑셀·CSV·Word를 보여 주는 시제품. 문서는 BetterMS 엔진이 읽고, 화면은 GPUI가 GPU로 그린다.
 #![windows_subsystem = "windows"]
 
+mod art;
 mod field;
 mod grid;
 mod html;
@@ -34,8 +35,8 @@ fn load(path: &str, maker: Maker) -> Result<Opened, String> {
     let h: Head = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
     match (h.r#type.as_str(), h.kind.as_deref()) {
         ("book", _) => { let m = sheet::meta(&body)?; let first = Sheet::load(&m, m.active)?; Ok(Opened::Book(m, first)) }
-        ("pages", Some("docx")) => maker.open(body).map(Opened::Pages),
-        _ => { let _ = sheet::ask("/api/close", serde_json::json!({ "id": h.id })); Err("이 시제품은 엑셀, CSV, Word만 엽니다.".into()) }
+        ("pages", _) => maker.open(body).map(Opened::Pages),
+        _ => { let _ = sheet::ask("/api/close", serde_json::json!({ "id": h.id })); Err("이 시제품은 엑셀, CSV, Word, 한글만 엽니다.".into()) }
     }
 }
 
@@ -660,7 +661,7 @@ impl Shell {
         let t = self.theme();
         let busy = self.note.as_deref().is_some_and(|n| n.ends_with("여는 중"));
         div().flex().flex_1().flex_col().items_center().justify_center().gap(px(14.0))
-            .child(div().text_size(px(20.0)).font_weight(FontWeight::BOLD).child(self.note.clone().unwrap_or("엑셀, CSV, Word 파일을 여기에 놓으세요".into())))
+            .child(div().text_size(px(20.0)).font_weight(FontWeight::BOLD).child(self.note.clone().unwrap_or("엑셀, CSV, Word, 한글 파일을 여기에 놓으세요".into())))
             .children((!busy).then(|| self.button("open", "파일 열기").h(px(36.0)).px(px(18.0)).bg(rgba(t.accent)).text_color(rgba(0xffffffff)).hover(|s| s.bg(rgba(0x0b6039ff)).text_color(rgba(0xffffffff))).on_click(cx.listener(|s, _, w, cx| s.pick_file(w, cx)))))
     }
 }
