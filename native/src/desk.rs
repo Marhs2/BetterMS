@@ -28,7 +28,7 @@ fn changed(w: &mut Watch, was: Stamp, now: Stamp) -> bool {
     tries < 5
 }
 
-fn size(n: u64) -> String { let k = n as f64 / 1024.0; if n < 1024 { format!("{n}바이트") } else if k < 1024.0 { format!("{k:.0}KB") } else { format!("{:.1}MB", k / 1024.0) } }
+pub fn size(n: u64) -> String { let k = n as f64 / 1024.0; if n < 1024 { format!("{n}바이트") } else if k < 1024.0 { format!("{k:.0}KB") } else { format!("{:.1}MB", k / 1024.0) } }
 
 impl Shell {
     pub fn theme(&self, cx: &gpui::App) -> Theme { theme(self.at.map_or("", |i| self.tabs[i].read(cx).kind), self.dark) }
@@ -54,8 +54,8 @@ impl Shell {
             Cmd::new("어두운 화면", "", act(&me, |s, _, cx| { let d = !s.dark; prefs::change(cx, |p| p.dark = Some(d)) })).of("보기").on(self.dark),
         ];
         if let Some(v) = self.now() {
-            l.extend(View::commands(v, cx));
-            if v.read(cx).jumps().is_some() { l.push(Cmd::new("쪽으로 이동", "Ctrl+G", act(&me, |s, w, cx| s.ask_page(w, cx))).of("이동")) }
+            l.extend(v.read(cx).commands(v, cx));
+            if let Some((_, unit)) = v.read(cx).jumps() { l.push(Cmd::new(format!("{unit}{} 이동", if unit == "슬라이드" { "로" } else if unit == "줄" { "로" } else { "으로" }), "Ctrl+G", act(&me, |s, w, cx| s.ask_page(w, cx))).of("이동")) }
         }
         l.push(Cmd::new("검색", "Ctrl+K", act(&me, |s, w, cx| s.palette(w, cx))).of("도움"));
         l.push(Cmd::new("단축키 보기", "F1", act(&me, |s, w, cx| s.help(w, cx))).of("도움"));
@@ -176,13 +176,13 @@ impl Shell {
     pub fn ask_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((v, (n, unit))) = self.now().and_then(|v| Some((v.clone(), v.read(cx).jumps()?))) else { return };
         let go = move |t: String, _: &mut Window, cx: &mut gpui::App| { let d: String = t.chars().filter(|c| c.is_ascii_digit()).collect(); if let Ok(i) = d.parse::<usize>() { v.update(cx, |v, cx| v.jump(i.saturating_sub(1), cx)) } };
-        self.panel(Kind::Ask(Rc::new(go)), if unit == "쪽" { "쪽으로 이동" } else { "슬라이드로 이동" }, &format!("1~{n}"), window, cx);
+        self.panel(Kind::Ask(Rc::new(go)), match unit { "쪽" => "쪽으로 이동", "줄" => "줄로 이동", _ => "슬라이드로 이동" }, &format!("1~{n}"), window, cx);
     }
 
     pub fn help(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut l: Vec<Entry> = self.commands(cx).into_iter().filter(|c| !c.key.is_empty()).map(|c| Entry { cmd: c, sub: String::new(), plus: 0, more: false }).collect();
         // 목록에는 없지만 알려 줄 만한 것
-        for (g, name, key) in [("탭", "1~8번째 탭, 마지막 탭", "Ctrl+1~9"), ("보기", "확대와 축소", "Ctrl+휠"), ("시트", "글이 있는 칸의 끝으로", "Ctrl+화살표"), ("시트", "범위 넓혀 고르기", "Shift+화살표"), ("시트", "모두 고르기", "Ctrl+A"), ("시트", "복사", "Ctrl+C")] {
+        for (g, name, key) in [("탭", "1~8번째 탭, 마지막 탭", "Ctrl+1~9"), ("보기", "확대와 축소", "Ctrl+휠"), ("시트", "글이 있는 칸의 끝으로", "Ctrl+화살표"), ("시트", "범위 넓혀 고르기", "Shift+화살표"), ("시트", "모두 고르기", "Ctrl+A"), ("시트", "복사", "Ctrl+C"), ("이 문서", "그림: 창에 맞춤과 실제 크기", "두 번 누르기"), ("이 문서", "그림: 폴더의 앞뒤 그림", "←/→"), ("이 문서", "그림: 확대와 축소", "휠")] {
             l.push(Entry { cmd: Cmd { key, ..Cmd::head(name) }.of(g), sub: String::new(), plus: 0, more: false });
         }
         let order = ["파일", "탭", "보기", "이동", "이 문서", "시트", "발표", "도움"];
@@ -262,7 +262,7 @@ impl Shell {
         if !matches!(self.veil, Veil::None) { return }
         let was = v.read(cx).about.stamp;
         if !changed(self.watch.entry(path.into()).or_default(), was, now) { return }
-        if cx.global::<Prefs>().reload { v.update(cx, |v, cx| { v.told = true; v.open(window, cx) }) } else {
+        if cx.global::<Prefs>().reload { v.update(cx, |v, cx| if v.grow(window, cx) { v.about.stamp = now } else { v.told = true; v.open(window, cx) }) } else {
             let name = v.read(cx).name.clone();
             v.update(cx, |v, _| v.about.stamp = now);
             self.say(Note::new("reload", format!("{name}: 파일이 바뀌었습니다")).act("다시 불러오기", act(&v, |v, w, cx| v.open(w, cx))), cx);
@@ -300,6 +300,30 @@ impl Shell {
         self.show(Some(at), window, cx);
         if let Some(i) = old { let n = self.closed.len(); self.close(i, window, cx); self.closed.truncate(n) }
         self.keep(cx);
+    }
+
+    /// 이 탭에 같은 폴더의 앞뒤 그림을 보인다. 못 여는 그림은 못 연다고 보인다.
+    pub fn flip(&mut self, from: &Entity<View>, by: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let (from, path) = (from.clone(), from.read(cx).path.clone());
+        let p = path.clone();
+        let work = cx.background_spawn(async move { folder::read(&p, false) });
+        self.going = cx.spawn_in(window, async move |me, cx| {
+            let l = work.await;
+            let _ = me.update_in(cx, |s, w, cx| {
+                let l: Vec<_> = match l { Ok(l) => l.into_iter().filter(|f| f.kind == "image").collect(), Err(e) => return s.say(Note::new("neighbor", e), cx) };
+                let Some(to) = l.iter().position(|f| f.path == path).and_then(|i| l.get((i as i64 + by) as usize)) else { return s.say(Note::new("neighbor", if by > 0 { "폴더의 마지막 그림입니다" } else { "폴더의 첫 그림입니다" }), cx) };
+                let Some(i) = s.tabs.iter().position(|v| *v == from) else { return };
+                if s.tabs.iter().any(|v| v.read(cx).path == to.path) { return s.open(vec![to.path.clone()], w, cx) }
+                let peek = from.read(cx).peek;
+                from.read(cx).rest(w);
+                let v = s.add(to.path.clone(), w, cx);
+                v.update(cx, |v, _| v.peek = peek);
+                s.tabs[i] = v;
+                s.watch.remove(&path);
+                s.keep(cx);
+                if s.at == Some(i) { s.show(Some(i), w, cx) }
+            });
+        });
     }
 
     /// 같은 폴더의 앞뒤 파일로

@@ -15,6 +15,8 @@ use unicode_linebreak::linebreaks;
 
 mod deck;
 pub mod pdf;
+pub mod photo;
+pub mod plain;
 
 /// 그리지 않는 글자 (빈칸, 탭, 그림 자리)
 pub const GAP: u16 = u16::MAX;
@@ -74,10 +76,16 @@ pub struct Doc {
     pub deck: bool,
     /// PDF라 쪽을 통째로 그림으로 그린다. 그림 번호가 쪽 번호다.
     pub pdf: Option<Arc<hayro::hayro_syntax::Pdf>>,
+    /// 그림 파일. 쪽은 하나뿐이다.
+    pub photo: Option<photo::Photo>,
+    /// 텍스트. 쪽이 없고 글만 있다.
+    pub plain: Option<plain::Plain>,
+    /// Markdown을 바꾼 HTML. 끝없이 긴 쪽 하나에 놓았다.
+    pub html: Option<String>,
 }
 
 impl Drop for Doc {
-    fn drop(&mut self) { if self.pdf.is_none() { betterms::handle("/api/close", format!("{{\"id\":{}}}", self.id).as_bytes()); } }
+    fn drop(&mut self) { if self.id != 0 && self.pdf.is_none() { betterms::handle("/api/close", format!("{{\"id\":{}}}", self.id).as_bytes()); } }
 }
 
 // ───────────── 글 모양 ─────────────

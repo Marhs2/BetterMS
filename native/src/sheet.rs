@@ -455,11 +455,11 @@ mod tests {
     fn failures_say_why() {
         let sample = |n: &str| {
             let ts = Arc::new(gpui::TextSystem::new(gpui_platform::bench_text_system()));
-            crate::view::load(&format!("{}/../tests/samples/{n}", env!("CARGO_MANIFEST_DIR")), crate::page::Maker::new(ts)).err().unwrap()
+            crate::view::load(&format!("{}/../tests/samples/{n}", env!("CARGO_MANIFEST_DIR")), crate::page::Maker::new(ts)).err()
         };
-        assert!(sample("make.py").contains("PDF만"));
-        let (gone, locked) = (sample("없는 파일.xlsx"), sample("잠금2010.xlsx"));
-        assert!(!gone.contains("PDF만") && locked.contains("암호"), "{gone} / {locked}");
+        assert_eq!(sample("make.py"), None);
+        let (gone, locked) = (sample("없는 파일.xlsx").unwrap(), sample("잠금2010.xlsx").unwrap());
+        assert!(!gone.contains("암호") && locked.contains("암호"), "{gone} / {locked}");
     }
 
     #[test]

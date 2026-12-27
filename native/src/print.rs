@@ -1,7 +1,7 @@
 //! 인쇄할 쪽을 만든다. 글과 선은 그대로 찍어 PDF로 저장해도 글을 고를 수 있고, 그림이 있는 자리만 점으로 찍는다.
 
 use crate::grid::{rect, theme, Frame, Pane};
-use crate::page::{pdf, Doc};
+use crate::page::{pdf, plain::{Look, Rows}, Doc, Maker};
 use crate::paper;
 use crate::pen::{font_of, spell, Board, Mark, Pen, Text};
 use crate::sheet::Sheet;
@@ -20,11 +20,13 @@ pub enum What { Pages(Arc<Doc>), Book(Arc<Sheet>) }
 /// 시트의 한 쪽
 struct Part { cols: Range<u32>, /** 쪽마다 되풀이하는 행 */ head: Range<u32>, rows: Range<u32>, zoom: f64 }
 
-pub struct Job { pub name: String, what: What, parts: Vec<Part>, /** 시트를 찍을 종이의 너비와 높이 */ paper: [f32; 2], ts: Arc<TextSystem>, svg: SvgRenderer }
+pub struct Job { pub name: String, what: What, parts: Vec<Part>, /** 시트를 찍을 종이의 너비와 높이 */ paper: [f32; 2], /** 텍스트를 종이의 폭에 맞춰 나눈 줄 */ rows: Option<Rows>, /** 그림을 빌려 오는 원래 문서 */ _keep: Option<Arc<Doc>>, ts: Arc<TextSystem>, svg: SvgRenderer }
 
 /// 엑셀이 쓰는 종이 번호와 크기(mm)
 const PAPERS: [(u32, [f32; 2]); 7] = [(9, [210.0, 297.0]), (1, [215.9, 279.4]), (5, [215.9, 355.6]), (8, [297.0, 420.0]), (11, [148.0, 210.0]), (12, [257.0, 364.0]), (13, [182.0, 257.0])];
 const MM: f32 = 96.0 / 25.4;
+/// 텍스트를 찍을 때 종이의 둘레
+const TEXT: f32 = 18.0 * MM;
 
 /// 이 크기와 같은 종이의 번호
 fn paper_no([w, h]: [f32; 2]) -> Option<u32> {
@@ -74,17 +76,54 @@ fn split(s: &Sheet) -> Result<(Vec<Part>, [f32; 2]), String> {
 
 impl Job {
     pub fn new(name: String, what: What, cx: &App) -> Result<Job, String> {
-        let (parts, paper) = match &what { What::Book(s) => split(s)?, _ => (vec![], [0.0; 2]) };
-        Ok(Job { name, what, parts, paper, ts: cx.text_system().clone(), svg: cx.svg_renderer() })
+        Job::with(name, what, cx.text_system().clone(), cx.svg_renderer())
     }
-    pub fn count(&self) -> usize { match &self.what { What::Pages(d) => d.pages.len(), _ => self.parts.len() } }
-    pub fn size(&self, i: usize) -> [f32; 2] { match &self.what { What::Pages(d) => [d.pages[i].w, d.pages[i].h], _ => self.paper } }
+    /// 글이 길면 오래 걸리므로 되도록 뒤에서 부른다.
+    pub fn with(name: String, mut what: What, ts: Arc<TextSystem>, svg: SvgRenderer) -> Result<Job, String> {
+        let (mut parts, mut paper, mut rows, mut keep) = (vec![], [0.0; 2], None, None);
+        match &mut what {
+            What::Book(s) => (parts, paper) = split(s)?,
+            What::Pages(d) => {
+                let a4 = PAPERS[0].1.map(|n| n * MM);
+                if let Some(p) = &d.plain {
+                    if d.text.trim().is_empty() { return Err("인쇄할 내용이 없습니다.".into()) }
+                    let on = p.rows().look;
+                    let look = if on == Look::default() { Look { nums: p.code, mono: p.code, code: p.code, ..on } } else { on };
+                    (rows, paper) = (Some(p.sheets(&d.text, look, a4[0] - TEXT * 2.0)), a4);
+                } else if let Some(p) = &d.photo {
+                    let [w, h] = p.size();
+                    paper = if w > h { [a4[1], a4[0]] } else { a4 };
+                } else if let Some(h) = &d.html {
+                    let new = Maker::new(ts.clone()).sheets(h)?;
+                    keep = Some(std::mem::replace(d, Arc::new(new)));
+                }
+            }
+        }
+        Ok(Job { name, what, parts, paper, rows, _keep: keep, ts, svg })
+    }
+    /// 텍스트를 한 쪽에 찍는 줄 수
+    fn tall(&self, r: &Rows) -> usize { ((self.paper[1] - TEXT * 2.0) / r.look.high()) as usize }
+    pub fn count(&self) -> usize { match (&self.what, &self.rows) { (_, Some(r)) => r.count().div_ceil(self.tall(r)), (What::Pages(d), _) => d.pages.len(), _ => self.parts.len() } }
+    pub fn size(&self, i: usize) -> [f32; 2] { match &self.what { What::Pages(d) if self.paper[0] == 0.0 => [d.pages[i].w, d.pages[i].h], _ => self.paper } }
     fn deck(&self) -> bool { matches!(&self.what, What::Pages(d) if d.deck) }
 
     pub fn marks(&self, i: usize) -> Vec<Mark> {
         let mut out = vec![];
         match &self.what {
-            What::Pages(d) => self.page(d, i, &mut out),
+            What::Pages(d) => if let (Some(r), Some(p)) = (&self.rows, &d.plain) {
+                let (n, look) = (self.tall(r), r.look);
+                let id = self.ts.resolve_font(&look.font());
+                let m = |v: gpui::Pixels| f32::from(v).abs();
+                let (up, down) = (m(self.ts.ascent(id, gpui::px(look.em()))), m(self.ts.descent(id, gpui::px(look.em()))));
+                for row in i * n..((i + 1) * n).min(r.count()) {
+                    let y = TEXT + (row - i * n) as f32 * look.high() + (look.high() - up - down) / 2.0 + up;
+                    out.extend(p.marks(r, &d.text, row).into_iter().map(|(x, text, at, no)| Mark::Text(Text { x: TEXT + x, y, size: look.em(), color: if no { 0x6b7280ff } else { 0xff }, font: look.font(), text, at })));
+                }
+            } else if let Some(p) = &d.photo {
+                let ([w, h], [pw, ph], m) = (p.size(), self.paper, 10.0 * MM);
+                let k = ((pw - m * 2.0) / w).min((ph - m * 2.0) / h).min(1.0);
+                out.push(Mark::Pic([(pw - w * k) / 2.0, (ph - h * k) / 2.0, w * k, h * k], 0));
+            } else { self.page(d, i, &mut out) },
             What::Book(s) => {
                 let p = &self.parts[i];
                 let [top, _, _, left] = s.page.margin.map(|n| n * 96.0);
@@ -137,7 +176,10 @@ impl Job {
     fn pic(&self, src: u32, size: [f32; 2], scale: f32) -> Option<([usize; 2], Arc<gpui::RenderImage>)> {
         let What::Pages(d) = &self.what else { return None };
         let n = size.map(|n| (n * scale).round().clamp(1.0, 16000.0) as i32);
-        let image = if let Some(p) = &d.pdf { pdf::paint(p, src as usize, [0.0, 0.0, size[0], size[1]], n.map(|n| n as u16), Default::default()).map(Arc::new)? } else {
+        let image = if let Some(p) = &d.pdf { pdf::paint(p, src as usize, [0.0, 0.0, size[0], size[1]], n.map(|n| n as u16), Default::default()).map(Arc::new)? } else if let Some(p) = d.photo.as_ref().filter(|p| !p.svg) {
+            let [w, h] = p.size();
+            Arc::new(p.draw([0.0, 0.0, w, h], n.map(|n| n as u32), false)?)
+        } else {
             let tree = self.svg.parse_svg(d.svg(src).as_bytes()).ok()?;
             self.svg.render_parsed(&tree, gpui::SvgSize::ExactSize(gpui::size(DevicePixels(n[0]), DevicePixels(n[1])))).ok()?
         };
@@ -195,15 +237,27 @@ mod tests {
 
     fn job(name: &str, cx: &App) -> Job {
         let ts = Arc::new(TextSystem::new(gpui_platform::bench_text_system()));
-        let path = format!("{}/../tests/samples/{name}", env!("CARGO_MANIFEST_DIR"));
+        let path = if std::path::Path::new(name).is_absolute() { name.into() } else { format!("{}/../tests/samples/{name}", env!("CARGO_MANIFEST_DIR")) };
         let what = match load(&path, crate::page::Maker::new(ts.clone())).unwrap() { Opened::Book(_, s) => What::Book(Arc::new(s)), Opened::Pages(d) => What::Pages(Arc::new(d)) };
-        Job { ts, ..Job::new(name.into(), what, cx).unwrap() }
+        Job::with(name.into(), what, ts, cx.svg_renderer()).unwrap()
     }
     fn words(m: &[Mark]) -> String { m.iter().filter_map(|m| if let Mark::Text(t) = m { assert_eq!(t.text.chars().count(), t.at.len()); Some(t.text.as_str()) } else { None }).collect::<Vec<_>>().join(" ") }
 
     #[gpui::test]
     fn every_kind_makes_pages(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
+            // 보기 모양과 상관없이 글이 빠짐없이 A4에 나뉜다.
+            let dir = std::env::temp_dir().join(format!("betterms-paper-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let put = |name: &str, s: String| { let p = dir.join(name); std::fs::write(&p, s).unwrap(); p.display().to_string() };
+            let log = put("서버.log", (1..=200).map(|i| format!("{i}번째 줄\t끝\n")).collect());
+            let j = job(&log, cx);
+            let all: Vec<String> = (0..j.count()).map(|i| words(&j.marks(i))).collect();
+            assert!(paper_no(j.size(0)) == Some(9) && all.len() == 5 && all[0].starts_with("1 1번째 줄 끝 2 ") && all[4].ends_with("200번째 줄 끝"), "{all:?}");
+            let md = put("안내.md", format!("# 안내\n\n{}", "긴 글이다. ".repeat(4000)));
+            let j = job(&md, cx);
+            assert!(j.count() > 3 && j.size(0)[1] > j.size(0)[0] && words(&j.marks(0)).starts_with("안내 긴"));
+            std::fs::remove_dir_all(dir).unwrap();
             let j = job("보고서.docx", cx);
             assert!(j.count() == 5 && paper_no(j.size(0)) == Some(9));
             let all: Vec<String> = (0..5).map(|i| words(&j.marks(i))).collect();

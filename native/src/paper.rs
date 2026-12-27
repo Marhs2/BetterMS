@@ -44,7 +44,7 @@ pub fn parts(px: &[u8], w: usize, h: usize) -> Vec<Part> {
 }
 
 /// 그려 둔 그림. `scale`은 그릴 때의 배율이다.
-pub struct Shot { pub scale: f32, /** 크게 키운 PDF 쪽에서 그리려는 부분 */ pub area: [f32; 4], /** `image`가 담은 부분 */ pub at: [f32; 4], pub image: Option<Arc<RenderImage>>, /** `image`를 나눈 조각. 비었으면 통째로 그린다. */ pub parts: Vec<Part>, /** 버리면 그리기도 그만둔다 */ pub job: gpui::Task<()> }
+pub struct Shot { pub scale: f32, /** 크게 키운 PDF 쪽에서 그리려는 부분 */ pub area: [f32; 4], /** `image`가 담은 부분 */ pub at: [f32; 4], pub image: Option<Arc<RenderImage>>, /** 움직이는 그림에서 지금 보이는 장면 */ pub frame: usize, /** `image`를 나눈 조각. 비었으면 통째로 그린다. */ pub parts: Vec<Part>, /** 버리면 그리기도 그만둔다 */ pub job: gpui::Task<()> }
 
 /// 크게 키운 PDF 쪽에서 보이는 부분만 또렷하게 그린 그림의 번호
 pub const SHARP: u32 = 1 << 31;
@@ -52,13 +52,16 @@ pub const SHARP: u32 = 1 << 31;
 impl Doc {
     /// 모든 쪽을 담는 크기
     pub fn size(&self) -> [f64; 2] {
+        if let Some(p) = &self.plain { return p.rows().size() }
+        if self.photo.is_some() { return [self.pages[0].w as f64, self.pages[0].h as f64] }
         let w = self.pages.iter().map(|p| p.w).fold(0.0, f32::max) + SIDE * 2.0;
         [w as f64, self.pages.last().map_or(0.0, |p| p.y + p.h + GAP) as f64]
     }
 
     /// 쪽의 왼쪽 위가 놓이는 화면 자리
     fn corner(&self, p: &Page, s: Sight, wide: f64) -> [f64; 2] {
-        [((wide * s.zoom).max(s.room[0]) - p.w as f64 * s.zoom) / 2.0 - s.scroll[0], p.y as f64 * s.zoom - s.scroll[1]]
+        let h = p.h as f64 * s.zoom;
+        [((wide * s.zoom).max(s.room[0]) - p.w as f64 * s.zoom) / 2.0 - s.scroll[0], if self.photo.is_some() { (h.max(s.room[1]) - h) / 2.0 } else { p.y as f64 * s.zoom } - s.scroll[1]]
     }
 
     pub fn seen(&self, s: Sight) -> Range<usize> {
@@ -91,6 +94,7 @@ impl Doc {
 
     /// 화면 자리에서 가장 가까운 글자의 앞
     pub fn hit(&self, s: Sight, p: [f64; 2]) -> Option<u32> {
+        if let Some(t) = &self.plain { return Some(t.hit(&self.text, s, p)) }
         let y = ((p[1] + s.scroll[1]) / s.zoom) as f32;
         let page = &self.pages[self.pages.partition_point(|p| p.y + p.h + GAP / 2.0 < y).min(self.pages.len() - 1)];
         let o = self.corner(page, s, self.size()[0]);
@@ -114,6 +118,7 @@ impl Doc {
 
     /// 글이 놓인 곳: 문서 위에서의 거리와 높이
     pub fn spot(&self, at: u32) -> Option<(f32, f32)> {
+        if let Some(t) = &self.plain { let r = t.rows(); return Some((r.y(r.row(at)) as f32, r.look.high())) }
         self.pages.iter().flat_map(|p| p.slices.iter().filter(|s| s.body).map(move |s| (p, s))).find_map(|(p, s)| {
             let l = self.lines(s).find(|l| l.text.contains(&at))?;
             Some((p.y + s.y + l.y - s.zero(), l.h))
@@ -231,9 +236,21 @@ pub fn rects(k: &Canvas, s: &Slice, over: bool, [sx, sy]: [f32; 2], z: f32, sf: 
     }
 }
 
+/// 비치는 그림 뒤에 까는 바둑판
+fn check(b: Bounds<Pixels>, dark: bool, window: &mut Window) {
+    const N: f32 = 9.0;
+    let (a, c) = if dark { (0x2c2f37ff, 0x343841ff) } else { (0xffffffff, 0xe9ebeeff) };
+    window.paint_quad(fill(b, rgba(a)));
+    let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
+    window.with_content_mask(Some(gpui::ContentMask { bounds: b }), |window| for y in 0..(h / N).ceil() as usize { for x in (y % 2..(w / N).ceil() as usize).step_by(2) {
+        window.paint_quad(fill(Bounds { origin: b.origin + point(px(x as f32 * N), px(y as f32 * N)), size: size(px(N), px(N)) }, rgba(c)));
+    } });
+}
+
 /// `sel`은 고른 글, `hits`는 찾은 글(지금 것은 `on`)
 #[allow(clippy::too_many_arguments)]
-pub fn paint(d: &Doc, s: Sight, t: Theme, sel: [u32; 2], hits: &[(u32, u32)], on: usize, shots: &HashMap<u32, Shot>, b: Bounds<Pixels>, window: &mut Window, _: &mut App) {
+pub fn paint(d: &Doc, s: Sight, t: Theme, sel: [u32; 2], hits: &[(u32, u32)], on: usize, shots: &HashMap<u32, Shot>, b: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    if let Some(p) = &d.plain { return p.paint(&d.text, s, t, sel, hits, on, b, window, cx) }
     let (z, sf, wide) = (s.zoom as f32, window.scale_factor(), d.size()[0]);
     let night = t.tone == Tone::Dark;
     let snap = |v: f32| (v * sf).round() / sf;
@@ -243,10 +260,12 @@ pub fn paint(d: &Doc, s: Sight, t: Theme, sel: [u32; 2], hits: &[(u32, u32)], on
         let c = d.corner(p, s, wide);
         let (left, top) = (snap(ox + c[0] as f32), snap(oy + c[1] as f32));
         let sheet = area(left, top, p.w * z, p.h * z);
+        if let Some(p) = &d.photo { if p.clear { check(sheet.intersect(&b), t.ink >> 24 > 0x80, window) } } else {
         window.paint_quad(fill(sheet, rgba(t.tone.paper())));
         // 테두리 하나로 그리면 쪽 전체를 다시 칠하는 셈이라 가는 네모 넷으로 그린다.
         let (w, h, n, ink) = (p.w * z, p.h * z, 1.0 / sf, rgba(t.ink & !0xff | 0x26));
         for q in [area(left, top, w, n), area(left, top + h - n, w, n), area(left, top, n, h), area(left + w - n, top, n, h)] { window.paint_quad(fill(q, ink)) }
+        }
         // 종이 밖으로 나간 것은 보이지 않는다.
         window.with_content_mask(Some(gpui::ContentMask { bounds: sheet }), |window| for s in &p.slices {
             let k = &d.canvases[s.canvas as usize];
@@ -261,7 +280,7 @@ pub fn paint(d: &Doc, s: Sight, t: Theme, sel: [u32; 2], hits: &[(u32, u32)], on
                     let (at, n) = (area(x, y, w, h), i.size(0));
                     // 배율을 바꾸는 동안에는 점이 맞지 않아 조각 사이에 틈이 보일 수 있다.
                     let same = n.width.0 == (w * sf).round() as i32 && n.height.0 == (h * sf).round() as i32;
-                    if !same || shot.parts.is_empty() { let _ = window.paint_image(at, at, Default::default(), i.clone(), 0, false); return }
+                    if !same || shot.parts.is_empty() { let _ = window.paint_image(at, at, Default::default(), i.clone(), shot.frame, false); return }
                     for (q, color) in &shot.parts {
                         let [l, t, r, b] = q.map(|n| n as f32 / sf);
                         let q = area(x + l, y + t, r - l, b - t);

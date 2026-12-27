@@ -1,4 +1,4 @@
-//! WebView2 없이 엑셀·CSV·Word·한글·PowerPoint·PDF를 보여 주는 시제품. 문서는 BetterMS 엔진이 읽고, 화면은 GPUI가 GPU로 그린다.
+//! WebView2 없이 엑셀·CSV·Word·한글·PowerPoint·PDF·텍스트·Markdown·이미지를 보여 주는 시제품. 문서는 BetterMS 엔진이 읽고, 화면은 GPUI가 GPU로 그린다.
 #![windows_subsystem = "windows"]
 
 mod art;
@@ -10,6 +10,7 @@ mod grid;
 mod home;
 mod html;
 mod icon;
+mod md;
 mod os;
 mod over;
 mod page;
@@ -120,6 +121,8 @@ impl Shell {
         cx.subscribe_in(&v, window, |s, v, e: &Say, w, cx| match e {
             Say::Ready => { let v = v.read(cx); let (p, peek) = (v.path.clone(), v.peek); if !peek { s.home.update(cx, |h, _| h.remember(&p)) } cx.notify() }
             Say::Menu(at, l) => s.doc_menu(l.clone(), *at, w, cx),
+            Say::List(at, l) => s.menu(l.clone(), *at, w, cx),
+            Say::Near(by) => s.flip(v, *by, w, cx),
             Say::Note(n) => s.say(Note { key: n.key.clone(), text: n.text.clone(), act: n.act.clone() }, cx),
             Say::Close => if let Some(i) = s.tabs.iter().position(|x| x == v) { s.close(i, w, cx) },
         }).detach();

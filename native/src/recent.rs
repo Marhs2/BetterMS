@@ -13,7 +13,7 @@ pub struct Doc { pub path: String, /** 마지막으로 연 때(ms) */ pub t: i64
 /// 문서에서 보던 자리
 #[derive(Clone, Default, Serialize, Deserialize, PartialEq, Debug)]
 #[serde(default)]
-pub struct Place { pub tab: String, pub zoom: f64, pub scroll: [f64; 2], pub sel: [u32; 4], pub text: [u32; 2] }
+pub struct Place { pub tab: String, pub zoom: f64, pub scroll: [f64; 2], pub sel: [u32; 4], pub text: [u32; 2], /** 텍스트에서 맨 위에 보이던 글자. 창의 폭이 달라져도 찾아간다. */ pub top: u32 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Recent {
