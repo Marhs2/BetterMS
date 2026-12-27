@@ -63,10 +63,14 @@ pub struct Prefs {
     pub code: [bool; 3],
     /// 문서 옆 목록의 폭
     pub side: f32,
+    /// 발표에서 누를 때마다 하나씩 보인다.
+    pub stepped: bool,
+    /// 슬라이드 아래 노트의 높이와 글자 크기, 발표자 보기의 노트 글자 크기
+    pub notes: [f32; 3],
 }
 
 impl Default for Prefs {
-    fn default() -> Prefs { Prefs { dark: None, tone: Tone::White, restore: false, reload: true, folder: false, by_date: false, ran: vec![], place: None, max: false, prose: [true, false, false], code: [true, true, true], side: 212.0 } }
+    fn default() -> Prefs { Prefs { dark: None, tone: Tone::White, restore: false, reload: true, folder: false, by_date: false, ran: vec![], place: None, max: false, prose: [true, false, false], code: [true, true, true], side: 212.0, stepped: true, notes: [170.0, 15.0, 26.0] } }
 }
 impl Global for Prefs {}
 

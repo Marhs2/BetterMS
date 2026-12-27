@@ -1,9 +1,10 @@
 //! 쪽으로 된 문서를 읽을 때의 일: 옆 목록, 링크, 오간 자리, 바뀐 곳과 메모, 보는 방식
 
 use super::*;
+use crate::page::talk::aim;
 use crate::page::{Goal, Memo, Pin, Way, WHO};
 use crate::sheet::Said;
-use gpui::{anchored, deferred, fill, uniform_list, CursorStyle, ScrollStrategy, UniformListScrollHandle};
+use gpui::{anchored, deferred, fill, list, uniform_list, CursorStyle, ListAlignment, ListState, ScrollStrategy, UniformListScrollHandle};
 use std::ops::Range;
 
 /// 옆 목록의 가장 좁은 폭과 넓은 폭
@@ -32,6 +33,13 @@ pub struct Read {
     /// 목록에서 지금 보는 항목. 바뀌면 목록도 따라간다.
     now: Option<usize>,
     pub thumbs: Rc<RefCell<HashMap<u32, Shot>>>,
+    /// 쪽 목록의 자리와 그것을 만든 문서, 폭. 구역 이름이나 숨김 표시가 있는 줄은 더 높다.
+    roll: Option<(ListState, usize, f32)>,
+    /// 슬라이드 아래의 노트를 열었는지, 끌어서 바꾸는 중인 높이, 보인 슬라이드와 그 안의 자리
+    pub notes: bool,
+    pub tall: Option<f32>,
+    pub noted: usize,
+    pub page: gpui::ScrollHandle,
     /// 떠나온 자리와 돌아오면서 떠난 자리
     been: Vec<Anchor>,
     gone: Vec<Anchor>,
@@ -52,7 +60,7 @@ enum List { Heads, Thumbs }
 fn note(key: &str, text: impl Into<String>) -> Say { Say::Note(Note::new(key, text)) }
 
 /// 적은 사람의 시각 그대로 보인다. 시간대를 믿을 수 없는 파일이 많다.
-fn when(at: &str) -> String {
+pub(super) fn when(at: &str) -> String {
     let Ok(t) = at.trim_end_matches('Z').parse::<jiff::civil::DateTime>() else { return at.chars().take(40).collect() };
     let h = t.hour();
     format!("{}. {}. {}. {} {}:{:02}", t.year(), t.month(), t.day(), if h < 12 { "오전" } else { "오후" }, (h + 11) % 12 + 1, t.minute())
@@ -60,7 +68,7 @@ fn when(at: &str) -> String {
 
 impl View {
     /// 쪽이나 한 줄기로 놓인 글
-    fn leaf(&self) -> Option<&Arc<Doc>> { self.pages.as_ref().filter(|d| d.plain.is_none() && d.photo.is_none()) }
+    pub(super) fn leaf(&self) -> Option<&Arc<Doc>> { self.pages.as_ref().filter(|d| d.plain.is_none() && d.photo.is_none()) }
     /// 쪽을 우리가 놓은 Word와 한글 문서
     fn wordy(&self) -> bool { self.leaf().is_some_and(|d| !d.deck && d.pdf.is_none() && d.html.is_none()) }
 
@@ -161,10 +169,21 @@ impl View {
             let (i, q) = d.over(self.sight(), p)?;
             return d.areas.iter().enumerate().find(|(_, (page, r, _))| *page == i as u32 && (r[0]..r[2]).contains(&q[0]) && (r[1]..r[3]).contains(&q[1])).map(|(k, a)| (k as u32..k as u32, a.2.clone()));
         }
-        d.pinned(d.under(self.sight(), p)?).find_map(|(r, k)| match k { Pin::Link(g) => Some((r.clone(), g.clone())), _ => None })
+        let text = d.under(self.sight(), p).and_then(|at| d.pinned(at).find_map(|(r, k)| match k { Pin::Link(g) => Some((r.clone(), g.clone())), _ => None }));
+        text.or_else(|| {
+            let (i, q) = d.over(self.sight(), p)?;
+            // 글자와 겹치지 않는 번호를 붙인다.
+            d.talk.get(i)?.hot.iter().enumerate().rev().find(|(_, (_, r, _))| (r[0]..r[2]).contains(&q[0]) && (r[1]..r[3]).contains(&q[1])).map(|(k, h)| { let n = u32::MAX - (i * 1000 + k) as u32; (n..n, h.2.clone()) })
+        })
     }
     fn follow_goal(&mut self, d: &Doc, g: &Goal, cx: &mut Context<Self>) {
         let y = match g {
+            Goal::App => return crate::os::launch(&self.path, cx),
+            Goal::Show(go) => return match aim(&d.talk, go, self.here_slide(d), self.here_slide(d)) {
+                None => cx.emit(note("link", "발표를 끝내는 단추입니다. 발표 화면에서만 움직입니다.")),
+                Some(None) => cx.emit(note("link", "이 링크가 가리키는 슬라이드가 없습니다")),
+                Some(Some(i)) => self.jump(i, cx),
+            },
             Goal::Url(u) => { if !crate::os::browse(u, cx) { cx.emit(note("link", format!("이 링크는 열 수 없습니다: {}", u.chars().take(120).collect::<String>()))) } return }
             Goal::At(page, y) => d.pages.get(*page as usize).map(|p| p.y + y),
             Goal::Id(i) => d.pins.iter().find(|p| matches!(&p.1, Pin::Id(k) | Pin::Note(k) if k == i)).and_then(|p| d.spot(p.0.start)).map(|s| s.0),
@@ -187,7 +206,8 @@ impl View {
         let on = link.as_ref().and_then(|(r, g)| Some((r.clone(), match g {
             Goal::Url(u) => u.chars().take(300).collect(),
             Goal::Id(i) => d.pins.iter().find(|p| matches!(&p.1, Pin::Note(k) if k == i)).map(|p| d.copy(p.0.start, p.0.end).trim().chars().take(600).collect())?,
-            Goal::At(..) => return None,
+            Goal::App => "다른 앱으로 열기".into(),
+            Goal::At(..) | Goal::Show(_) => return None,
         }))).or_else(|| {
             let at = Some(()).filter(|_| inside && self.read.way.marks).and_then(|_| d.under(self.sight(), p))?;
             let open = !self.read.shut;
@@ -336,6 +356,7 @@ impl View {
         let kind = self.list()?;
         let here = Sight { scroll: self.goal, ..self.sight() };
         let (mut top, now);
+        let pad = |d: Div| d.flex_1().min_h_0().py(px(6.0));
         let body = match kind {
             List::Heads => {
                 if d.heads.len() > LONG && self.read.sift.is_none() {
@@ -356,13 +377,14 @@ impl View {
                 now = on.and_then(|o| rows.iter().position(|r| *r == o));
                 if rows.is_empty() { top = top.map(|t2| t2.child(div().absolute().left(px(12.0)).top(px(36.0)).text_size(px(13.0)).text_color(rgba(t.ink2)).child("찾는 제목이 없습니다"))) }
                 let base = d.heads.iter().map(|h| h.level).min().unwrap_or(0);
-                uniform_list("heads", rows.len(), cx.processor(move |_, r: Range<usize>, _, cx| r.map(|k| {
+                if self.read.now != now { self.read.now = now; if let Some(i) = now { self.read.list.scroll_to_item(i, ScrollStrategy::Nearest) } }
+                pad(div()).child(uniform_list("heads", rows.len(), cx.processor(move |_, r: Range<usize>, _, cx| r.map(|k| {
                     let (i, h) = (rows[k], &d.heads[rows[k]]);
                     let cur = Some(i) == on;
                     div().id(("head", i)).role(gpui::Role::Button).aria_label(h.text.clone()).flex().items_center().gap(px(8.0)).h(px(ROW)).w(px(w - 13.0)).mx(px(6.0)).pr(px(8.0)).pl(px(8.0 + (h.level - base).min(6) as f32 * 14.0)).rounded(px(7.0)).text_size(px(13.5)).text_color(rgba(if h.level == base { t.ink } else { t.ink2 })).when(cur, |d| d.bg(rgba(t.pick)).text_color(rgba(t.mark)).font_weight(FontWeight::SEMIBOLD)).hover(|s| s.bg(rgba(t.ink & !0xff | 0x0f)))
                         .child(div().flex_1().min_w_0().truncate().child(h.text.clone())).children((!d.roll).then(|| div().flex_none().text_size(px(12.0)).text_color(rgba(t.ink2)).child((h.page + 1).to_string())))
                         .on_click(cx.listener(move |s, _, _, cx| { let Some(y) = s.leaf().and_then(|d| { let h = d.heads.get(i)?; Some(d.pages[h.page as usize].y + h.y) }) else { return }; s.hop([s.goal[0], y as f64 * s.zoom - 24.0], cx) }))
-                }).collect::<Vec<_>>()))
+                }).collect::<Vec<_>>())).track_scroll(&self.read.list).size_full())
             }
             List::Thumbs => {
                 top = None;
@@ -370,26 +392,37 @@ impl View {
                 let tall = d.pages.iter().map(|p| p.h / p.w).fold(0.0, f32::max).min(3.0) * wide;
                 let on = d.at(here);
                 now = Some(on);
-                uniform_list("thumbs", d.pages.len(), cx.processor(move |s, r: Range<usize>, window, cx| {
-                    s.want_thumbs(&d, r.clone(), wide, window, cx);
-                    r.map(|i| {
-                        let (p, cur, doc, shots) = (&d.pages[i], i == on, d.clone(), s.read.thumbs.clone());
-                        let z = (wide / p.w).min(tall / p.h);
-                        let draw = canvas(|_, _, _| (), move |b, _, window, _| window.with_content_mask(Some(gpui::ContentMask { bounds: b }), |window| {
-                            window.paint_quad(fill(b, rgba(t.tone.paper())));
-                            paper::page(&doc, &doc.pages[i], [f32::from(b.origin.x), f32::from(b.origin.y)], z, t, ([0; 2], &[], 0, &[]), &shots.borrow(), b, window);
-                        }));
-                        div().id(("thumb", i)).role(gpui::Role::Button).aria_label(format!("{}{}", i + 1, if d.deck { "번 슬라이드" } else { "쪽" })).flex().h(px(tall + 14.0)).pt(px(7.0)).pl(px(6.0)).gap(px(6.0))
-                            .child(div().w(px(26.0)).text_right().text_size(px(12.0)).text_color(rgba(if cur { t.mark } else { t.ink2 })).when(cur, |d| d.font_weight(FontWeight::BOLD)).child((i + 1).to_string()))
-                            .child(div().w(px(p.w * z + 4.0)).h(px(p.h * z + 4.0)).p(px(1.0)).rounded(px(3.0)).border_1().border_color(rgba(if cur { t.mark } else { t.line })).when(cur, |d| d.shadow_md()).child(draw.size_full()))
-                            .on_click(cx.listener(move |s, _, _, cx| s.jump(i, cx)))
-                    }).collect::<Vec<_>>()
-                }))
+                let key = Arc::as_ptr(&d) as usize;
+                if self.read.roll.as_ref().is_none_or(|r| (r.1, r.2) != (key, wide)) {
+                    let l = ListState::new(0, ListAlignment::Top, px(300.0));
+                    l.reset_with_uniform_height(d.pages.len(), px(tall + 14.0));
+                    (self.read.roll, self.read.now) = (Some((l, key, wide)), None);
+                }
+                let roll = self.read.roll.as_ref().unwrap().0.clone();
+                if self.read.now != now { self.read.now = now; roll.scroll_to_reveal_item(on) }
+                pad(div()).child(list(roll, cx.processor(move |s, i: usize, window, cx| {
+                    s.want_thumbs(&d, i..i + 1, wide, window, cx);
+                    let (p, cur, doc, shots) = (&d.pages[i], i == on, d.clone(), s.read.thumbs.clone());
+                    let z = (wide / p.w).min(tall / p.h);
+                    let draw = canvas(|_, _, _| (), move |b, _, window, _| window.with_content_mask(Some(gpui::ContentMask { bounds: b }), |window| {
+                        window.paint_quad(fill(b, rgba(t.tone.paper())));
+                        paper::page(&doc, &doc.pages[i], [f32::from(b.origin.x), f32::from(b.origin.y)], z, t, ([0; 2], &[], 0, &[]), &shots.borrow(), b, window);
+                    }));
+                    let talk = d.talk.get(i);
+                    let hidden = talk.is_some_and(|t| t.hidden);
+                    let what = [hidden.then(|| "숨김".to_string()), talk.filter(|t| !t.comments.is_empty()).map(|t| format!("메모 {}", t.comments.len()))].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+                    let name = d.parts.iter().find(|p| p.1 == i).map(|p| div().px(px(12.0)).pt(px(if i == 0 { 2.0 } else { 12.0 })).pb(px(2.0)).text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).truncate().child(p.0.clone()));
+                    div().w_full().children(name).child(div().id(("thumb", i)).role(gpui::Role::Button).aria_label(format!("{}{}", i + 1, if d.deck { "번 슬라이드" } else { "쪽" })).flex().py(px(7.0)).pl(px(6.0)).gap(px(6.0))
+                        .child(div().w(px(26.0)).text_right().text_size(px(12.0)).text_color(rgba(if cur { t.mark } else { t.ink2 })).when(cur, |d| d.font_weight(FontWeight::BOLD)).child((i + 1).to_string()))
+                        .child(div().child(div().w(px(p.w * z + 4.0)).h(px(p.h * z + 4.0)).p(px(1.0)).rounded(px(3.0)).border_1().border_color(rgba(if cur { t.mark } else { t.line })).bg(rgba(t.tone.paper())).when(cur, |d| d.shadow_md()).child(div().size_full().when(hidden, |d| d.opacity(0.4)).child(draw.size_full())))
+                            .children((!what.is_empty()).then(|| div().mt(px(2.0)).text_size(px(12.0)).text_color(rgba(t.ink2)).child(what))))
+                        .when(d.deck, |e| e.on_mouse_down(MouseButton::Right, cx.listener(move |s, e: &MouseDownEvent, _, cx| { let l = s.deck_menu(&cx.entity(), Some(i)); cx.emit(Say::List(e.position, l)) })))
+                        .on_click(cx.listener(move |s, _, _, cx| s.jump(i, cx)))).into_any_element()
+                })).size_full())
             }
         };
-        if self.read.now != now { self.read.now = now; if let Some(i) = now { self.read.list.scroll_to_item(i, ScrollStrategy::Nearest) } }
         let left = f32::from(self.area.origin.x) - w;
-        Some(div().relative().flex().flex_none().flex_col().w(px(w)).h_full().bg(rgba(t.surface)).border_r_1().border_color(rgba(t.line)).children(top).child(body.track_scroll(&self.read.list).flex_1().min_h_0().py(px(6.0)))
+        Some(div().relative().flex().flex_none().flex_col().w(px(w)).h_full().bg(rgba(t.surface)).border_r_1().border_color(rgba(t.line)).children(top).child(body)
             .child(div().id("side-edge").absolute().top_0().bottom_0().right(px(-3.0)).w(px(6.0)).cursor(CursorStyle::ResizeLeftRight).on_mouse_down(MouseButton::Left, cx.listener(move |s, _, _, cx| { s.drag = Drag::Side(left); cx.stop_propagation() }))))
     }
 
@@ -424,6 +457,7 @@ impl View {
         let one = |id: &'static str, name: &'static str, on: bool| self.button(id, "").aria_label(name).when(on, |d| d.bg(rgba(t.pick))).child(crate::icon::line(id, if on { t.mark } else { t.ink2 }, 15.0));
         let mut l = vec![];
         if self.list().is_some() { l.push(one("list", "옆 목록", self.read.open == Some(true)).on_click(cx.listener(|s, _, w, cx| s.toggle_list(w, cx)))) }
+        l.extend(self.deck_button(cx));
         if !self.read.been.is_empty() { l.push(one("left", "돌아가기", false).on_click(cx.listener(|s, _, _, cx| s.turn_back(true, cx)))) }
         l
     }

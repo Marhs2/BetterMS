@@ -112,7 +112,7 @@ impl Photo {
     pub fn doc(self) -> Result<Doc, String> {
         let [w, h] = self.size();
         let c = Canvas { pics: vec![Pic { x: 0.0, y: 0.0, w, h, src: 0 }], ..Canvas::default() };
-        let s = Slice { canvas: 0, from: f32::MIN, to: f32::MAX, x: 0.0, y: 0.0, lines: 0..0, rects: 0..0, pics: 0..1, body: false };
+        let s = Slice { canvas: 0, from: f32::MIN, to: f32::MAX, x: 0.0, y: 0.0, lines: 0..0, rects: 0..0, pics: 0..1, body: false, who: 0 };
         let pics = if self.svg {
             let t = clean(&String::from_utf8_lossy(&self.src.bytes)).ok_or(BAD)?;
             let at = match self.turn { 0 => None, 1 => Some(format!("translate({w} 0) rotate(90)")), 2 => Some(format!("translate({w} {h}) rotate(180)")), _ => Some(format!("translate(0 {h}) rotate(270)")) };

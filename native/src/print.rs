@@ -1,7 +1,7 @@
 //! 인쇄할 쪽을 만든다. 글과 선은 그대로 찍어 PDF로 저장해도 글을 고를 수 있고, 그림이 있는 자리만 점으로 찍는다.
 
 use crate::grid::{rect, theme, Frame, Pane};
-use crate::page::{pdf, plain::{Look, Rows}, Doc, Maker};
+use crate::page::{pdf, plain::{Look, Plain, Rows}, Doc, Maker};
 use crate::paper;
 use crate::pen::{font_of, spell, Board, Mark, Pen, Text};
 use crate::sheet::Sheet;
@@ -20,7 +20,12 @@ pub enum What { Pages(Arc<Doc>), Book(Arc<Sheet>) }
 /// 시트의 한 쪽
 struct Part { cols: Range<u32>, /** 쪽마다 되풀이하는 행 */ head: Range<u32>, rows: Range<u32>, zoom: f64 }
 
-pub struct Job { pub name: String, what: What, parts: Vec<Part>, /** 시트를 찍을 종이의 너비와 높이 */ paper: [f32; 2], /** 텍스트를 종이의 폭에 맞춰 나눈 줄 */ rows: Option<Rows>, /** 그림을 빌려 오는 원래 문서 */ _keep: Option<Arc<Doc>>, ts: Arc<TextSystem>, svg: SvgRenderer }
+pub struct Job { pub name: String, what: What, parts: Vec<Part>, /** 시트를 찍을 종이의 너비와 높이 */ paper: [f32; 2], /** 텍스트를 종이의 폭에 맞춰 나눈 줄 */ rows: Option<Rows>, /** 유인물 */ hand: Option<Hand>, /** 그림을 빌려 오는 원래 문서 */ _keep: Option<Arc<Doc>>, ts: Arc<TextSystem>, svg: SvgRenderer }
+
+/// 한 쪽에 슬라이드 여러 장을, 또는 한 장과 노트를 찍는다.
+struct Hand { per: usize, plain: Plain, /** 슬라이드마다 아래에 적을 글과 나눈 줄 */ text: Vec<(String, Rows)>, /** 쪽마다 처음 슬라이드와 적을 줄 */ pages: Vec<(usize, Range<usize>)> }
+/// 유인물의 둘레: 위아래와 옆
+const EDGE: [f32; 2] = [14.0 * MM, 17.0 * MM];
 
 /// 엑셀이 쓰는 종이 번호와 크기(mm)
 const PAPERS: [(u32, [f32; 2]); 7] = [(9, [210.0, 297.0]), (1, [215.9, 279.4]), (5, [215.9, 355.6]), (8, [297.0, 420.0]), (11, [148.0, 210.0]), (12, [257.0, 364.0]), (13, [182.0, 257.0])];
@@ -102,15 +107,84 @@ impl Job {
                 }
             }
         }
-        Ok(Job { name, what, parts, paper, rows, _keep: keep, ts, svg })
+        Ok(Job { name, what, parts, paper, rows, hand: None, _keep: keep, ts, svg })
+    }
+    /// 슬라이드를 유인물로 바꾼다. `per`: 한 쪽에 넣을 장 수(3이나 6). 1은 한 장과 그 노트, 0은 그대로.
+    pub fn hand(mut self, per: usize) -> Job {
+        let What::Pages(d) = &self.what else { return self };
+        if per == 0 || !d.deck { return self }
+        self.paper = PAPERS[0].1.map(|n| n * MM);
+        let (plain, look) = (Plain::new(Default::default(), self.ts.clone()), Look::default());
+        let text: Vec<_> = d.talk.iter().enumerate().map(|(i, t)| {
+            let s = format!("{}{}{}", i + 1, if t.hidden { " (숨긴 슬라이드)" } else { "" }, if per == 1 && !t.notes.is_empty() { format!("\n{}", t.notes) } else { String::new() });
+            let r = plain.sheets(&s, look, self.paper[0] - EDGE[1] * 2.0);
+            (s, r)
+        }).collect();
+        let mut pages = vec![];
+        for (i, (_, r)) in text.iter().enumerate().step_by(per) {
+            let n = r.count();
+            if per > 1 { pages.push((i, 0..0)); continue }
+            // 긴 노트는 다음 쪽으로 이어진다.
+            let room = |top: f32| ((self.paper[1] - EDGE[0] - top) / look.high()) as usize;
+            let mut at = room(EDGE[0] + Self::small(d, i, 1)[1] + 22.0).min(n);
+            pages.push((i, 0..at));
+            while at < n { let to = (at + room(EDGE[0])).min(n); pages.push((i, at..to)); at = to }
+        }
+        self.hand = Some(Hand { per, plain, text, pages });
+        self
+    }
+    /// 유인물에서 슬라이드 한 장의 너비와 높이, 배율
+    fn small(d: &Doc, i: usize, per: usize) -> [f32; 3] {
+        let (p, [w, h]) = (&d.pages[i], match per { 1 => [660.0, 460.0], 3 => [400.0, 290.0], _ => [317.0, 290.0] });
+        let k = (w / p.w).min(h / p.h);
+        [p.w * k, p.h * k, k]
+    }
+    fn handout(&self, d: &Doc, h: &Hand, page: usize) -> Vec<Mark> {
+        let (mut out, (from, rows)) = (vec![], &h.pages[page]);
+        let look = Look::default();
+        let id = self.ts.resolve_font(&look.font());
+        let up = f32::from(self.ts.ascent(id, gpui::px(look.em()))).abs();
+        let write = |i: usize, row: usize, x: f32, y: f32, k: f32, out: &mut Vec<Mark>| { let (s, r) = &h.text[i]; out.extend(h.plain.marks(r, s, row).into_iter().map(|(dx, text, at, _)| Mark::Text(Text { x: x + dx * k, y: y + up * k, size: look.em() * k, color: 0x333333ff, font: look.font(), text, at: at.iter().map(|a| a * k).collect() }))) };
+        let put = |i: usize, x: f32, y: f32, out: &mut Vec<Mark>| {
+            let [w, t, k] = Self::small(d, i, h.per);
+            let mut m = vec![];
+            self.page(d, i, &mut m);
+            out.push(Mark::Clip(Some([x, y, w, t])));
+            out.extend(m.into_iter().map(|m| m.at([x, y], k)));
+            out.push(Mark::Clip(None));
+            for q in [[x, y, w, 1.0], [x, y + t - 1.0, w, 1.0], [x, y, 1.0, t], [x + w - 1.0, y, 1.0, t]] { out.push(Mark::Fill(q, 0xbbbbbbff)) }
+            [w, t]
+        };
+        let [top, left] = EDGE;
+        if h.per == 1 {
+            let y = if rows.start == 0 { top + put(*from, left, top, &mut out)[1] + 22.0 } else { top };
+            for (n, row) in rows.clone().enumerate() { write(*from, row, left, y + n as f32 * look.high(), 1.0, &mut out) }
+            return out;
+        }
+        let (cols, wide) = if h.per == 6 { (2, (self.paper[0] - left * 2.0 + 26.0) / 2.0) } else { (1, 0.0) };
+        let mut y = top;
+        for r in (*from..(from + h.per).min(d.pages.len())).collect::<Vec<_>>().chunks(cols) {
+            let mut tall: f32 = 0.0;
+            for (c, i) in r.iter().enumerate() {
+                let x = left + c as f32 * wide;
+                let [w, t] = put(*i, x, y, &mut out);
+                write(*i, 0, x, y + t + 5.0, 0.85, &mut out);
+                // 옆에 받아 적을 줄
+                if cols == 1 { for n in 1..=7 { out.push(Mark::Fill([x + w + 26.0, y + t * n as f32 / 7.0 - 1.0, self.paper[0] - left * 2.0 - w - 26.0, 1.0], 0xaaaaaaff)) } }
+                tall = tall.max(t);
+            }
+            y += tall + 46.0;
+        }
+        out
     }
     /// 텍스트를 한 쪽에 찍는 줄 수
     fn tall(&self, r: &Rows) -> usize { ((self.paper[1] - TEXT * 2.0) / r.look.high()) as usize }
-    pub fn count(&self) -> usize { match (&self.what, &self.rows) { (_, Some(r)) => r.count().div_ceil(self.tall(r)), (What::Pages(d), _) => d.pages.len(), _ => self.parts.len() } }
+    pub fn count(&self) -> usize { if let Some(h) = &self.hand { return h.pages.len() } match (&self.what, &self.rows) { (_, Some(r)) => r.count().div_ceil(self.tall(r)), (What::Pages(d), _) => d.pages.len(), _ => self.parts.len() } }
     pub fn size(&self, i: usize) -> [f32; 2] { match &self.what { What::Pages(d) if self.paper[0] == 0.0 => [d.pages[i].w, d.pages[i].h], _ => self.paper } }
-    fn deck(&self) -> bool { matches!(&self.what, What::Pages(d) if d.deck) }
+    fn deck(&self) -> bool { self.hand.is_none() && matches!(&self.what, What::Pages(d) if d.deck) }
 
     pub fn marks(&self, i: usize) -> Vec<Mark> {
+        if let (Some(h), What::Pages(d)) = (&self.hand, &self.what) { return self.handout(d, h, i) }
         let mut out = vec![];
         match &self.what {
             What::Pages(d) => if let (Some(r), Some(p)) = (&self.rows, &d.plain) {
@@ -144,13 +218,7 @@ impl Job {
                             let mut m = vec![];
                             self.page(d, i, &mut m);
                             let (k, [x, y]) = (p.zoom as f32, [at[0] as f32, at[1] as f32]);
-                            let four = |q: [f32; 4]| [x + q[0] * k, y + q[1] * k, q[2] * k, q[3] * k];
-                            out.extend(m.into_iter().map(|m| match m {
-                                Mark::Fill(q, c) => Mark::Fill(four(q), c),
-                                Mark::Pic(q, n) => Mark::Pic(four(q), n),
-                                Mark::Text(t) => Mark::Text(Text { x: x + t.x * k, y: y + t.y * k, size: t.size * k, at: t.at.iter().map(|a| a * k).collect(), ..t }),
-                                m => m,
-                            }));
+                            out.extend(m.into_iter().map(|m| m.at([x, y], k)));
                         }
                     });
                     y += h;
@@ -303,6 +371,15 @@ mod tests {
             let j = job("발표.pptx", cx);
             let (b, rest) = j.board(0, 0.5);
             let b = b.unwrap();
+            // 유인물: 여섯 장씩 한 쪽에, 노트는 슬라이드 아래에
+            let n = j.count();
+            let (six, one) = (job("발표.pptx", cx).hand(6), job("발표연습.pptx", cx).hand(1));
+            assert!(six.count() == n.div_ceil(6) && paper_no(six.size(0)) == Some(9) && !six.deck(), "{n}");
+            assert!(six.marks(0).iter().all(|m| !matches!(m, Mark::Text(t) if t.x > 794.0 || t.y > 1123.0)));
+            let What::Pages(d) = &one.what else { panic!() };
+            let i = d.talk.iter().position(|t| !t.notes.is_empty()).unwrap();
+            let at = one.hand.as_ref().unwrap().pages.iter().position(|p| p.0 == i).unwrap();
+            assert!(words(&one.marks(at)).contains(d.talk[i].notes.split_whitespace().next().unwrap()));
             assert!(j.deck() && !words(&rest).trim().is_empty() && !rest.iter().any(|m| matches!(m, Mark::Pic(..))) && b.w * 9 / 16 == b.h && b.px.chunks(4).any(|p| p[..3] != [255; 3]));
         });
     }

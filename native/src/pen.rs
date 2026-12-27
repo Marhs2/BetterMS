@@ -14,6 +14,18 @@ pub enum Mark {
     /// 다음 `Clip`까지 이 안에만 찍는다. 없으면 종이 전체다.
     Clip(Option<[f32; 4]>),
 }
+impl Mark {
+    /// `k`배로 줄여 이 자리로 옮긴다.
+    pub fn at(self, [x, y]: [f32; 2], k: f32) -> Mark {
+        let four = |q: [f32; 4]| [x + q[0] * k, y + q[1] * k, q[2] * k, q[3] * k];
+        match self {
+            Mark::Fill(q, c) => Mark::Fill(four(q), c),
+            Mark::Pic(q, n) => Mark::Pic(four(q), n),
+            Mark::Text(t) => Mark::Text(Text { x: x + t.x * k, y: y + t.y * k, size: t.size * k, at: t.at.iter().map(|a| a * k).collect(), ..t }),
+            m => m,
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct Text { pub x: f32, /** 기준선 */ pub y: f32, pub size: f32, pub color: u32, pub font: Font, pub text: String, /** `x`에서 글자마다의 거리 */ pub at: Vec<f32> }

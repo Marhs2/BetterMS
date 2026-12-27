@@ -67,7 +67,7 @@ pub fn open(path: &str) -> Result<Doc, String> {
         let (w, h) = p.render_dimensions();
         let [w, h] = [w, h].map(|n| if n.is_finite() { (n * PT).clamp(1.0, 40000.0) } else { 1.0 });
         doc.canvases.push(Canvas { pics: vec![Pic { x: 0.0, y: 0.0, w, h, src: i as u32 }], ..Default::default() });
-        doc.pages.push(Page::new(w, h, vec![Slice { canvas: i as u32, from: f32::MIN, to: f32::MAX, x: 0.0, y: 0.0, lines: 0..0, rects: 0..0, pics: 0..1, body: true }]));
+        doc.pages.push(Page::new(w, h, vec![Slice { canvas: i as u32, from: f32::MIN, to: f32::MAX, x: 0.0, y: 0.0, lines: 0..0, rects: 0..0, pics: 0..1, body: true, who: 0 }]));
     }
     if doc.pages.is_empty() { return Err("보여 줄 쪽이 없습니다.".into()) }
     doc.stack(false);

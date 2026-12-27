@@ -1,5 +1,7 @@
 //! 창이 하는 일: 명령 목록과 그것을 띄우는 메뉴·검색·단축키 창, 바뀐 파일 다시 읽기, 같은 폴더의 파일.
 
+use crate::view::show::{Aside, End, Show};
+use crate::Play;
 use crate::cmd::{act, combo, Cmd, Note};
 use crate::folder::{self, Folder, Pick};
 use crate::grid::{theme, Theme};
@@ -69,7 +71,7 @@ impl Shell {
 
     /// 문서보다 먼저 받는 키
     pub fn key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(self.veil, Veil::None) { return }
+        if !matches!(self.veil, Veil::None) || self.play.is_some() { return }
         let k = combo(&e.keystroke);
         let fun = |k: &str| k.len() > 1 && k.starts_with('f') && k[1..].parse::<u8>().is_ok();
         if !k.starts_with("Ctrl+") && !k.starts_with("Alt+") && !fun(k.trim_start_matches("Shift+")) { return }
@@ -188,7 +190,7 @@ impl Shell {
     pub fn help(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut l: Vec<Entry> = self.commands(cx).into_iter().filter(|c| !c.key.is_empty()).map(|c| Entry { cmd: c, sub: String::new(), plus: 0, more: false }).collect();
         // 목록에는 없지만 알려 줄 만한 것
-        for (g, name, key) in [("탭", "1~8번째 탭, 마지막 탭", "Ctrl+1~9"), ("보기", "확대와 축소", "Ctrl+휠"), ("시트", "글이 있는 칸의 끝으로", "Ctrl+화살표"), ("시트", "범위 넓혀 고르기", "Shift+화살표"), ("시트", "모두 고르기", "Ctrl+A"), ("시트", "복사", "Ctrl+C"), ("시트", "행을 목록으로 보기", "Space"), ("시트", "열 전체, 행 전체 고르기", "Ctrl+Space Shift+Space"), ("이 문서", "그림: 창에 맞춤과 실제 크기", "두 번 누르기"), ("이 문서", "그림: 폴더의 앞뒤 그림", "←/→"), ("이 문서", "그림: 확대와 축소", "휠")] {
+        for (g, name, key) in [("탭", "1~8번째 탭, 마지막 탭", "Ctrl+1~9"), ("보기", "확대와 축소", "Ctrl+휠"), ("시트", "글이 있는 칸의 끝으로", "Ctrl+화살표"), ("시트", "범위 넓혀 고르기", "Shift+화살표"), ("시트", "모두 고르기", "Ctrl+A"), ("시트", "복사", "Ctrl+C"), ("시트", "행을 목록으로 보기", "Space"), ("시트", "열 전체, 행 전체 고르기", "Ctrl+Space Shift+Space"), ("이 문서", "그림: 창에 맞춤과 실제 크기", "두 번 누르기"), ("이 문서", "그림: 폴더의 앞뒤 그림", "←/→"), ("이 문서", "그림: 확대와 축소", "휠"), ("발표", "발표하는 중: 쓸 수 있는 키 모두 보기", "F1")] {
             l.push(Entry { cmd: Cmd { key, ..Cmd::head(name) }.of(g), sub: String::new(), plus: 0, more: false });
         }
         let order = ["파일", "탭", "보기", "이동", "이 문서", "시트", "발표", "도움"];
@@ -246,6 +248,75 @@ impl Shell {
             Veil::Panel(p) => Some(deferred(div().absolute().inset_0().child(p.what.clone())).with_priority(1).into_any_element()),
         };
         div().absolute().inset_0().children(self.toast(t, cx)).children(veil)
+    }
+
+    // ── 발표 ──
+
+    /// 화면이 둘이면 이 창은 발표자 보기가 되고, 청중에게는 다른 화면에 새 창을 띄운다.
+    pub fn play(&mut self, v: &Entity<View>, at: usize, aside: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(doc) = v.read(cx).deck().cloned() else { return };
+        let name = v.read(cx).name.clone();
+        if self.play.is_some() { return }
+        self.veil = Veil::None;
+        v.read(cx).rest(window);
+        let here = window.display(cx).map(|d| d.id());
+        let wall = cx.displays().into_iter().find(|d| here.is_some_and(|h| h != d.id()));
+        let aside = aside || wall.is_some();
+        let show = cx.new(|cx| Show::new(doc, at, wall.is_some(), cx));
+        cx.subscribe_in(&show, window, |s, _, _: &End, w, cx| s.stop(w, cx)).detach();
+        let mut play = Play { of: v.clone(), show: show.clone(), aside: None, full: false };
+        if aside {
+            let a = cx.new(|cx| Aside::new(show.clone(), window, cx));
+            a.read(cx).focus.clone().focus(window, cx);
+            play.aside = Some(a);
+            let bounds = wall.as_ref().map_or_else(|| gpui::Bounds::centered(None, gpui::size(px(1120.0), px(660.0)), cx), |d| d.bounds());
+            let options = gpui::WindowOptions {
+                window_bounds: Some(if wall.is_some() { gpui::WindowBounds::Fullscreen(bounds) } else { gpui::WindowBounds::Windowed(bounds) }),
+                display_id: wall.map(|d| d.id()), focus: false,
+                titlebar: Some(gpui::TitlebarOptions { title: Some(format!("{name} - 발표 화면").into()), ..Default::default() }),
+                ..Default::default()
+            };
+            let root = show.clone();
+            let open = cx.open_window(options, move |window, cx| {
+                let end = root.downgrade();
+                // 창을 닫는 것은 발표를 끝내는 것이다.
+                window.on_window_should_close(cx, move |_, cx| { let _ = end.update(cx, |_, cx| cx.emit(End)); false });
+                root
+            });
+            cx.spawn_in(window, async move |me, cx| {
+                let got = open.await;
+                let _ = me.update_in(cx, |s, w, cx| match got {
+                    // 창이 뜨기 전에 끝냈으면 바로 닫는다.
+                    Ok(h) => if s.play.as_ref().is_some_and(|p| p.show == show) { show.update(cx, |s, _| s.window = Some(h.into())); w.activate_window() } else { let _ = h.update(cx, |_, w, _| w.remove_window()); },
+                    Err(_) => { s.stop(w, cx); s.say(Note::new("show", "발표 화면을 띄우지 못했습니다"), cx) }
+                });
+            }).detach();
+        } else {
+            show.read(cx).focus.clone().focus(window, cx);
+            play.full = !window.is_fullscreen();
+            if play.full { window.toggle_fullscreen() }
+        }
+        self.play = Some(play);
+        cx.notify();
+    }
+
+    /// 발표를 끝내고 보던 슬라이드로 돌아온다.
+    pub fn stop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = self.play.take() else { return };
+        let (at, other) = { let s = p.show.read(cx); (s.at, s.window) };
+        match other { Some(h) => { let _ = h.update(cx, |_, w, _| w.remove_window()); } None => p.show.read(cx).rest(window) }
+        if p.full && window.is_fullscreen() { window.toggle_fullscreen() }
+        p.of.update(cx, |v, cx| v.jump(at, cx));
+        if let Some(v) = self.now() { v.read(cx).focus.clone().focus(window, cx) }
+        cx.notify();
+    }
+
+    /// 발표하는 문서를 다시 읽었으면 새것으로 바꾼다.
+    pub fn replay(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = &self.play else { return };
+        let Some(d) = p.of.read(cx).deck().cloned() else { return };
+        let show = p.show.clone();
+        match show.read(cx).window { Some(h) => { let _ = h.update(cx, |_, w, cx| show.update(cx, |s, cx| s.swap(d, w, cx))); } None => show.update(cx, |s, cx| s.swap(d, window, cx)) }
     }
 
     // ── 바뀐 파일 ──

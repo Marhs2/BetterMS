@@ -27,3 +27,19 @@ pub fn launch(path: &str, _: &App) {
 }
 #[cfg(not(windows))]
 pub fn launch(path: &str, cx: &App) { cx.open_with_system(std::path::Path::new(path)) }
+
+/// 발표하는 동안 화면이 꺼지거나 잠기지 않게 한다. 화면을 그리는 스레드에서만 부른다.
+pub fn awake(on: bool) {
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::Power::{SetThreadExecutionState, ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED};
+        unsafe { SetThreadExecutionState(if on { ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED } else { ES_CONTINUOUS }) };
+    }
+    #[cfg(not(windows))]
+    let _ = on;
+}
+/// 마우스 화살표를 숨긴다. 움직이면 운영체제가 다시 보인다.
+pub fn hide_mouse() {
+    #[cfg(windows)]
+    unsafe { windows::Win32::UI::WindowsAndMessaging::SetCursor(None) };
+}

@@ -2,15 +2,19 @@
 //! 글 위에 다시 도형이 겹칠 때만 장(`Layer`)을 나누므로, 슬라이드 대부분은 그림 한 장이면 된다.
 
 use super::*;
+use super::talk::{Bit, Piece, Talk};
 use std::fmt::Write;
 
 #[derive(Deserialize)]
-struct Slide { html: String, /** 저마다 크기가 다를 때만 있다 */ #[serde(default)] w: Option<f32>, #[serde(default)] h: Option<f32>, #[serde(default)] hidden: bool }
+struct Slide { html: String, /** 저마다 크기가 다를 때만 있다 */ #[serde(default)] w: Option<f32>, #[serde(default)] h: Option<f32>, #[serde(flatten)] talk: Talk }
+
+#[derive(Deserialize)]
+struct Part { name: String, at: usize }
 
 struct Size { w: f32, h: f32 }
 
 #[derive(Deserialize)]
-struct Reply { id: u64, w: f32, h: f32, slides: Vec<Slide> }
+struct Reply { id: u64, w: f32, h: f32, slides: Vec<Slide>, #[serde(default)] sections: Vec<Part> }
 
 /// 옮기고 돌리고 뒤집는 셈. SVG의 matrix와 차례가 같다.
 type Turn = [f32; 6];
@@ -20,6 +24,8 @@ type Span = [f32; 4];
 const STILL: Turn = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 /// 장은 여기까지만 나눈다. 마지막 장에서는 글도 그림에 그려 넣어 차례를 지킨다.
 const LAST: usize = 11;
+/// 움직이는 조각은 저마다 장이 있어야 한다. 이보다 많으면 나머지는 움직이지 않고 처음부터 보인다.
+const MOVING: usize = 300;
 /// 이보다 많으면 겹치는지 하나하나 보지 않고 맨 위에 놓는다.
 const MANY: usize = 3000;
 
@@ -54,24 +60,53 @@ fn both(a: Span, b: Span) -> Span { [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[
 fn meets(a: Span, b: Span) -> bool { a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3] }
 
 #[derive(Default)]
-struct Layer { svg: String, drawn: Vec<Span>, said: Vec<Span>, f: Flow }
+struct Layer { svg: String, drawn: Vec<Span>, said: Vec<Span>, f: Flow, /** 이 장이 통째로 한 조각이면 그 번호 */ who: u32 }
 
 #[derive(Default)]
-struct Deck { layers: Vec<Layer>, count: usize }
+struct Deck {
+    layers: Vec<Layer>,
+    count: usize,
+    talk: Talk,
+    /// 지금 놓는 것이 든 움직이는 도형들과 그 조각
+    boxes: Vec<String>,
+    who: u32,
+}
 
 impl Deck {
+    /// 글을 그림에 그려 넣어야 하는 장
+    fn last(&self) -> usize { if self.talk.steps.is_empty() { LAST } else { MOVING + LAST } }
+    /// 지금 도형의 문단이나 바탕, 또는 통째를 나타내는 조각
+    fn piece(&mut self, para: Option<u32>, back: bool) -> u32 {
+        if self.boxes.is_empty() || self.layers.len() > MOVING { return 0 }
+        let p = Piece { boxes: self.boxes.clone(), para, back };
+        let l = &mut self.talk.pieces;
+        l.iter().rposition(|x| *x == p).unwrap_or_else(|| { l.push(p); l.len() - 1 }) as u32 + 1
+    }
+    /// 지금 도형의 일부만 움직이는 일이 있는지
+    fn apart(&self, f: impl Fn(&Bit) -> bool) -> bool { self.boxes.last().is_some_and(|b| self.talk.steps.iter().flatten().any(|x| x.s == *b && x.p.as_ref().is_some_and(&f))) }
     /// 앞서 놓은 것과의 차례를 지키면서 가장 아래에 있는 장
     fn layer(&mut self, b: Span, text: bool) -> usize {
         self.count += 1;
-        let at = if self.count > MANY { self.layers.len() - 1 + (!text && !self.layers.last().unwrap().said.is_empty()) as usize } else {
+        let last = self.last();
+        if self.who > 0 {
+            // 따로 움직이는 것은 늘 맨 위의 제 장에만 놓는다.
+            let l = self.layers.last_mut().unwrap();
+            if l.who != self.who || !text && l.said.iter().any(|s| meets(*s, b)) { self.layers.push(Layer { who: self.who, ..Layer::default() }) }
+            let l = self.layers.last_mut().unwrap();
+            if text { l.said.push(b) } else { l.drawn.push(b) }
+            return self.layers.len() - 1;
+        }
+        let mut at = if self.count > MANY { self.layers.len() - 1 + (!text && !self.layers.last().unwrap().said.is_empty()) as usize } else {
             self.layers.iter().enumerate().rev().find_map(|(i, l)| {
                 let on = |v: &[Span]| v.iter().any(|s| meets(*s, b));
                 if on(&l.said) { Some(i + !text as usize) } else { on(&l.drawn).then_some(i) }
             }).unwrap_or(0)
-        }.min(LAST);
+        };
+        while self.layers.get(at).is_some_and(|l| l.who > 0) { at += 1 }
+        let at = at.min(last);
         if at == self.layers.len() { self.layers.push(Layer::default()) }
         let l = &mut self.layers[at];
-        if text && at < LAST { l.said.push(b) } else { l.drawn.push(b) }
+        if text && at < last { l.said.push(b) } else { l.drawn.push(b) }
         at
     }
     fn draw(&mut self, m: Turn, b: Span, more: &str, body: &str) {
@@ -89,9 +124,15 @@ impl Maker {
         drop(bytes);
         self.doc.id = r.id;
         self.doc.deck = true;
-        for s in &r.slides {
+        self.doc.parts = r.sections.into_iter().map(|p| (p.name, p.at)).collect();
+        for mut s in r.slides {
+            // shortcut: 영상을 틀고 멈추는 단계는 눌러도 보이는 것이 없어 뺀다. 영상을 재생하게 되면 되살린다.
+            let first = s.talk.steps.first().is_some_and(|l| l.iter().any(|f| !["play", "stop", "toggle"].contains(&f.act.as_str())));
+            s.talk.auto &= first;
+            for l in &mut s.talk.steps { l.retain(|f| !["play", "stop", "toggle"].contains(&f.act.as_str())) }
+            s.talk.steps.retain(|l| !l.is_empty());
             let r = Size { w: s.w.unwrap_or(r.w), h: s.h.unwrap_or(r.h) };
-            let mut d = Deck { layers: vec![Layer::default()], count: 0 };
+            let mut d = Deck { layers: vec![Layer::default()], talk: s.talk, ..Deck::default() };
             self.shapes(&mut d, &Tag::of("", parse(&s.html)), STILL, [r.w, r.h]);
             let mut slices = vec![];
             for mut l in d.layers {
@@ -102,15 +143,16 @@ impl Maker {
                     self.doc.pics.push(format!("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"{x} {y} {w} {h}\">{}</svg>", l.svg));
                     l.f.c.pics.push(Pic { x, y, w, h, src: self.doc.pics.len() as u32 - 1 });
                 }
-                slices.push(self.whole(l.f, true));
+                slices.push(Slice { who: l.who, ..self.whole(l.f, true) });
             }
-            if s.hidden {
+            if d.talk.hidden {
                 let text = std::mem::take(&mut self.doc.text);
                 let f = self.note("숨긴 슬라이드 · 발표에서 건너뜁니다", "color:#ffffff;font-size:19px;line-height:1.5", r.w, [6.0, 16.0], false);
                 self.doc.text = text;
                 slices.push(self.whole(f, false));
             }
             self.doc.pages.push(Page::new(r.w, r.h, slices));
+            self.doc.talk.push(d.talk);
         }
         self.finish()
     }
@@ -118,7 +160,7 @@ impl Maker {
     fn whole(&mut self, f: Flow, body: bool) -> Slice {
         let c = f.c;
         let n = |n: usize| 0..n as u32;
-        let s = Slice { canvas: self.doc.canvases.len() as u32, from: f32::MIN, to: f32::MAX, x: 0.0, y: 0.0, lines: n(c.lines.len()), rects: n(c.rects.len()), pics: n(c.pics.len()), body };
+        let s = Slice { canvas: self.doc.canvases.len() as u32, from: f32::MIN, to: f32::MAX, x: 0.0, y: 0.0, lines: n(c.lines.len()), rects: n(c.rects.len()), pics: n(c.pics.len()), body, who: 0 };
         self.doc.canvases.push(c);
         s
     }
@@ -156,6 +198,8 @@ impl Maker {
                 let src = self.backdrop(k.inner(), w, h);
                 d.layers[0].f.c.pics.push(Pic { x: 0.0, y: 0.0, w, h, src });
             } else if k.name == "svg" {
+                let held = d.who;
+                if d.apart(|b| matches!(b, Bit::Back(_))) { d.who = d.piece(None, true) }
                 if k.is("chart") || k.is("bg") {
                     d.draw(m, area, "", &k.raw.replacen("<svg", &format!("<svg width=\"{w}\" height=\"{h}\""), 1));
                 } else {
@@ -163,9 +207,17 @@ impl Maker {
                     // 높이가 0인 선도 겹치는지 볼 수 있게 1은 되게 한다.
                     d.draw(mul(m, spin(k.get("transform"), w, h)), [0.0, 0.0, w.max(1.0), h.max(1.0)], &more, k.inner());
                 }
+                d.who = held;
             } else if k.is("sp") {
-                let (w, h) = (g("width"), g("height"));
+                let (w, h, held, id) = (g("width"), g("height"), d.who, k.a("data-s"));
+                if let Some(i) = id { d.boxes.push(unescape(i).into()); d.who = d.piece(None, false) }
                 self.shapes(d, k, mul(mul(m, moved(g("left"), g("top"))), spin(k.get("transform"), w, h)), [w, h]);
+                if id.is_some() { d.boxes.pop(); }
+                d.who = held;
+            } else if k.is("hot") {
+                let go = k.a("data-go").map(|g| Goal::Show(unescape(g).into())).or_else(|| Some(Goal::Url(unescape(k.a("href")?).into())));
+                if let Some(g) = go { d.talk.hot.push((d.who, around(m, area), g)) }
+                self.shapes(d, k, m, [w, h]);
             } else if k.is("tx") {
                 self.speech(d, k, m, [w, h]);
             } else if k.name == "table" {
@@ -179,7 +231,9 @@ impl Maker {
                 if first == Some("video") { let _ = write!(o, "<rect width=\"{w}\" height=\"{h}\" fill=\"#1b1e24\"/>"); }
                 let _ = write!(o, "<g transform=\"translate({} {})\"><circle r=\"38\" fill=\"#1b1e24\" fill-opacity=\".88\"/><path d=\"M-8 -15l25 15-25 15z\" fill=\"#fff\"/></g>", w / 2.0, h / 2.0);
                 d.draw(m, area, "", &o);
+                d.talk.hot.push((d.who, around(m, area), Goal::App));
             } else if k.is("nomedia") {
+                if !t.is("hot") { d.talk.hot.push((d.who, around(m, area), Goal::App)) }
                 let s: String = k.kids.iter().filter_map(|n| match n { Node::Text(s) => Some(s.as_ref()), _ => None }).collect();
                 let f = self.note(&s, "color:#ffffff;font-size:18px;line-height:1.4", w, [10.0, 14.0], true);
                 let (y, tall) = (h - f.y, f.y);
@@ -207,6 +261,9 @@ impl Maker {
         let stand = mode.starts_with("vertical") && t.get("text-orientation").is_none();
         let w = w.max(8.0);
         let Some(body) = t.tags().next() else { return };
+        // 따로 움직이는 문단과, 그 문단까지 놓은 것
+        let mut cuts: Vec<(u32, Mark)> = vec![];
+        let split = d.apart(|b| matches!(b, Bit::Paras(_)));
         let mut f = self.apart(|s| {
             s.f.over = true;
             // 첫 문단의 위 여백은 두지 않는다.
@@ -214,6 +271,7 @@ impl Maker {
             for p in body.tags() {
                 // 글머리표는 따로 정하지 않으면 글의 글꼴을 따른다.
                 let base = Ink { family: p.tags().filter(|k| !k.is("bu")).find_map(|k| k.get("font-family")).unwrap_or(PLAIN.family), ..PLAIN };
+                if split { cuts.push((p.a("data-p").and_then(|n| n.parse().ok()).unwrap_or(u32::MAX), s.f.mark())) }
                 if !body.is("nw") { s.para(p, &base, 0.0, w); continue }
                 // 줄을 바꾸지 않는 글은 넉넉한 폭에 놓고 맞춘 쪽을 붙든다.
                 const WIDE: f32 = 20_000.0;
@@ -229,7 +287,14 @@ impl Maker {
             (w - l - r).max(0.0) / 2.0
         } else { 0.0 };
         f.shift([0; 7], f.mark(), dx, dy);
-        self.say(d, f, m, stand, None);
+        if !split { return self.say(d, f, m, stand, None) }
+        let held = d.who;
+        for (i, (p, a)) in cuts.iter().enumerate() {
+            d.who = d.piece(Some(*p), false);
+            let one = piece(&f.c, *a, cuts.get(i + 1).map_or(f.mark(), |c| c.1));
+            self.say(d, one, m, stand, None);
+        }
+        d.who = held;
     }
 
     /// 놓은 글을 알맞은 장에 얹는다. 돌렸거나 뒤집힌 글은 그림에 그려 넣는다. GPUI는 글자를 돌려 그리지 못한다.
@@ -238,7 +303,7 @@ impl Maker {
         let Some(b) = area.or_else(|| lines.chain(f.c.rects.iter().map(|r| [r.x, r.y, r.x + r.w, r.y + r.h])).reduce(both)) else { return };
         let plain = (m[0] - 1.0).abs() + m[1].abs() + m[2].abs() + (m[3] - 1.0).abs() < 1e-3;
         let at = d.layer(around(m, b), plain);
-        if plain && at < LAST { return d.layers[at].f.stamp(f, m[4], m[5]) }
+        if plain && at < d.last() { return d.layers[at].f.stamp(f, m[4], m[5]) }
         let svg = self.drawn(&f, stand);
         d.put(at, m, "", &svg);
         // 그림에 그린 글도 찾을 수 있게 보이지 않는 줄을 둔다.
@@ -280,6 +345,23 @@ impl Maker {
         }
         o
     }
+}
+
+/// 띠에서 두 때 사이에 놓은 것만 옮겨 담는다.
+fn piece(c: &Canvas, a: Mark, b: Mark) -> Flow {
+    let mut f = Flow::default();
+    for l in &c.lines[a[0]..b[0]] {
+        let from = f.c.runs.len() as u32;
+        for r in &c.runs[l.runs.start as usize..l.runs.end as usize] {
+            let g = f.c.glyphs.len() as u32;
+            f.c.glyphs.extend_from_slice(&c.glyphs[r.glyphs.start as usize..r.glyphs.end as usize]);
+            f.c.runs.push(Run { glyphs: g..f.c.glyphs.len() as u32, ..*r });
+        }
+        f.c.lines.push(Line { runs: from..f.c.runs.len() as u32, text: l.text.clone(), ..*l });
+    }
+    f.c.rects.extend_from_slice(&c.rects[a[1]..b[1]]);
+    f.c.pics.extend(c.pics[a[2]..b[2]].iter().map(|p| Pic { ..*p }));
+    f
 }
 
 fn escape(s: &str) -> String { s.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;") }
@@ -328,6 +410,29 @@ mod tests {
         // 180도 돌린 뒤 다시 돌리면 제자리다.
         let d = deck(&sp(0, "transform:rotate(180.000deg);", &sp(0, "transform:rotate(180.000deg);", &tx("", "가"))));
         assert!(d.pics.is_empty() && d.canvases[0].lines.len() == 1);
+    }
+
+    #[test]
+    fn moving_shapes_and_paragraphs_get_their_own_slices() {
+        let show = |html: String, steps: serde_json::Value| {
+            let m = Maker::new(Arc::new(TextSystem::new(gpui_platform::bench_text_system())));
+            m.slides(serde_json::json!({ "id": 0, "w": 400, "h": 300, "slides": [{ "html": html, "steps": steps, "title": "가", "notes": "말할 것" }], "sections": [{ "name": "처음", "at": 0 }] }).to_string().into_bytes()).unwrap()
+        };
+        let text = "<div class=\"tx\" style=\"left:0px;top:0px;right:0px;bottom:0px;padding:0 0 0 0\"><div><p data-p=\"0\" style=\"line-height:20px\"><span>하나</span></p><p data-p=\"1\" style=\"line-height:20px\"><a data-go=\"next\" href=\"#\">둘</a></p></div></div>";
+        let id = |s: String, id: &str| s.replacen("class=\"sp\"", &format!("class=\"sp\" data-s=\"{id}\""), 1);
+        let html = id(sp(0, "", &format!("{BOX}{text}<a class=\"hot\" href=\"https://a.b/\"></a>")), "2") + &sp(10, "", BOX) + &sp(200, "", BOX);
+        let d = show(html.clone(), serde_json::json!([[{ "s": "2", "p": [1.0, 1.0], "do": "in", "fx": "fade" }]]));
+        let t = &d.talk[0];
+        assert_eq!((t.title.as_str(), t.notes.as_str(), d.parts[0].0.as_str(), t.pieces.len()), ("가", "말할 것", "처음", 3));
+        // 도형, 두 문단, 그 위에 겹친 도형. 겹치지 않는 도형은 맨 아래에 둔다.
+        let k: Vec<_> = d.pages[0].slices.iter().map(|s| { let c = &d.canvases[s.canvas as usize]; (s.who, c.pics.len(), c.lines.len()) }).collect();
+        assert_eq!(k, [(0, 1, 0), (1, 1, 0), (2, 0, 1), (3, 0, 1), (0, 1, 0)]);
+        assert_eq!((t.pieces[2].para, t.pose(3, 0, None).ink, t.pose(2, 0, None).ink, &t.hot[0].2, t.hot[0].1), (Some(1), 0.0, 1.0, &Goal::Url("https://a.b/".into()), [0.0, 50.0, 100.0, 150.0]));
+        let y = |i: usize| d.canvases[d.pages[0].slices[i].canvas as usize].lines[0].y;
+        assert_eq!((y(2), y(3)), (50.0, 70.0));
+        assert!(d.find("둘").len() == 1 && d.pins.iter().any(|p| matches!(&p.1, Pin::Link(Goal::Show(g)) if g == "next")));
+        // 이름표는 움직이는 도형에만 붙는다. 없으면 한 장에 모은다.
+        assert_eq!(show(html.replace(" data-s=\"2\"", ""), serde_json::json!([])).pages[0].slices.len(), 2);
     }
 
     #[test]

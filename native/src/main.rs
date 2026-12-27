@@ -35,7 +35,7 @@ use home::{Go, Home};
 use prefs::Prefs;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
-use view::{button, Say, View};
+use view::{button, show::{Aside, Show}, Say, View};
 
 /// 창 하나: 제목 줄의 탭과 처음 화면
 struct Shell {
@@ -60,7 +60,11 @@ struct Shell {
     side: Option<Entity<Folder>>,
     watch: HashMap<String, Watch>,
     going: Task<()>,
+    play: Option<Play>,
 }
+
+/// 발표하는 중
+struct Play { of: Entity<View>, show: Entity<Show>, aside: Option<Entity<Aside>>, /** 전체 화면을 발표가 켰다. 끝나면 되돌린다. */ full: bool }
 
 /// 끌고 있는 탭
 struct Lift(EntityId);
@@ -86,13 +90,13 @@ impl Shell {
             let (max, at) = (w.is_maximized(), [b.origin.x, b.origin.y, b.size.width, b.size.height].map(f32::from));
             let full = w.is_fullscreen();
             prefs::change(cx, |p| { p.max = max; if !max && !full { p.place = Some(at) } });
-            let _ = me.update(cx, |s, cx| s.mark(cx));
+            let _ = me.update(cx, |s, cx| { s.mark(cx); s.stop(w, cx) });
             true
         });
         Shell::watch(window, cx);
         let home = cx.new(|cx| Home::new(dark, cx));
         cx.subscribe_in(&home, window, |s, _, e, w, cx| match e { Go::Open(p) => s.open(p.clone(), w, cx), Go::Pick => s.pick(w, cx) }).detach();
-        let mut s = Shell { dark, tabs: vec![], at: None, closed: vec![], home, bar: ScrollHandle::new(), glide: 0.0, last: Instant::now(), over: false, veil: Veil::None, note: None, turn: 0, side: None, watch: HashMap::new(), going: Task::ready(()) };
+        let mut s = Shell { dark, tabs: vec![], at: None, closed: vec![], home, bar: ScrollHandle::new(), glide: 0.0, last: Instant::now(), over: false, veil: Veil::None, note: None, turn: 0, side: None, watch: HashMap::new(), going: Task::ready(()), play: None };
         let paths = if paths.is_empty() && cx.global::<Prefs>().restore { s.home.read(cx).again().to_vec() } else { paths };
         if paths.is_empty() { s.show(None, window, cx) } else { s.open(paths, window, cx) }
         if cx.global::<Prefs>().folder && s.at.is_some() { s.folder(window, cx) }
@@ -119,13 +123,14 @@ impl Shell {
         let back = self.home.read(cx).place(&path);
         let v = cx.new(|cx| View::new(path, back, self.dark, window, cx));
         cx.subscribe_in(&v, window, |s, v, e: &Say, w, cx| match e {
-            Say::Ready => { let v = v.read(cx); let (p, peek) = (v.path.clone(), v.peek); if !peek { s.home.update(cx, |h, _| h.remember(&p)) } cx.notify() }
+            Say::Ready => { let v = v.read(cx); let (p, peek) = (v.path.clone(), v.peek); if !peek { s.home.update(cx, |h, _| h.remember(&p)) } s.replay(w, cx); cx.notify() }
             Say::Menu(at, l) => s.doc_menu(l.clone(), *at, w, cx),
             Say::List(at, l) => s.menu(l.clone(), *at, w, cx),
             Say::Near(by) => s.flip(v, *by, w, cx),
             Say::Note(n) => s.say(Note { key: n.key.clone(), text: n.text.clone(), act: n.act.clone() }, cx),
             Say::Where => s.ask_page(w, cx),
             Say::Facts(name, l) => { s.panel(over::Kind::Info(l.clone(), vec![]), name, "", w, cx); }
+            Say::Show(at, aside) => s.play(v, *at, *aside, w, cx),
             Say::Close => if let Some(i) = s.tabs.iter().position(|x| x == v) { s.close(i, w, cx) },
         }).detach();
         v
@@ -162,7 +167,8 @@ impl Shell {
                 self.bar.scroll_to_item(i + 1);
                 let v = self.tabs[i].read(cx);
                 window.set_window_title(&format!("{} - BetterMS", v.name));
-                v.focus.clone().focus(window, cx);
+                // 발표하는 동안 열린 문서가 키를 가져가지 않게 한다.
+                if self.play.is_none() { v.focus.clone().focus(window, cx) }
             }
             None => {
                 window.set_window_title("BetterMS");
@@ -275,6 +281,7 @@ impl Render for Shell {
         // 파일을 끌고 창 밖으로 나가면 끌고 있는 것이 없어진다.
         if !cx.has_active_drag() { self.over = false }
         let t = self.theme(cx);
+        if let Some(p) = &self.play { return div().id("root").relative().size_full().child(match &p.aside { Some(a) => a.clone().into_any_element(), None => p.show.clone().into_any_element() }) }
         let over = self.over;
         self.home.update(cx, |h, _| h.over = over && self.at.is_none());
         let cover = (over && self.at.is_some()).then(|| div().absolute().left_0().right_0().bottom_0().top(px(44.0)).flex().items_center().justify_center().bg(rgba(t.desk & !0xff | 0xee)).text_size(px(21.0)).font_weight(FontWeight::BOLD)

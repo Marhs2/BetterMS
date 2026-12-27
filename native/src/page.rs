@@ -17,6 +17,7 @@ mod deck;
 pub mod pdf;
 pub mod photo;
 pub mod plain;
+pub mod talk;
 
 /// 그리지 않는 글자 (빈칸, 탭, 그림 자리)
 pub const GAP: u16 = u16::MAX;
@@ -52,6 +53,8 @@ pub struct Slice {
     pub lines: Range<u32>, pub rects: Range<u32>, pub pics: Range<u32>,
     /// 본문이라 찾고 고를 수 있다.
     pub body: bool,
+    /// 발표에서 따로 움직이는 조각의 번호. 0이면 움직이지 않는다.
+    pub who: u32,
 }
 
 impl Slice {
@@ -69,7 +72,7 @@ pub struct Way { pub marks: bool, pub read: bool, pub two: bool }
 
 /// 링크가 가리키는 곳
 #[derive(Clone, PartialEq, Debug)]
-pub enum Goal { Url(String), Id(String), /** 쪽과 쪽 안의 높이 */ At(u32, f32) }
+pub enum Goal { Url(String), Id(String), /** 쪽과 쪽 안의 높이 */ At(u32, f32), /** 슬라이드의 이름이나 next, prev, first, last, back, end */ Show(String), /** 영상과 소리: 다른 앱으로 연다 */ App }
 
 /// 글의 한 부분에 붙은 것. 바뀐 곳과 메모는 그 번호다.
 pub enum Pin { Link(Goal), Id(String), Note(String), Head(u8), Edit(u32), Memo(u32) }
@@ -119,6 +122,10 @@ pub struct Doc {
     /// PDF에서 링크가 놓인 자리: 쪽, 쪽 안의 [왼쪽, 위, 오른쪽, 아래]
     pub areas: Vec<(u32, [f32; 4], Goal)>,
     pub review: Option<Review>,
+    /// 슬라이드마다 하나씩
+    pub talk: Vec<talk::Talk>,
+    /// 슬라이드를 묶은 이름과 그 첫 슬라이드
+    pub parts: Vec<(String, usize)>,
     /// 문서에 나오는 차례대로 놓은 메모의 번호
     pub order: Vec<u32>,
 }
@@ -478,7 +485,7 @@ impl Maker {
     fn tie(&mut self, t: &Tag, from: usize) {
         if t.rest { return }
         let mut put = |p: Pin| self.doc.pins.push((from as u32..self.doc.text.len() as u32, p));
-        if let Some(h) = t.a("href").filter(|_| t.name == "a") { let h = unescape(h); put(Pin::Link(match h.strip_prefix('#') { Some(i) => Goal::Id(i.into()), None => Goal::Url(h.into()) })) }
+        if let Some(g) = t.a("data-go") { put(Pin::Link(Goal::Show(unescape(g).into()))) } else if let Some(h) = t.a("href").filter(|_| t.name == "a") { let h = unescape(h); put(Pin::Link(match h.strip_prefix('#') { Some(i) => Goal::Id(i.into()), None => Goal::Url(h.into()) })) }
         if let Some(i) = t.a("id").or(t.a("data-id")) { let i = unescape(i).into(); put(if t.is("note") { Pin::Note(i) } else { Pin::Id(i) }) }
         if let Some(l) = t.a("data-h").and_then(|l| l.parse().ok()) { put(Pin::Head(l)) }
         if let Some(r) = t.a("data-r").filter(|_| self.way.marks).and_then(|r| r.parse().ok()) { put(Pin::Edit(r)) }
@@ -1405,7 +1412,7 @@ impl Maker {
                 let lines = span(from, to, &mut c.lines.iter().map(|l| (l.y, l.h)));
                 let rects = span(from, to, &mut c.rects.iter().map(|l| (l.y, l.h)));
                 let pics = span(from, to, &mut c.pics.iter().map(|l| (l.y, l.h)));
-                self.doc.pages[first + i].slices.push(Slice { canvas, from, to, x: x + dx, y: y + dy, lines, rects, pics, body });
+                self.doc.pages[first + i].slices.push(Slice { canvas, from, to, x: x + dx, y: y + dy, lines, rects, pics, body, who: 0 });
             }
         }
         for a in f.anchors {
@@ -1419,13 +1426,13 @@ impl Maker {
             };
             let at = [spot(0, s.w, [s.ml, s.mr], x + p.2 + if a.at[0].0 == "column" { 0.0 } else { a.x }), spot(1, s.h, [mt, s.mb], y + p.3 + a.y - p.0)];
             let c = &self.doc.canvases[a.canvas as usize];
-            let one = Slice { canvas: a.canvas, from: f32::MIN, to: f32::MAX, x: at[0], y: at[1], lines: 0..c.lines.len() as u32, rects: 0..c.rects.len() as u32, pics: 0..c.pics.len() as u32, body };
+            let one = Slice { canvas: a.canvas, from: f32::MIN, to: f32::MAX, x: at[0], y: at[1], lines: 0..c.lines.len() as u32, rects: 0..c.rects.len() as u32, pics: 0..c.pics.len() as u32, body, who: 0 };
             let v = &mut self.doc.pages[first + i].slices;
             if a.front { v.push(one) } else { v.insert(0, one) }
         }
         self.doc.canvases.push(f.c);
         for (i, r) in f.rules {
-            let one = Slice { canvas: self.doc.canvases.len() as u32, from: f32::MIN, to: f32::MAX, x, y, lines: 0..0, rects: 0..1, pics: 0..0, body };
+            let one = Slice { canvas: self.doc.canvases.len() as u32, from: f32::MIN, to: f32::MAX, x, y, lines: 0..0, rects: 0..1, pics: 0..0, body, who: 0 };
             self.doc.pages[first + i].slices.push(one);
             self.doc.canvases.push(Canvas { rects: vec![r], ..Canvas::default() });
         }
