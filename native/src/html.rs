@@ -18,9 +18,11 @@ pub struct Tag<'a> {
     pub nil: bool,
     /// 앞 쪽에서 이어지는 문단. 첫 줄을 들이지 않는다.
     pub rest: bool,
+    /// 문서에서 몇 번째 문단인지. 바뀐 곳을 보이거나 감춰도 같은 문단은 같은 번호다.
+    pub no: u32,
 }
 
-fn plain(s: &str) -> Cow<'_, str> {
+pub fn plain(s: &str) -> Cow<'_, str> {
     if !s.contains('&') { return s.into() }
     let (mut o, mut s) = (String::with_capacity(s.len()), s);
     while let Some(i) = s.find('&') {
@@ -151,7 +153,7 @@ impl<'a> Tag<'a> {
             let turn = head.as_ref().map_or(own, |h| h.turn);
             let mut kids: Vec<Node> = self.kids.drain(i + 1..).collect();
             match head { Some(h) => kids.insert(0, Node::Tag(h)), None => { self.kids.pop(); } }
-            return Some(Tag { name: self.name, attrs: self.attrs, kids, rest: true, turn, ..Tag::default() });
+            return Some(Tag { name: self.name, attrs: self.attrs, kids, rest: true, turn, no: self.no, ..Tag::default() });
         }
         None
     }
@@ -164,23 +166,23 @@ pub fn tags<'a, 'b>(n: &'b [Node<'a>]) -> impl Iterator<Item = &'b Tag<'a>> {
 pub fn px(v: &str) -> Option<f32> { v.trim().trim_end_matches("px").parse().ok().filter(|n: &f32| n.is_finite()) }
 
 /// 바뀐 곳을 모두 반영한 글로 만들고, 쪽 나누기 표시에서 문단을 가른다. 지금 앱의 `settle`과 `breaks`가 하는 일이다.
-/// `cell`이면 표 칸 안이라 쪽을 나누지 않는다.
-pub fn settle(kids: &mut Vec<Node>, cell: bool) {
-    kids.retain(|n| !matches!(n, Node::Tag(t) if t.is("rv") && (t.name == "del" || t.name == "tr" && t.is("del")) || t.is("pm") || t.is("cr")));
+/// `cell`이면 표 칸 안이라 쪽을 나누지 않는다. `marks`이면 바뀐 곳을 그대로 남긴다.
+pub fn settle(kids: &mut Vec<Node>, cell: bool, marks: bool) {
+    if !marks { kids.retain(|n| !matches!(n, Node::Tag(t) if t.is("rv") && (t.name == "del" || t.name == "tr" && t.is("del")) || t.is("pm") || t.is("cr"))) }
     // shortcut: 지운 줄에서 시작한 세로 병합은 다음 줄로 넘기지 않는다. 그런 문서가 나오면 rowspan을 옮긴다.
     let mut i = 0;
     while i < kids.len() {
         let Node::Tag(t) = &mut kids[i] else { i += 1; continue };
-        if let Some(f) = t.a("data-f").filter(|_| t.is("bu")) { t.kids = vec![Node::Text(plain(f))] }
+        if let Some(f) = t.a("data-f").filter(|_| t.is("bu") && !marks) { t.kids = vec![Node::Text(plain(f))] }
         let had = !t.kids.is_empty();
         if t.is("p") && t.is("break") && !cell { t.turn = 2 }
         // 한글의 단 나누기. 쪽 나누기는 `page.rs`가 먼저 갈라 두었다.
         if t.name == "div" && t.is("break") && !t.is("p") { t.turn = 1 }
         let cell = cell || t.name == "td" || t.is("im");
-        settle(&mut t.kids, cell);
+        settle(&mut t.kids, cell, marks);
         // 글이 다 지워진 문단도 한 줄을 차지한다.
         if had && t.kids.is_empty() && t.is("p") { t.kids.push(Node::Tag(Tag { name: "br", ..Tag::default() })) }
-        if t.is("p") && !t.is("gone") {
+        if t.is("p") && (marks || !t.is("gone")) {
             if let Some(rest) = (!cell).then(|| t.split()).flatten() {
                 t.nil = t.blank();
                 if rest.blank() {
@@ -205,6 +207,11 @@ pub fn settle(kids: &mut Vec<Node>, cell: bool) {
     }
 }
 
+/// 문단에 차례대로 번호를 매긴다.
+pub fn count(kids: &mut [Node], n: &mut u32) {
+    for k in kids { if let Node::Tag(t) = k { if t.is("p") { *n += 1; t.no = *n } count(&mut t.kids, n) } }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -222,7 +229,11 @@ mod tests {
     #[test]
     fn accepts_changes_and_splits_pages() {
         let mut n = parse("<div class=\"p\">가<del class=\"rv del\">나</del><ins class=\"rv ins\">다</ins></div><div class=\"p gone\"><span class=\"bu\">2.</span>라</div><div class=\"p\"><span class=\"bu\" data-f=\"2.\">3.</span>마<span><br class=\"pb\">바</span></div><div class=\"p\"><br class=\"pb\"></div><div class=\"p\">사</div>");
-        settle(&mut n, false);
+        let mut kept = parse("<div class=\"p gone\">가<del class=\"rv del\">나</del><br class=\"pb\">다</div>");
+        count(&mut kept, &mut 4);
+        settle(&mut kept, false, true);
+        assert_eq!((text(&kept).as_str(), tags(&kept).map(|t| t.no).collect::<Vec<_>>()), ("<가<나>><다>", vec![5, 5]));
+        settle(&mut n, false, false);
         assert_eq!(text(&n), "<가<다>><<2.>라마<>><<바>><><사>");
         let flags: Vec<_> = tags(&n).map(|t| (t.turn, t.nil)).collect();
         assert_eq!(flags, [(0, false), (0, false), (2, false), (0, true), (2, false)]);

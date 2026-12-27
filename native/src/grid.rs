@@ -283,7 +283,7 @@ impl Pane<'_> {
         let (o, e) = (clip.origin, clip.bottom_right());
         for (i, p) in self.seen([o.x, o.y, e.x, e.y].map(|n| f32::from(n) as f64)) {
             // 그림마다 층을 나눠야 뒤의 그림이 앞의 글을 덮는다.
-            window.paint_layer(|window| crate::paper::page(d, &d.pages[i], [p[0] as f32, p[1] as f32], self.v.zoom as f32, self.v.theme, ([0; 2], &[], 0), shots, clip, window));
+            window.paint_layer(|window| crate::paper::page(d, &d.pages[i], [p[0] as f32, p[1] as f32], self.v.zoom as f32, self.v.theme, ([0; 2], &[], 0, &[]), shots, clip, window));
         }
     }
 

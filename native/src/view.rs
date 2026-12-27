@@ -1,6 +1,7 @@
 //! 문서 하나를 보여 주는 화면. 탭마다 하나씩 있다.
 
 mod book;
+mod read;
 
 use crate::cmd::{act, Cmd, Note};
 use crate::field::Field;
@@ -20,7 +21,7 @@ use std::time::{Duration, Instant};
 
 /// 끌고 있는 것
 #[derive(Clone, Copy, PartialEq)]
-enum Drag { None, Cells, Cols, Rows, Text, Bar(usize, f64), /** 머리글의 선: 가로 0 세로 1, 번호, 지금 자리 */ Size(usize, u32, f64), /** 그림을 잡은 자리와 그때 밀려 있던 만큼 */ Pan([f64; 2], [f64; 2]) }
+enum Drag { None, Cells, Cols, Rows, Text, Bar(usize, f64), /** 머리글의 선: 가로 0 세로 1, 번호, 지금 자리 */ Size(usize, u32, f64), /** 그림을 잡은 자리와 그때 밀려 있던 만큼 */ Pan([f64; 2], [f64; 2]), /** 옆 목록의 폭. 목록의 왼쪽 끝 */ Side(f32) }
 
 /// 통째로 그리는 PDF 쪽의 긴 변(점)
 const BIG: f32 = 3000.0;
@@ -135,6 +136,7 @@ pub struct View {
     area: Bounds<Pixels>,
     tally: Vec<(&'static str, String)>,
     book: book::Book,
+    read: read::Read,
     find: Option<Entity<Field>>,
     asked: String,
     hits: Arc<Vec<(u32, u32)>>,
@@ -152,6 +154,36 @@ fn form(code: bool, tail: bool, wide: f64, cx: &gpui::App) -> Look {
     let [wrap, nums, mono] = if code { p.code } else { p.prose };
     // 끝부분만 읽은 글은 몇 번째 줄인지 알 수 없다.
     Look { wrap, nums: nums && !tail, mono, code, wide: if code { wide as f32 } else { (wide as f32).min(860.0) } }
+}
+
+/// 그림 하나를 `n` 크기로 그린다.
+fn shoot(d: &Doc, k: u32, area: [f32; 4], n: [gpui::DevicePixels; 2], scale: f32, tone: Tone, svg: &gpui::SvgRenderer) -> Option<(Arc<gpui::RenderImage>, Vec<paper::Part>)> {
+    let image = if let Some(p) = &d.pdf { pdf::paint(p, (k & !paper::SHARP) as usize, area, n.map(|n| n.0 as u16), tone).map(Arc::new)? } else if let Some(p) = d.photo.as_ref().filter(|p| !p.svg) {
+        let n = n.map(|n| n.0 as u32);
+        Arc::new(if p.film { p.reel(n)? } else { p.draw(area, n, scale >= 4.0)? })
+    } else {
+        let text = d.svg(k);
+        let tree = svg.parse_svg(text.as_bytes()).ok()?;
+        let i = svg.render_parsed(&tree, gpui::SvgSize::ExactSize(size(n[0], n[1]))).ok()?;
+        // 사진은 두고 도형만 어두운 종이에 맞춘다.
+        if tone != Tone::Dark || text.contains("<image") { i } else {
+            let (mut b, n) = (i.as_bytes(0)?.to_vec(), i.size(0));
+            tone.wash(&mut b);
+            Arc::new(gpui::RenderImage::new(vec![image::Frame::new(image::RgbaImage::from_raw(n.width.0 as u32, n.height.0 as u32, b)?)]))
+        }
+    };
+    let n = image.size(0);
+    let parts = if image.frame_count() > 1 { vec![] } else { paper::parts(image.as_bytes(0)?, n.width.0 as usize, n.height.0 as usize) };
+    Some((image, parts))
+}
+
+/// 남길 그림만 두고 나머지는 그래픽 메모리에서도 치운다.
+fn sweep(shots: &RefCell<HashMap<u32, Shot>>, keep: impl Fn(u32) -> bool, window: &mut Window) {
+    shots.borrow_mut().retain(|k, s| {
+        let keep = keep(*k);
+        if let Some(i) = s.image.take_if(|_| !keep) { let _ = window.drop_image(i); }
+        keep
+    });
 }
 
 /// 끝에서 부드럽게 멈춘다. 두 번째 값은 아직 움직이는지.
@@ -189,7 +221,7 @@ impl View {
     pub fn new(path: String, back: Option<Place>, dark: bool, window: &mut Window, cx: &mut Context<Self>) -> View {
         let (name, kind) = name_of(&path);
         let book = back.as_ref().map_or_else(Default::default, |b| book::Book::with(b));
-        let mut v = View { dark, tone: cx.try_global::<Prefs>().map_or(Tone::White, |p| p.tone), focus: cx.focus_handle(), path, name, kind, peek: false, lost: false, told: false, meta: None, sheet: None, pages: None, text: [0; 2], shots: Default::default(), tab: 0, wait: false, fail: None, about: About::default(), pass: None, ask: Ask::default(), fit: false, leap: false, reel: None, laying: (Look::default(), Task::ready(())), back, still: false, print: None, zoom: 1.0, scroll: [0.0; 2], goal: [0.0; 2], sel: [0; 4], ring: [0.0; 4], slide: 0.0, last: Instant::now(), drag: Drag::None, area: Bounds::default(), tally: vec![], book, find: None, asked: String::new(), hits: Default::default(), hit: 0, job: Task::ready(()), search: Task::ready(()) };
+        let mut v = View { dark, tone: cx.try_global::<Prefs>().map_or(Tone::White, |p| p.tone), focus: cx.focus_handle(), path, name, kind, peek: false, lost: false, told: false, meta: None, sheet: None, pages: None, text: [0; 2], shots: Default::default(), tab: 0, wait: false, fail: None, about: About::default(), pass: None, ask: Ask::default(), fit: false, leap: false, reel: None, laying: (Look::default(), Task::ready(())), back, still: false, print: None, zoom: 1.0, scroll: [0.0; 2], goal: [0.0; 2], sel: [0; 4], ring: [0.0; 4], slide: 0.0, last: Instant::now(), drag: Drag::None, area: Bounds::default(), tally: vec![], book, read: Default::default(), find: None, asked: String::new(), hits: Default::default(), hit: 0, job: Task::ready(()), search: Task::ready(()) };
         v.open(window, cx);
         v
     }
@@ -206,6 +238,7 @@ impl View {
     /// 다른 탭에 가려지는 동안에는 그림을 놓는다. 돌아오면 다시 그린다.
     pub fn rest(&self, window: &mut Window) {
         self.clear_shots(|_| false, window);
+        sweep(&self.read.thumbs, |_| false, window);
         if let Some(p) = self.photo() { p.forget() }
     }
     /// 내용 앞에 놓인 머리글의 크기
@@ -354,6 +387,7 @@ impl View {
     fn tells(&self, cx: &mut Context<Self>) -> Vec<(String, Option<(&'static str, crate::cmd::Act)>)> {
         let me = cx.entity();
         if self.photo().is_some_and(|p| p.torn) { return vec![("파일이 잘려 있어 일부만 보입니다. 원본을 다시 받아 보세요.".into(), None)] }
+        if let Some(l) = self.reviewed(cx) { return vec![l] }
         let (Some(d), Some(p)) = (&self.pages, self.plain()) else { return vec![] };
         let mut l = vec![];
         if self.ask.pretty { l.push(("읽기 좋게 줄을 나눈 모습입니다. 파일은 그대로입니다.".into(), Some(("원래 모양으로", act(&me, Self::tidy))))) }
@@ -376,14 +410,16 @@ impl View {
         if again { self.back = self.here(); self.leave() } else { (self.wait, self.fail) = (true, None) }
         let end = again && self.plain().is_some() && self.ended();
         let (path, pass, ask, tab) = (self.path.clone(), self.pass.clone(), self.ask.clone(), self.back.as_ref().map(|b| b.tab.clone()).unwrap_or_default());
-        let (ts, csv) = (cx.text_system().clone(), self.book.read.clone());
+        let (ts, csv, way) = (cx.text_system().clone(), self.book.read.clone(), self.read.way);
         // 줄도 뒤에서 미리 나눠 온다. 폭이 짐작과 다르면 다시 나눈다.
         let wide = if self.area.size.width > px(0.0) { self.area.size.width } else { window.viewport_size().width };
         let zoom = self.back.as_ref().map_or(1.0, |b| b.zoom).clamp(0.5, 4.0);
         let looks = [[true, false], [true, true], [false, false], [false, true]].map(|[code, tail]| form(code, tail, f32::from(wide) as f64 / zoom, cx));
         let work = cx.background_spawn(async move {
-            let r = read(&path, pass, &tab, &ask, &csv, Maker::new(ts))?;
-            if let Opened::Pages(d) = &r.0 { if let Some(p) = &d.plain { p.set(Rows::new(&d.text, looks[!p.code as usize * 2 + p.tail() as usize], p.ts())) } }
+            let mut maker = Maker::new(ts);
+            maker.way = way;
+            let mut r = read(&path, pass, &tab, &ask, &csv, maker)?;
+            if let Opened::Pages(d) = &mut r.0 { if way.two && d.pdf.is_some() { d.stack(true) } if let Some(p) = &d.plain { p.set(Rows::new(&d.text, looks[!p.code as usize * 2 + p.tail() as usize], p.ts())) } }
             Ok::<_, String>(r)
         });
         cx.notify();
@@ -393,7 +429,7 @@ impl View {
                 match done {
                     Ok((doc, about)) => {
                         (s.wait, s.fail, s.about, s.still) = (false, None, about, again);
-                        s.clear_shots(|_| false, window);
+                        s.rest(window);
                         let mut back = s.back.take();
                         match doc {
                             Opened::Book(meta, first) => {
@@ -403,6 +439,8 @@ impl View {
                             Opened::Pages(d) => {
                                 // 창에 맞추되 너무 키우지 않는다. 슬라이드는 한 장이 다 보이게 한다. 지금 앱과 같다.
                                 let [w, h] = [window.viewport_size().width, window.viewport_size().height].map(|n| f32::from(n) as f64);
+                                let open = *s.read.open.get_or_insert(d.deck && w > 900.0);
+                                let w = if open && d.deck { w - cx.global::<Prefs>().side as f64 } else { w };
                                 // 84는 제목 줄과 아래 줄의 높이
                                 s.zoom = if d.deck { (w / d.size()[0]).min((h - 84.0) / (d.pages[0].h + paper::TOP * 2.0) as f64).clamp(0.1, 4.0) } else { (w / d.size()[0]).clamp(0.25, if d.html.is_some() || d.plain.is_some() { 1.0 } else { 1.15 }) };
                                 let kept = again && s.photo().is_some() && !s.fit;
@@ -418,10 +456,13 @@ impl View {
                                 cx.notify();
                             }
                         }
+                        let fit = s.zoom;
                         if let Some(b) = back {
                             s.restore(&b, cx);
                             if !again && s.goal.iter().any(|g| *g > 40.0) { cx.emit(Say::Note(Note::new("place", "지난번에 보던 곳입니다").act("처음으로", act(&cx.entity(), |s, _, cx| s.top(cx))))) }
                         }
+                        s.read.auto = (s.zoom - fit).abs() < 0.01;
+                        s.landed_again(fit, cx);
                         if std::mem::take(&mut s.leap) || end { s.scroll_to([0.0, f64::MAX]); s.scroll = s.goal }
                         if std::mem::take(&mut s.told) { cx.emit(Say::Note(Note::new("reload", format!("{}: 바뀐 내용을 불러왔습니다", s.name)))) }
                         cx.emit(Say::Ready);
@@ -524,7 +565,7 @@ impl View {
     }
 
     fn limit(&self) -> [f64; 2] {
-        if let Some(d) = &self.pages { let (n, room) = (d.size(), self.room()); return [0, 1].map(|i| (n[i] * self.zoom - room[i]).max(0.0)) }
+        if let Some(d) = &self.pages { let (n, room) = (d.size(), self.room()); return [0, 1].map(|i| n[i] * self.zoom - room[i]).map(|n| if n < 0.5 { 0.0 } else { n }) }
         let (Some(s), room) = (&self.sheet, self.room()) else { return [0.0; 2] };
         [(s.cols.pos(s.count[1]) * self.zoom - room[0]).max(0.0), (s.lines.pos(s.count[0]) * self.zoom - room[1]).max(0.0)]
     }
@@ -558,7 +599,7 @@ impl View {
 
     fn set_zoom(&mut self, z: f64, about: [f64; 2], cx: &mut Context<Self>) {
         let z = z.clamp(self.range()[0], self.range()[1]);
-        self.fit = false;
+        (self.fit, self.read.auto) = (false, false);
         let k = z / self.zoom;
         let g = [0, 1].map(|i| (self.scroll[i] + about[i]) * k - about[i]);
         self.zoom = z;
@@ -601,6 +642,7 @@ impl View {
             return;
         }
         if let Some(d) = self.pages.clone() {
+            self.book.press = (e.click_count == 1 && !e.modifiers.shift).then_some(p);
             let Some(at) = d.hit(self.sight(), p) else { return };
             self.text = match e.click_count { 2 => d.word(at), 3 => d.para(at), _ if e.modifiers.shift => [self.text[0], at], _ => [at, at] };
             self.drag = if e.click_count > 1 { Drag::None } else { Drag::Text };
@@ -637,6 +679,7 @@ impl View {
             return cx.notify();
         }
         if let Drag::Size(axis, i, _) = self.drag { self.drag = Drag::Size(axis, i, p[axis]); return cx.notify() }
+        if let Drag::Side(left) = self.drag { self.drag_side(left, p[0]); return cx.notify() }
         if let Drag::Pan(from, at) = self.drag {
             self.scroll_to([0, 1].map(|i| at[i] - p[i] + from[i]));
             self.scroll = self.goal;
@@ -725,6 +768,7 @@ impl View {
     }
 
     fn page_key(&mut self, d: &Doc, e: &KeyDownEvent, cx: &mut Context<Self>) {
+        if e.keystroke.modifiers.alt { return }
         let (k, m, [x, y], page) = (e.keystroke.key.as_str(), e.keystroke.modifiers, self.goal, self.room()[1] - 60.0);
         if d.deck && !m.control {
             // 슬라이드가 통째로 보이는 크기에서는 화살표와 스페이스도 한 장씩 넘긴다. 지금 앱과 같다.
@@ -806,6 +850,7 @@ impl View {
             l.push(Cmd::new("이전 시트", "Ctrl+PageUp", act(me, |s, w, cx| s.next_tab(-1, w, cx))).of("이 문서"));
         }
         l.extend(s.book_commands(me));
+        l.extend(s.read_commands(me));
         if let Some(p) = s.plain() {
             let now = if p.code { cx.global::<Prefs>().code } else { cx.global::<Prefs>().prose };
             let code = p.code;
@@ -834,13 +879,13 @@ impl View {
         if let Some(s) = &self.sheet { l.push(("이 시트".into(), format!("{}행 {}열", number(s.used[0] as f64 + 1.0), number(s.used[1] as f64 + 1.0)))) }
         if let Some(p) = self.photo() { l.push(("그림 크기".into(), format!("{} × {} 픽셀", number(p.w as f64), number(p.h as f64)))); return l }
         if let Some(p) = self.plain() { l.push(("줄 수".into(), format!("{}줄", number(p.rows().lines as f64)))); l.push(("인코딩".into(), p.facts.encoding.clone())) }
-        if let Some(d) = &self.pages { if d.plain.is_none() && d.html.is_none() { l.push(if d.deck { ("슬라이드".into(), format!("{}장", d.pages.len())) } else { ("쪽수".into(), format!("{}쪽", d.pages.len())) }) } if !d.text.is_empty() { l.push(("글자 수".into(), format!("{}자 (공백 빼고 {}자)", number(d.text.chars().count() as f64), number(d.text.chars().filter(|c| !c.is_whitespace()).count() as f64)))) } }
+        if let Some(d) = &self.pages { if d.plain.is_none() && !d.roll { l.push(if d.deck { ("슬라이드".into(), format!("{}장", d.pages.len())) } else { ("쪽수".into(), format!("{}쪽", d.pages.len())) }) } if !d.text.is_empty() { l.push(("글자 수".into(), format!("{}자 (공백 빼고 {}자)", number(d.text.chars().count() as f64), number(d.text.chars().filter(|c| !c.is_whitespace()).count() as f64)))) } }
         l
     }
 
     /// 갈 수 있는 쪽 수와 그 단위
     pub fn jumps(&self) -> Option<(usize, &'static str)> { 
-        let d = self.pages.as_ref().filter(|d| d.html.is_none() && d.photo.is_none())?;
+        let d = self.pages.as_ref().filter(|d| !d.roll && d.photo.is_none())?;
         if let Some(p) = &d.plain { return (!p.tail()).then(|| (p.rows().lines as usize, "줄")) }
         Some((d.pages.len(), if d.deck { "슬라이드" } else { "쪽" }))
     }
@@ -857,8 +902,7 @@ impl View {
         }
         let p = &d.pages[i.min(d.pages.len() - 1)];
         let (y, h) = (p.y as f64 * self.zoom, p.h as f64 * self.zoom);
-        self.scroll_to([self.goal[0], y - if d.deck { ((self.room()[1] - h) / 2.0).max(8.0) } else { 12.0 }]);
-        cx.notify();
+        self.hop([self.goal[0], y - if d.deck { ((self.room()[1] - h) / 2.0).max(8.0) } else { 12.0 }], cx);
     }
 
     /// 문서를 오른쪽으로 누르면 뜨는 것
@@ -902,15 +946,19 @@ impl View {
     /// `sure`: 아주 긴 글도 묻지 않고 찍는다.
     fn print(&mut self, sure: bool, cx: &mut Context<Self>) {
         if self.print.as_ref().is_some_and(|p| !p.1) { return }
-        let what = if let Some(d) = &self.pages { What::Pages(d.clone()) } else if let Some(s) = &self.sheet { What::Book(s.clone()) } else { return };
+        let mut what = if let Some(d) = &self.pages { What::Pages(d.clone()) } else if let Some(s) = &self.sheet { What::Book(s.clone()) } else { return };
         if let Some(n) = self.plain().map(|p| p.rows().lines).filter(|n| *n > 30_000 && !sure) {
             let part = if self.plain().is_some_and(|p| p.facts.cut.is_some()) { "보이는 부분만 인쇄합니다. " } else { "" };
             return cx.emit(Say::Note(Note::new("print", format!("{part}{}줄이라 종이로 {}쪽이 넘습니다", number(n as f64), number((n / 45) as f64))).act("그래도 인쇄", act(&cx.entity(), |s, _, cx| s.print(true, cx)))));
         }
         let (name, ts, svg, owner) = (self.name.clone(), cx.text_system().clone(), cx.svg_renderer(), print::owner());
         self.print = Some(("인쇄 중".into(), false));
+        // 쪽 없이 읽거나 바뀐 곳을 표시한 글은 종이에 맞게 새로 놓는다.
+        let way = self.read.way;
+        let fresh = (way.marks || way.read).then(|| (self.path.clone(), self.pass.clone(), self.ask.clone()));
+        if way.marks { cx.emit(Say::Note(Note::new("print", "바뀐 곳과 메모 표시는 빼고 인쇄합니다"))) }
         // 인쇄 창은 닫을 때까지 스레드를 붙잡는다. 화면은 그동안에도 그려야 한다.
-        let work = cx.background_spawn(async move { let job = print::Job::with(name, what, ts, svg)?; std::thread::spawn(move || print::run(&job, owner)).join().unwrap_or_else(|_| Err("인쇄하지 못했습니다".into())) });
+        let work = cx.background_spawn(async move { if let Some((path, pass, ask)) = fresh { if let Opened::Pages(d) = read(&path, pass, "", &ask, &Default::default(), Maker::new(ts.clone()))?.0 { what = What::Pages(Arc::new(d)) } } let job = print::Job::with(name, what, ts, svg)?; std::thread::spawn(move || print::run(&job, owner)).join().unwrap_or_else(|_| Err("인쇄하지 못했습니다".into())) });
         cx.spawn(async move |me, cx| {
             let done = work.await;
             let _ = me.update(cx, |s, cx| { s.print = done.err().map(|e| (e, true)); cx.notify() });
@@ -1004,14 +1052,14 @@ impl View {
     fn button(&self, id: impl Into<gpui::ElementId>, label: impl Into<SharedString>) -> Stateful<Div> { button(self.theme(), id, label) }
 
     fn foot(&self, cx: &mut Context<Self>) -> Div {
-        let (t, m) = (self.theme(), self.meta.clone().unwrap_or_default());
+        let (t, m, left) = (self.theme(), self.meta.clone().unwrap_or_default(), self.read_buttons(cx));
         let tabs = (0..m.names.len()).filter(|i| m.hide.get(*i) != Some(&true) || *i == self.tab).map(|i| {
             let on = i == self.tab;
             self.button(("tab", i), m.names[i].clone()).relative().px(px(14.0)).when(on, |d| d.bg(rgba(t.pick)).text_color(rgba(t.mark)).font_weight(FontWeight::SEMIBOLD))
                 .children(m.tint.get(i).copied().flatten().map(|c| div().absolute().left(px(12.0)).right(px(12.0)).bottom(px(1.0)).h(px(3.0)).rounded(px(2.0)).bg(rgba(c))))
                 .on_click(cx.listener(move |s, _, w, cx| s.go_tab(i, w, cx)))
         });
-        div().flex().flex_none().items_center().h(px(40.0)).px(px(6.0)).bg(rgba(t.surface)).border_t_1().border_color(rgba(t.line))
+        div().flex().flex_none().items_center().h(px(40.0)).px(px(6.0)).bg(rgba(t.surface)).border_t_1().border_color(rgba(t.line)).children(left)
             .child(div().id("tabs").flex().flex_1().min_w_0().overflow_x_scroll().children(tabs))
             .child(div().flex_none().px(px(12.0)).text_size(px(13.0)).text_color(rgba(if self.dark { 0xff9d92ff } else { 0xb3261eff })).children(self.sheet.as_ref().map(|s| s.cut.clone())))
             .child(div().flex_none().px(px(12.0)).text_size(px(13.0)).text_color(rgba(t.ink2)).children(self.pages.as_ref().map(|d| self.page_no(d))))
@@ -1019,7 +1067,7 @@ impl View {
             .children(self.print.as_ref().map(|(p, bad)| div().flex_none().px(px(12.0)).text_size(px(13.0)).text_color(rgba(if !bad { t.ink2 } else if self.dark { 0xff9d92ff } else { 0xb3261eff })).child(p.clone())))
             .child(self.button("print", "인쇄").on_click(cx.listener(|s, _, _, cx| s.print(false, cx))))
             .child(self.button("out", "−").on_click(cx.listener(|s, _, _, cx| s.step_zoom(1.0 / 1.1, cx))))
-            .child(self.button("zoom", format!("{:.0}%", self.zoom * 100.0)).w(px(56.0)).on_click(cx.listener(|s, _, _, cx| s.step_zoom(0.0, cx))))
+            .child(self.button("zoom", format!("{:.0}%", self.zoom * 100.0)).w(px(56.0)).on_click(cx.listener(|s, e: &gpui::ClickEvent, _, cx| s.zooms(e.position(), cx))))
             .child(self.button("in", "+").on_click(cx.listener(|s, _, _, cx| s.step_zoom(1.1, cx))))
     }
 
@@ -1046,18 +1094,14 @@ impl View {
     fn page_no(&self, d: &Doc) -> String {
         if let Some(p) = &d.photo { let [w, h] = p.size(); return format!("{} × {}", number(w as f64), number(h as f64)) }
         if let Some(p) = &d.plain { let r = p.rows(); return if p.tail() { "끝부분".into() } else { format!("{} / {}{}줄", number(r.line(r.over(self.scroll[1] / self.zoom)) as f64 + 1.0), number(r.lines as f64), if p.facts.cut.is_some() { "+" } else { "" }) } }
-        if d.html.is_some() { return String::new() }
-        let n = format!("{} / {}", number(d.at(self.sight()) as f64 + 1.0), number(d.pages.len() as f64));
+        if d.roll { return String::new() }
+        let r = d.row(d.at(self.sight()));
+        let n = format!("{}{} / {}", number(r.start as f64 + 1.0), if r.len() > 1 { format!("–{}", number(r.end as f64)) } else { String::new() }, number(d.pages.len() as f64));
         if d.deck { format!("슬라이드 {n}") } else { n + "쪽" }
     }
 
-    /// 남길 그림만 두고 나머지는 그래픽 메모리에서도 치운다.
     fn clear_shots(&self, keep: impl Fn(u32) -> bool, window: &mut Window) {
-        self.shots.borrow_mut().retain(|k, s| {
-            let keep = keep(*k);
-            if let Some(i) = s.image.take_if(|_| !keep) { let _ = window.drop_image(i); }
-            keep
-        });
+        sweep(&self.shots, keep, window);
     }
 
     /// 보이는 그림을 화면에 놓일 크기로 뒤에서 그려 둔다.
@@ -1089,25 +1133,7 @@ impl View {
             // 두 변을 같은 비율로 줄여야 하는 것은 PDF뿐이다. SVG는 늘려서 맞춘다.
             let less = if (d.pdf.is_some() || photo.is_some()) && k & paper::SHARP == 0 { (BIG / (w.max(h) * scale)).min(1.0) } else { 1.0 };
             let n = [w, h].map(|n| gpui::DevicePixels((n * scale * less).round().clamp(1.0, if d.pdf.is_some() || photo.is_some() { 8192.0 } else { 4096.0 }) as i32));
-            let work = cx.background_spawn(async move {
-                let image = if let Some(p) = &d.pdf { pdf::paint(p, (k & !paper::SHARP) as usize, area, n.map(|n| n.0 as u16), tone).map(Arc::new)? } else if let Some(p) = d.photo.as_ref().filter(|p| !p.svg) {
-                    let n = n.map(|n| n.0 as u32);
-                    Arc::new(if p.film { p.reel(n)? } else { p.draw(area, n, scale >= 4.0)? })
-                } else {
-                    let text = d.svg(k);
-                    let tree = svg.parse_svg(text.as_bytes()).ok()?;
-                    let i = svg.render_parsed(&tree, gpui::SvgSize::ExactSize(size(n[0], n[1]))).ok()?;
-                    // 사진은 두고 도형만 어두운 종이에 맞춘다.
-                    if tone != Tone::Dark || text.contains("<image") { i } else {
-                        let (mut b, n) = (i.as_bytes(0)?.to_vec(), i.size(0));
-                        tone.wash(&mut b);
-                        Arc::new(gpui::RenderImage::new(vec![image::Frame::new(image::RgbaImage::from_raw(n.width.0 as u32, n.height.0 as u32, b)?)]))
-                    }
-                };
-                let n = image.size(0);
-                let parts = if image.frame_count() > 1 { vec![] } else { paper::parts(image.as_bytes(0)?, n.width.0 as usize, n.height.0 as usize) };
-                Some((image, parts))
-            });
+            let work = cx.background_spawn(async move { shoot(&d, k, area, n, scale, tone, &svg) });
             let held = photo.cloned();
             shot.job = cx.spawn_in(window, async move |me, cx| {
                 let image = work.await;
@@ -1145,6 +1171,7 @@ impl View {
         if self.area == b { return }
         self.area = b;
         if let Some(z) = self.whole().filter(|_| self.fit) { self.zoom = z }
+        if let Some(z) = self.snug().filter(|_| self.read.auto) { let k = z / self.zoom; self.zoom = z; self.goal[1] *= k; self.scroll[1] *= k }
         self.pin();
         let (goal, m) = (self.goal, self.limit());
         self.scroll_to(goal);
@@ -1175,11 +1202,11 @@ impl View {
         let seen = d.seen(self.sight());
         self.want_shots(d, (seen.start.saturating_sub(1)..(seen.end + 1).min(d.pages.len())).collect(), window, cx);
         let (me, doc, sight, t, sel, hits, on, shots) = (cx.entity(), d.clone(), self.sight(), self.theme(), self.picked_text(), self.hits.clone(), self.hit, self.shots.clone());
-        let slide = self.slide;
+        let (slide, marks) = (self.slide, self.lit(d));
         let draw = canvas(move |b, _, cx| me.update(cx, |s, cx| s.laid(b, cx)), move |mut b, _, window, cx| {
             window.with_content_mask(Some(gpui::ContentMask { bounds: b }), |window| {
                 b.origin.y += px((slide * 60.0) as f32);
-                paper::paint(&doc, sight, t, sel, &hits, on, &shots.borrow(), b, window, cx);
+                paper::paint(&doc, sight, t, (sel, &hits, on, &marks), &shots.borrow(), b, window, cx);
             });
         });
         self.stage(draw, cx).bg(rgba(self.theme().desk))
@@ -1223,7 +1250,7 @@ impl View {
                 .on_key_down(cx.listener(Self::grid_key)).on_scroll(cx.listener(Self::wheel))
                 .on_mouse_down(MouseButton::Left, cx.listener(Self::down)).on_mouse_down(MouseButton::Right, cx.listener(Self::menu)))
             .children(bar(0)).children(bar(1))
-            .children(line).children(self.note_card()).children(self.popped(cx))
+            .children(line).children(self.note_card()).children(self.tip()).children(self.popped(cx))
             .children(self.find.as_ref().map(|f| self.find_box(f, cx)))
     }
 }
@@ -1238,13 +1265,14 @@ impl Render for View {
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|s, e: &gpui::MouseUpEvent, w, cx| {
                 let p = s.local(e.position);
+                s.drop_side(cx);
                 if let Drag::Size(axis, i, at) = std::mem::replace(&mut s.drag, Drag::None) { s.sized(axis, i, at, cx) }
                 s.click(p, w, cx);
                 cx.notify();
             }));
         match (self.sheet.clone(), self.pages.clone()) {
             (Some(s), _) => root.child(self.formula(&s, cx)).child(div().flex().flex_1().min_h_0().child(self.sheet_view(&s, window, cx)).children(self.beside(cx))).child(self.foot(cx)),
-            (_, Some(d)) => root.children(self.tells(cx).into_iter().enumerate().map(|(i, (say, run))| self.tell(i, say, run))).child(self.page_view(&d, window, cx)).child(self.foot(cx)),
+            (_, Some(d)) => root.children(self.tells(cx).into_iter().enumerate().map(|(i, (say, run))| self.tell(i, say, run))).child(div().flex().flex_1().min_h_0().children(self.list_view(cx)).child(self.page_view(&d, window, cx)).children(self.memos(cx))).child(self.foot(cx)),
             _ => root.child(self.blank(cx)).children(self.meta.is_some().then(|| self.foot(cx))),
         }
     }

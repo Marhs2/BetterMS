@@ -119,7 +119,7 @@ impl Photo {
             vec![match at { None => t, Some(at) => format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{h}\"><g transform=\"{at}\">{}</g></svg>", &t[t.find("<svg").ok_or(BAD)?..]) }]
         } else { vec![] };
         let mut d = Doc::default();
-        (d.canvases, d.pages, d.pics, d.photo) = (vec![c], vec![Page { w, h, y: 0.0, slices: vec![s] }], pics, Some(self));
+        (d.canvases, d.pages, d.pics, d.photo) = (vec![c], vec![Page::new(w, h, vec![s])], pics, Some(self));
         Ok(d)
     }
 

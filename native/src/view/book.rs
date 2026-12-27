@@ -417,12 +417,13 @@ impl View {
         self.book.was = None;
         let Some(q) = self.book.press.take() else { return };
         if (p[0] - q[0]).abs() + (p[1] - q[1]).abs() > 4.0 { return }
+        if self.pages.is_some() { return self.tap(p, cx) }
         if let Some(l) = self.link_at(self.sel[0], self.sel[1]) { self.follow(&l, window, cx) }
     }
 
     /// 가리키는 것에 맞춰 마우스 모양과 메모를 바꾼다.
     pub(super) fn hover(&mut self, p: [f64; 2], cx: &mut Context<Self>) {
-        let Some(s) = self.sheet.clone() else { return };
+        let Some(s) = self.sheet.clone() else { return self.hover_page(p, cx) };
         let (f, room) = (self.frame(), self.room());
         let inside = p[0] >= -HEAD[0] && p[1] >= -HEAD[1] && p[0] < room[0] && p[1] < room[1];
         let (mut over, mut cursor) = (None, None);
@@ -494,7 +495,7 @@ impl View {
             .child(div().id("aside").flex().flex_col().flex_1().min_h_0().overflow_y_scroll().px(px(10.0)).pb(px(14.0)).children(body))
     }
     /// 메모 하나에 주고받은 말
-    fn thread(&self, l: &[Said]) -> Vec<Div> {
+    pub(super) fn thread(&self, l: &[Said]) -> Vec<Div> {
         let t = self.theme();
         l.iter().map(|Said(who, when, text)| div().flex().flex_col().pt(px(4.0))
             .child(div().flex().items_baseline().gap(px(7.0)).child(div().font_weight(FontWeight::SEMIBOLD).child(who.clone().filter(|w| !w.is_empty()).unwrap_or("이름 없음".into()))).children(when.clone().map(|w| div().text_size(px(12.0)).text_color(rgba(t.ink2)).child(w))))

@@ -2,7 +2,7 @@
 
 use crate::prefs::Tone;
 use crate::grid::Theme;
-use crate::page::{Canvas, Doc, Kind, Line, Page, Slice, GAP as BLANK};
+use crate::page::{Canvas, Doc, Kind, Line, Page, Pin, Slice, GAP as BLANK};
 use gpui::{fill, point, px, rgba, size, App, Bounds, Pixels, RenderImage, Window};
 use std::collections::HashMap;
 use std::ops::Range;
@@ -54,25 +54,34 @@ impl Doc {
     pub fn size(&self) -> [f64; 2] {
         if let Some(p) = &self.plain { return p.rows().size() }
         if self.photo.is_some() { return [self.pages[0].w as f64, self.pages[0].h as f64] }
-        let w = self.pages.iter().map(|p| p.w).fold(0.0, f32::max) + SIDE * 2.0;
-        [w as f64, self.pages.last().map_or(0.0, |p| p.y + p.h + GAP) as f64]
+        let w = self.pages.iter().map(|p| (p.x + p.w).max(-p.x)).fold(0.0, f32::max) * 2.0 + SIDE * 2.0;
+        [w as f64, self.pages.iter().rev().take(2).map(|p| p.y + p.h + GAP).fold(0.0, f32::max) as f64]
     }
 
     /// 쪽의 왼쪽 위가 놓이는 화면 자리
     fn corner(&self, p: &Page, s: Sight, wide: f64) -> [f64; 2] {
         let h = p.h as f64 * s.zoom;
-        [((wide * s.zoom).max(s.room[0]) - p.w as f64 * s.zoom) / 2.0 - s.scroll[0], if self.photo.is_some() { (h.max(s.room[1]) - h) / 2.0 } else { p.y as f64 * s.zoom } - s.scroll[1]]
+        [(wide * s.zoom).max(s.room[0]) / 2.0 + p.x as f64 * s.zoom - s.scroll[0], if self.photo.is_some() { (h.max(s.room[1]) - h) / 2.0 } else { p.y as f64 * s.zoom } - s.scroll[1]]
     }
 
     pub fn seen(&self, s: Sight) -> Range<usize> {
         let (a, b) = (s.scroll[1] / s.zoom, (s.scroll[1] + s.room[1]) / s.zoom);
-        self.pages.partition_point(|p| ((p.y + p.h) as f64) < a)..self.pages.partition_point(|p| (p.y as f64) < b)
+        let from = self.row(self.pages.partition_point(|p| p.y as f64 <= a).max(1) - 1);
+        // 위로 다 밀려난 줄은 뺀다.
+        let from = if self.pages[from.clone()].iter().all(|p| ((p.y + p.h) as f64) < a) { from.end } else { from.start };
+        from..self.pages.partition_point(|p| (p.y as f64) < b)
     }
 
-    /// 화면 가운데에 놓인 쪽
+    /// `i`와 나란히 놓인 쪽들
+    pub fn row(&self, i: usize) -> Range<usize> {
+        let same = |p: &&Page| p.y == self.pages[i].y;
+        i - self.pages[..i].iter().rev().take_while(same).count()..i + self.pages[i..].iter().take_while(same).count()
+    }
+
+    /// 화면 가운데에 놓인 쪽. 나란히 놓였으면 왼쪽 것이다.
     pub fn at(&self, s: Sight) -> usize {
         let y = ((s.scroll[1] + s.room[1] / 2.0) / s.zoom) as f32;
-        self.pages.partition_point(|p| p.y <= y).max(1) - 1
+        self.row(self.pages.partition_point(|p| p.y <= y).max(1) - 1).start
     }
 
     pub fn lines<'a>(&'a self, s: &'a Slice) -> impl Iterator<Item = &'a Line> {
@@ -96,10 +105,10 @@ impl Doc {
     pub fn hit(&self, s: Sight, p: [f64; 2]) -> Option<u32> {
         if let Some(t) = &self.plain { return Some(t.hit(&self.text, s, p)) }
         let y = ((p[1] + s.scroll[1]) / s.zoom) as f32;
-        let page = &self.pages[self.pages.partition_point(|p| p.y + p.h + GAP / 2.0 < y).min(self.pages.len() - 1)];
-        let o = self.corner(page, s, self.size()[0]);
-        let q = [0, 1].map(|i| ((p[i] - o[i]) / s.zoom) as f32);
         let away = |v: f32, a: f32, b: f32| (a - v).max(v - b).max(0.0);
+        let row = self.row(self.pages.partition_point(|p| p.y - GAP / 2.0 <= y).max(1) - 1);
+        let (i, q) = row.map(|i| (i, self.inside(i, s, p))).min_by(|a, b| away(a.1[0], 0.0, self.pages[a.0].w).total_cmp(&away(b.1[0], 0.0, self.pages[b.0].w)))?;
+        let page = &self.pages[i];
         let near = page.slices.iter().filter(|s| s.body).flat_map(|s| self.lines(s).map(move |l| (s, l))).min_by(|a, b| {
             let d = |(s, l): &(&Slice, &Line)| away(q[1], s.y + l.y - s.zero(), s.y + l.y - s.zero() + l.h) * 1000.0 + away(q[0], s.x + l.x, s.x + l.x + l.w);
             d(a).total_cmp(&d(b))
@@ -116,13 +125,43 @@ impl Doc {
         Some(g.iter().map(|k| k.at).filter(|k| *k > g[i].at).min().map_or(l.text.end, at))
     }
 
+    /// 화면 자리를 쪽 안의 자리로 바꾼다.
+    fn inside(&self, i: usize, s: Sight, p: [f64; 2]) -> [f32; 2] {
+        let o = self.corner(&self.pages[i], s, self.size()[0]);
+        [0, 1].map(|k| ((p[k] - o[k]) / s.zoom) as f32)
+    }
+
+    /// 화면 자리에 놓인 쪽과 그 안의 자리
+    pub fn over(&self, s: Sight, p: [f64; 2]) -> Option<(usize, [f32; 2])> {
+        self.seen(s).map(|i| (i, self.inside(i, s, p))).find(|(i, q)| (0.0..self.pages[*i].w).contains(&q[0]) && (0.0..self.pages[*i].h).contains(&q[1]))
+    }
+
+    /// 바로 그 자리에 있는 글자
+    pub fn under(&self, s: Sight, p: [f64; 2]) -> Option<u32> {
+        let (i, q) = self.over(s, p)?;
+        self.pages[i].slices.iter().filter(|s| s.body).flat_map(|s| self.lines(s).map(move |l| (s, l))).find_map(|(s, l)| {
+            let (x, y) = (q[0] - s.x - l.x, q[1] - s.y - l.y + s.zero());
+            if !(0.0..l.w).contains(&x) || !(0.0..l.h).contains(&y) { return None }
+            self.glyphs(s, l).take_while(|g| g.x <= x).last().map(|g| l.text.start + g.at as u32)
+        })
+    }
+
+    /// 글자에 붙은 것. 안쪽 것부터 나온다.
+    pub fn pinned(&self, at: u32) -> impl Iterator<Item = &(Range<u32>, Pin)> { self.pins.iter().filter(move |p| p.0.contains(&at)) }
+
     /// 글이 놓인 곳: 문서 위에서의 거리와 높이
     pub fn spot(&self, at: u32) -> Option<(f32, f32)> {
         if let Some(t) = &self.plain { let r = t.rows(); return Some((r.y(r.row(at)) as f32, r.look.high())) }
-        self.pages.iter().flat_map(|p| p.slices.iter().filter(|s| s.body).map(move |s| (p, s))).find_map(|(p, s)| {
-            let l = self.lines(s).find(|l| l.text.contains(&at))?;
-            Some((p.y + s.y + l.y - s.zero(), l.h))
-        })
+        // 글이 없는 자리(책갈피)는 바로 앞의 줄로 본다.
+        let mut near = None;
+        for (p, s) in self.pages.iter().flat_map(|p| p.slices.iter().filter(|s| s.body).map(move |s| (p, s))) {
+            for l in self.lines(s) {
+                let (from, y) = (l.text.start, (p.y + s.y + l.y - s.zero(), l.h));
+                if l.text.contains(&at) { return Some(y) }
+                if from <= at && near.is_none_or(|(n, _)| n <= from) { near = Some((from, y)) }
+            }
+        }
+        near.map(|n| n.1)
     }
 
     pub fn word(&self, at: u32) -> [u32; 2] {
@@ -247,9 +286,12 @@ fn check(b: Bounds<Pixels>, dark: bool, window: &mut Window) {
     } });
 }
 
+/// 글 뒤에 칠하는 것: 고른 글, 찾은 글과 그 가운데 지금 것, 메모가 붙은 글과 그 색
+pub type Lit<'a> = ([u32; 2], &'a [(u32, u32)], usize, &'a [(Range<u32>, u32)]);
+
 /// 쪽 하나를 (left, top)에 그린다. `b` 밖의 글은 건너뛴다.
 #[allow(clippy::too_many_arguments)]
-pub fn page(d: &Doc, p: &Page, [left, top]: [f32; 2], z: f32, t: Theme, (sel, hits, on): ([u32; 2], &[(u32, u32)], usize), shots: &HashMap<u32, Shot>, b: Bounds<Pixels>, window: &mut Window) {
+pub fn page(d: &Doc, p: &Page, [left, top]: [f32; 2], z: f32, t: Theme, (sel, hits, on, marks): Lit, shots: &HashMap<u32, Shot>, b: Bounds<Pixels>, window: &mut Window) {
     let (sf, night) = (window.scale_factor(), t.tone == Tone::Dark);
     let snap = |v: f32| (v * sf).round() / sf;
     let area = |x: f32, y: f32, w: f32, h: f32| Bounds { origin: point(px(x), px(y)), size: size(px(w), px(h)) };
@@ -285,6 +327,7 @@ pub fn page(d: &Doc, p: &Page, [left, top]: [f32; 2], z: f32, t: Theme, (sel, hi
                     let [a, e] = d.reach(s, l, a, e);
                     window.paint_quad(fill(area(x + a * z, y, ((e - a) * z).max(if l.text.is_empty() { 5.0 } else { 0.0 }), l.h * z), rgba(color)));
                 };
+                for (r, c) in marks.iter().filter(|m| m.0.start < l.text.end && m.0.end > l.text.start) { band(r.start, r.end, *c) }
                 let from = hits.partition_point(|h| h.1 <= l.text.start);
                 for (i, h) in hits.iter().enumerate().skip(from).take_while(|h| h.1.0 < l.text.end) { band(h.0, h.1, match (d.pdf.is_some(), i == on) { (true, true) => 0xff8f0073, (true, _) => 0xffd23366, (_, true) if night => 0xb86e00cc, _ if night => 0x7a5a00cc, (_, true) => 0xffa726cc, _ => 0xffe27acc }) }
                 if sel[0] < sel[1] && sel[0] <= l.text.start.max(l.text.end.saturating_sub(1)) && sel[1] > l.text.start { band(sel[0], sel[1], t.accent & !0xff | 0x40) }
@@ -301,10 +344,8 @@ pub fn page(d: &Doc, p: &Page, [left, top]: [f32; 2], z: f32, t: Theme, (sel, hi
     }
 }
 
-/// `sel`은 고른 글, `hits`는 찾은 글(지금 것은 `on`)
-#[allow(clippy::too_many_arguments)]
-pub fn paint(d: &Doc, s: Sight, t: Theme, sel: [u32; 2], hits: &[(u32, u32)], on: usize, shots: &HashMap<u32, Shot>, b: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
-    if let Some(p) = &d.plain { return p.paint(&d.text, s, t, sel, hits, on, b, window, cx) }
+pub fn paint(d: &Doc, s: Sight, t: Theme, lit: Lit, shots: &HashMap<u32, Shot>, b: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    if let Some(p) = &d.plain { return p.paint(&d.text, s, t, lit.0, lit.1, lit.2, b, window, cx) }
     let (z, sf, wide) = (s.zoom as f32, window.scale_factor(), d.size()[0]);
     let snap = |v: f32| (v * sf).round() / sf;
     let (ox, oy) = (f32::from(b.origin.x), f32::from(b.origin.y));
@@ -320,7 +361,7 @@ pub fn paint(d: &Doc, s: Sight, t: Theme, sel: [u32; 2], hits: &[(u32, u32)], on
         for q in [area(left, top, w, n), area(left, top + h - n, w, n), area(left, top, n, h), area(left + w - n, top, n, h)] { window.paint_quad(fill(q, ink)) }
         }
         // 종이 밖으로 나간 것은 보이지 않는다.
-        window.with_content_mask(Some(gpui::ContentMask { bounds: sheet }), |window| page(d, p, [left, top], z, t, (sel, hits, on), shots, b, window));
+        window.with_content_mask(Some(gpui::ContentMask { bounds: sheet }), |window| page(d, p, [left, top], z, t, lit, shots, b, window));
     }
 }
 

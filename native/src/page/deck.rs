@@ -110,7 +110,7 @@ impl Maker {
                 self.doc.text = text;
                 slices.push(self.whole(f, false));
             }
-            self.doc.pages.push(Page { w: r.w, h: r.h, y: 0.0, slices });
+            self.doc.pages.push(Page::new(r.w, r.h, slices));
         }
         self.finish()
     }

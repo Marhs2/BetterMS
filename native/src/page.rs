@@ -3,7 +3,7 @@
 //! 구역 하나를 끝없이 긴 띠(`Canvas`)에 한 번 놓은 뒤, 글줄이나 그림이 걸리지 않는 자리에서 잘라 쪽마다 보여 줄 조각(`Slice`)을 정한다.
 
 use crate::art;
-use crate::html::{parse, px as len, settle, tags, Node, Tag};
+use crate::html::{count, parse, plain as unescape, px as len, settle, tags, Node, Tag};
 use crate::sheet::color;
 use gpui::{font, px, Font, FontFallbacks, FontId, FontStyle, FontWeight, SharedString, TextRun, TextSystem, WindowTextSystem};
 use serde::Deserialize;
@@ -60,7 +60,35 @@ impl Slice {
     pub fn has(&self, y: f32) -> bool { y > self.from && y <= self.to }
 }
 
-pub struct Page { pub w: f32, pub h: f32, /** 문서 맨 위에서의 거리 */ pub y: f32, pub slices: Vec<Slice> }
+pub struct Page { pub w: f32, pub h: f32, /** 문서의 가운데에서 왼쪽 끝까지 */ pub x: f32, /** 문서 맨 위에서의 거리 */ pub y: f32, pub slices: Vec<Slice> }
+impl Page { fn new(w: f32, h: f32, slices: Vec<Slice>) -> Page { Page { w, h, x: -w / 2.0, y: 0.0, slices } } }
+
+/// 문서를 보는 방식: 바뀐 곳과 메모를 보일지, 쪽 없이 한 줄기로 읽을지, 두 쪽씩 놓을지
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct Way { pub marks: bool, pub read: bool, pub two: bool }
+
+/// 링크가 가리키는 곳
+#[derive(Clone, PartialEq, Debug)]
+pub enum Goal { Url(String), Id(String), /** 쪽과 쪽 안의 높이 */ At(u32, f32) }
+
+/// 글의 한 부분에 붙은 것. 바뀐 곳과 메모는 그 번호다.
+pub enum Pin { Link(Goal), Id(String), Note(String), Head(u8), Edit(u32), Memo(u32) }
+
+/// 차례에 적을 제목
+pub struct Head { pub page: u32, /** 쪽 안의 높이 */ pub y: f32, pub level: u8, pub text: String }
+
+/// 메모 하나. 때는 적은 사람의 시각 그대로다.
+#[derive(Deserialize)]
+pub struct Memo { #[serde(default)] pub who: usize, #[serde(default)] pub at: Option<String>, pub text: String, #[serde(default)] pub done: bool, #[serde(default)] pub replies: Vec<Memo> }
+
+/// 바뀐 곳은 [종류, 사람, 때]
+#[derive(Deserialize)]
+pub struct Review { pub people: Vec<String>, pub changes: Vec<(String, usize, Option<String>)>, pub memos: Vec<Memo> }
+
+/// 사람마다의 색
+pub const WHO: [u32; 6] = [0x8f1d17ff, 0x164797ff, 0x085432ff, 0x642aa8ff, 0x793a00ff, 0x094f59ff];
+/// 읽기 화면에서 글의 폭과 둘레
+const READ: [f32; 3] = [640.0, 56.0, 40.0];
 
 #[derive(Default)]
 pub struct Doc {
@@ -82,6 +110,17 @@ pub struct Doc {
     pub plain: Option<plain::Plain>,
     /// Markdown을 바꾼 HTML. 끝없이 긴 쪽 하나에 놓았다.
     pub html: Option<String>,
+    /// 끝없이 긴 쪽 하나에 놓았다.
+    pub roll: bool,
+    pub pins: Vec<(Range<u32>, Pin)>,
+    /// 문단마다 [번호, 글에서의 자리]
+    pub paras: Vec<[u32; 2]>,
+    pub heads: Vec<Head>,
+    /// PDF에서 링크가 놓인 자리: 쪽, 쪽 안의 [왼쪽, 위, 오른쪽, 아래]
+    pub areas: Vec<(u32, [f32; 4], Goal)>,
+    pub review: Option<Review>,
+    /// 문서에 나오는 차례대로 놓은 메모의 번호
+    pub order: Vec<u32>,
 }
 
 impl Drop for Doc {
@@ -108,13 +147,17 @@ struct Ink<'a> {
     /// 밑줄의 모양과 색
     deco: Option<(Kind, u32)>,
     caps: Caps,
+    /// 바꾼 사람의 색. 글에 적힌 색보다 앞선다.
+    who: Option<u32>,
 }
 
 /// 소문자를 대문자로 바꾸어 보이는 방식
 #[derive(Clone, Copy, PartialEq)]
 enum Caps { No, All, Small }
 
-const PLAIN: Ink = Ink { family: crate::grid::FONT, size: 16.0, bold: false, italic: false, color: 0x000000ff, back: 0, under: false, strike: false, space: 0.0, word: 0.0, tall: (1.2, false), drop: 0.0, rise: 0.0, over: false, deco: None, caps: Caps::No };
+const PLAIN: Ink = Ink { family: crate::grid::FONT, size: 16.0, bold: false, italic: false, color: 0x000000ff, back: 0, under: false, strike: false, space: 0.0, word: 0.0, tall: (1.2, false), drop: 0.0, rise: 0.0, over: false, deco: None, caps: Caps::No, who: None };
+
+const BASE: Ink = Ink { family: "'맑은 고딕','Malgun Gothic',Pretendard", tall: (1.6, false), ..PLAIN };
 
 fn named(v: &str) -> Option<u32> {
     color(v).or_else(|| Some(match v {
@@ -167,11 +210,22 @@ impl<'a> Ink<'a> {
         if let Some(v) = space { o.space = em(v, o.size).unwrap_or(0.0) }
         if let Some(v) = word { o.word = em(v, o.size).unwrap_or(0.0) }
         if let Some(v) = rise { o.rise += em(v, o.size).unwrap_or(0.0) }
+        if let Some(c) = o.who { o.color = c }
         o
+    }
+    /// 바꾼 사람의 색으로 넣은 글에는 밑줄, 지운 글에는 가운뎃줄, 서식만 바뀐 글에는 점선을 긋는다.
+    fn edited(&mut self, t: &Tag) {
+        let c = whose(t);
+        let twice = if t.is("from") || t.is("to") { Kind::Double } else { Kind::Fill };
+        let kind = match t.name { "ins" => { self.under = true; twice } "del" => { self.strike = true; twice } _ => { self.under = true; Kind::Dotted } };
+        if t.name != "span" { (self.who, self.color) = (Some(c), c) }
+        self.deco = Some((kind, c));
     }
     fn whole(&self, t: &Tag) -> bool { t.get("word-break") == Some("keep-all") }
     fn height(&self) -> f32 { if self.tall.1 { self.tall.0 } else { self.tall.0 * self.size } }
 }
+
+fn whose(t: &Tag) -> u32 { WHO[(0..6).find(|n| t.is(["w0", "w1", "w2", "w3", "w4", "w5"][*n])).unwrap_or(0)] }
 
 /// 한 줄에 차례로 놓이는 것
 #[derive(Clone, Copy, PartialEq)]
@@ -283,7 +337,16 @@ impl Flow {
 #[derive(Default)]
 struct Numbers { page: u32, label: String, total: String, section: String }
 
+/// 문단 하나. 제목 스타일이 없는 문서에서 제목을 짐작할 때 본다.
+struct Bit { no: u32, text: Range<u32>, size: f32, bold: bool, /** 표나 상자 안이 아니다 */ top: bool }
+
 pub struct Maker {
+    pub way: Way,
+    bits: Vec<Bit>,
+    /// 메모가 시작한 자리
+    begun: HashMap<u32, usize>,
+    /// 몇 겹 안인지. 본문은 1이다.
+    deep: usize,
     raw: Arc<TextSystem>,
     ts: WindowTextSystem,
     faces: HashMap<(String, bool, bool), Face>,
@@ -305,7 +368,7 @@ const SIDES: [&str; 4] = ["border-top", "border-right", "border-bottom", "border
 
 impl Maker {
     pub fn new(ts: Arc<TextSystem>) -> Maker {
-        Maker { ts: WindowTextSystem::new(ts.clone()), raw: ts, faces: HashMap::new(), doc: Doc::default(), f: Flow::default(), numbers: Numbers::default(), jobs: 0, hwp: false }
+        Maker { way: Way::default(), bits: vec![], begun: HashMap::new(), deep: 0, ts: WindowTextSystem::new(ts.clone()), raw: ts, faces: HashMap::new(), doc: Doc::default(), f: Flow::default(), numbers: Numbers::default(), jobs: 0, hwp: false }
     }
 
     /// 시트의 글 가운데 가장 긴 줄의 폭
@@ -345,7 +408,23 @@ impl Maker {
                 Node::Text(t) => { self.say_in(t, ink, p); continue }
                 Node::Tag(t) => t,
             };
-            let i = ink.over(t);
+            let from = self.doc.text.len();
+            let mut i = ink.over(t);
+            if self.way.marks {
+                if t.is("rv") && !t.is("pm") { i.edited(t) }
+                if let Some(c) = t.a("data-c").and_then(|c| c.parse::<u32>().ok()) {
+                    if t.is("ca") { self.begun.insert(c, from); continue }
+                    let new = !self.doc.pins.iter().any(|p| matches!(p.1, Pin::Memo(m) if m == c));
+                    // 끝 표시가 없는 파일은 메모 자리까지로 본다.
+                    if new { let a = self.begun.remove(&c).unwrap_or(from); self.doc.pins.push((a as u32..from as u32, Pin::Memo(c))) }
+                    if t.is("cr") {
+                        let n = self.doc.order.iter().position(|o| *o == c).map_or(0, |n| n + 1);
+                        self.ghost(&format!(" 메모 {n} "), &Ink { size: 11.0, bold: true, color: 0x5b616bff, tall: (0.0, false), drop: -ink.size / 3.0, who: None, ..PLAIN }, p);
+                    }
+                    continue;
+                }
+                if t.is("pm") { let c = whose(t); self.ghost("¶", &Ink { size: 11.0, color: c, tall: (0.0, false), ..PLAIN }, p); self.tie(t, from); continue }
+            }
             // 빈 상자도 제 글자 크기만큼 줄을 높인다.
             if t.name == "i" && t.kids.is_empty() { if t.get("font-size").is_some() { self.put(What::Space, "", &i, p) } }
             // shortcut: 덧말은 괄호에 넣어 뒤에 적는다. 줄 위에 얹으려면 줄마다 높이를 따로 재야 한다.
@@ -371,6 +450,8 @@ impl Maker {
                 for n in &t.kids { if let Node::Text(s) = n { self.shape(s, &j, p, true) } }
                 let w: f32 = p.units[from..].iter().map(|u| u.adv).sum();
                 if let (Some(min), Some(u)) = (t.px("min-width"), p.units[from..].last_mut()) { u.adv += (min - w).max(0.0) }
+                // 번호와 글은 폭으로 벌리지만, 차례와 복사한 글에서는 띄어 써야 읽힌다.
+                if p.units.len() > from && !self.doc.text.ends_with(char::is_whitespace) { self.doc.text.push(' ') }
             }
             else if t.is("pn") {
                 let page = self.numbers.page.saturating_add_signed(t.a("data-add").and_then(|n| n.parse().ok()).unwrap_or(0));
@@ -381,7 +462,26 @@ impl Maker {
             else if t.is("np") { let s = self.numbers.total.clone(); self.shape(&s, &i, p, false) }
             else if t.is("sn") { let s = self.numbers.section.clone(); self.shape(&s, &i, p, false) }
             else { self.gather(&t.kids, &i, p) }
+            self.tie(t, from);
         }
+    }
+
+    /// 화면에만 보이고 찾거나 복사할 수 없는 글
+    fn ghost<'a>(&mut self, s: &str, i: &Ink<'a>, p: &mut Para<'a, '_>) {
+        let (from, n) = (self.doc.text.len(), p.units.len());
+        self.shape(s, i, p, false);
+        for u in &mut p.units[n..] { u.at = from as u32 }
+        self.doc.text.truncate(from);
+    }
+
+    /// `from`부터 지금까지의 글에 태그가 가리키는 것을 붙인다.
+    fn tie(&mut self, t: &Tag, from: usize) {
+        if t.rest { return }
+        let mut put = |p: Pin| self.doc.pins.push((from as u32..self.doc.text.len() as u32, p));
+        if let Some(h) = t.a("href").filter(|_| t.name == "a") { let h = unescape(h); put(Pin::Link(match h.strip_prefix('#') { Some(i) => Goal::Id(i.into()), None => Goal::Url(h.into()) })) }
+        if let Some(i) = t.a("id").or(t.a("data-id")) { let i = unescape(i).into(); put(if t.is("note") { Pin::Note(i) } else { Pin::Id(i) }) }
+        if let Some(l) = t.a("data-h").and_then(|l| l.parse().ok()) { put(Pin::Head(l)) }
+        if let Some(r) = t.a("data-r").filter(|_| self.way.marks).and_then(|r| r.parse().ok()) { put(Pin::Edit(r)) }
     }
 
     /// shortcut: 수식은 한 줄로 풀어 적는다(분수는 a/b, 근호는 √). 제대로 쌓으려면 수식만의 배치가 있어야 한다.
@@ -491,6 +591,9 @@ impl Maker {
         self.gather(&t.kids, &ink, &mut p);
         // 줄 바꿈으로 끝나면 그 줄 바꿈은 새 줄을 만들지 않는다.
         if p.units.len() > 1 && p.units.last().unwrap().what == What::Break { p.units.pop(); }
+        self.tie(t, from);
+        let seen = || p.units.iter().filter(|u| u.what == What::Glyph).map(|u| &p.inks[u.ink as usize].0);
+        self.bits.push(Bit { no: t.no, text: from as u32..self.doc.text.len() as u32, size: seen().map(|i| i.size).fold(0.0, f32::max), bold: seen().all(|i| i.bold), top: self.deep == 1 });
         self.doc.text.push('\n');
         let cuts: Vec<u32> = linebreaks(&self.doc.text[from..]).map(|b| (b.0 + from) as u32).collect();
         let mut c = cuts.iter().peekable();
@@ -561,6 +664,9 @@ impl Maker {
         p.end = self.doc.text.len() as u32;
         for b in p.boxes.clone() {
             let (m, bw) = (b.four("margin"), b.px("width").unwrap_or(0.0));
+            let (tall, big) = (b.px("height").unwrap_or(0.0), self.way.read && b.name != "table" && bw > w);
+            // 읽기 화면보다 넓은 그림은 폭에 맞춰 줄인다.
+            if big { let z = w / bw; let mut f = self.apart(|s| s.picture(b, 0.0, 0.0, bw, tall)); f.zoom(z); f.y = tall * z; p.outer.push([w, tall * z]); p.made.push(Some(f)); continue }
             let f = if b.name == "table" { Some(self.apart(|s| { s.table(b, base, 0.0, w); s.f.y += s.f.gap })) }
                 else if self.hwp && b.get("height").is_none() { Some(self.apart(|s| { s.f.y = m[0]; s.blocks(&b.kids, base, m[3], bw); s.f.y += s.f.gap + m[2] })) }
                 else { None };
@@ -761,7 +867,9 @@ impl Maker {
     fn apart(&mut self, lay: impl FnOnce(&mut Self)) -> Flow {
         let own = Flow { over: self.f.over, flat: self.f.flat, frame: self.f.frame, ..Flow::default() };
         let mine = std::mem::replace(&mut self.f, own);
+        self.deep += 1;
         lay(self);
+        self.deep -= 1;
         std::mem::replace(&mut self.f, mine)
     }
 
@@ -824,6 +932,8 @@ impl Maker {
 
     /// 자리를 정해 둔 상자. 글의 자리를 차지하지 않는다.
     fn fixed<'a>(&mut self, t: &Tag<'a>, base: &Ink<'a>, x: f32, w: f32) {
+        // 읽기 화면에는 쪽을 꾸미는 것이 없다.
+        if self.way.read && t.name == "i" { return }
         let still = self.f.y + self.f.gap;
         let frame = self.f.frame.unwrap_or([0.0, 0.0, w, still]);
         let m = t.four("margin");
@@ -843,6 +953,7 @@ impl Maker {
         let h = tall.unwrap_or(f.y + f.gap);
         let y = if t.get("top").is_some() || t.get("inset").is_some() { r[1] } else { t.px("bottom").map_or(still, |b| frame[1] + frame[3] - b - h) } + m[0];
         let x = r[0] + m[3];
+        if self.way.read && !self.f.flat { self.f.skip(0.0); let y = self.f.y; self.f.stamp(f, 0.0, y); self.f.y += h; return }
         if self.f.flat { return self.f.stamp(f, x, y) }
         self.doc.canvases.push(std::mem::take(&mut f.c));
         let here = |off: f32| ("paragraph".to_string(), String::new(), off);
@@ -868,7 +979,10 @@ impl Maker {
     }
 
     fn anchor(&mut self, t: &Tag, x: f32, y: f32, size: [f32; 2], made: Option<Flow>) {
-        let c = made.unwrap_or_else(|| self.apart(|s| { (s.f.flat, s.f.frame) = (s.hwp, None); s.picture(t, 0.0, 0.0, size[0], size[1]) })).c;
+        let f = made.unwrap_or_else(|| self.apart(|s| { (s.f.flat, s.f.frame) = (s.hwp, None); s.picture(t, 0.0, 0.0, size[0], size[1]) }));
+        // 읽기 화면에서는 떠 있는 그림도 글 사이에 놓는다.
+        if self.way.read { let y = self.f.y; self.f.stamp(f, x, y); self.f.y += size[1]; return }
+        let c = f.c;
         self.doc.canvases.push(c);
         let a = |k: &str| t.a(k).unwrap_or("").to_string();
         let n = |k: &str| t.a(k).and_then(len).unwrap_or(0.0);
@@ -876,6 +990,17 @@ impl Maker {
     }
 
     // ── 표 ──
+
+    /// 읽기 화면보다 넓은 표는 폭에 맞춰 줄인다.
+    fn slim<'a>(&mut self, t: &Tag<'a>, base: &Ink<'a>, x: f32, w: f32) {
+        let mut f = self.apart(|s| { s.deep -= 1; s.table(t, base, 0.0, w); s.deep += 1; s.f.y += s.f.gap });
+        let wide = f.c.rects.iter().map(|r| r.x + r.w).chain(f.c.lines.iter().map(|l| l.x + l.w)).fold(0.0, f32::max);
+        if wide > w + 2.0 { f.zoom(w / wide) }
+        self.f.skip(0.0);
+        let (y, h) = (self.f.y, f.y);
+        self.f.stamp(f, x, y);
+        self.f.y += h;
+    }
 
     // shortcut: 세로로 합친 칸이 쪽에 걸치면 글을 한 번만, 합친 높이에 맞춰 놓는다. 지금 앱처럼 쪽마다 맞추려면 나눈 뒤 다시 놓아야 한다.
     fn table<'a>(&mut self, t: &Tag<'a>, base: &Ink<'a>, x: f32, w: f32) {
@@ -949,7 +1074,7 @@ impl Maker {
         let mut open: Vec<(usize, Mark, Mark, f32, Option<(usize, bool)>)> = vec![];
         let mut next = 0;
         for (r, tr) in rows.iter().enumerate() {
-            let y = ys[r];
+            let (y, from) = (ys[r], self.doc.text.len());
             let mut h = tr.px("height").unwrap_or(0.0);
             let keep = self.f.keep.take();
             while let Some(c) = cells.get(next).filter(|c| c.r == r) {
@@ -965,7 +1090,9 @@ impl Maker {
                 }) };
                 let mark = self.f.mark();
                 (self.f.y, self.f.gap) = (y + b[0] + pad[0], 0.0);
+                self.deep += 1;
                 self.blocks(&c.t.kids, base, cx + b[3] + pad[3], (cw - b[1] - b[3] - pad[1] - pad[3]).max(8.0));
+                self.deep -= 1;
                 self.f.keep = None;
                 self.f.floats.clear();
                 let need = self.f.y + self.f.gap + pad[2] + b[2] - y;
@@ -978,6 +1105,10 @@ impl Maker {
             self.doc.text.push('\n');
             for o in open.iter().filter(|o| cells[o.0].r + cells[o.0].rs == r + 1) { h = h.max(o.3 - (y - ys[cells[o.0].r])) }
             ys.push(y + h);
+            if self.way.marks && tr.is("rv") {
+                self.tie(tr, from);
+                self.f.c.rects.push(Rect { x: xs[0], y, w: xs.last().unwrap() - xs[0], h, color: whose(tr) & !0xff | 0x1f, kind: Kind::Fill, over: self.f.over });
+            }
             // 이 줄에서 끝나는 칸을 마무리한다.
             open.retain(|&(i, a, b, need, back)| {
                 let c = &cells[i];
@@ -1040,7 +1171,7 @@ impl Maker {
                 (self.f.gap, self.f.keep) = (0.0, None);
             }
             if t.get("position") == Some("absolute") { self.fixed(t, base, x, w) }
-            else if t.name == "table" { self.table(t, base, x, w) }
+            else if t.name == "table" { if self.way.read && self.deep == 1 { self.slim(t, base, x, w) } else { self.table(t, base, x, w) } }
             else if t.name == "i" {
                 // 쪽의 정해진 자리에 놓인 것을 글이 비켜 가게 하는 빈 상자. 앞의 것들 아래에 온다.
                 let Some(side) = t.get("float") else { continue };
@@ -1071,7 +1202,7 @@ impl Maker {
             else if t.is("cols") {
                 self.f.skip(0.0);
                 let gap = t.px("column-gap").unwrap_or(0.0);
-                let k = t.get("columns").and_then(|c| c.parse::<usize>().ok()).unwrap_or(1).clamp(1, 8);
+                let k = if self.way.read { 1 } else { t.get("columns").and_then(|c| c.parse::<usize>().ok()).unwrap_or(1).clamp(1, 8) };
                 let (from, each) = (self.f.y, (w - gap * (k - 1) as f32) / k as f32);
                 self.blocks(&t.kids, base, x, each.max(8.0));
                 self.f.skip(0.0);
@@ -1092,12 +1223,14 @@ impl Maker {
                 let (no, rest): (Vec<Node>, Vec<Node>) = t.tags().map(|k| Node::Tag(k.clone())).partition(|n| matches!(n, Node::Tag(k) if k.name == "sup"));
                 for n in &no { if let Node::Tag(k) = n { self.gather(&k.kids, &ink, &mut p) } }
                 self.doc.text.push(' ');
+                let start = self.doc.text.len();
                 self.measure(&mut p, &ink, w);
                 let wide: f32 = p.units.iter().map(|u| u.adv).sum();
                 let gap = if no.is_empty() { 0.0 } else { self.lines(&Tag::default(), &mut p, &ink, x, w); wide + 6.0 };
                 let low = std::mem::replace(&mut self.f.y, y);
                 ink.size = 12.0;
                 self.blocks(&rest, &ink, x + gap, w - gap);
+                self.tie(t, start);
                 self.f.skip(0.0);
                 self.f.y = self.f.y.max(low);
                 // 글의 음수 여백으로 이웃 각주와 겹치면 쪽을 나눌 틈이 없어진다.
@@ -1109,16 +1242,15 @@ impl Maker {
             else {
                 // 첫 문단의 위 여백은 상자까지 함께 옮긴다.
                 let from = self.f.y + t.tags().next().map_or(0.0, |k| k.four("margin")[0]);
+                let start = self.doc.text.len();
                 self.blocks(&t.kids, base, x, w);
+                self.tie(t, start);
                 if let Some(h) = t.px("min-height").filter(|h| self.f.y + self.f.gap < from + h) { (self.f.y, self.f.gap) = (from + h, 0.0) }
             }
         }
     }
 
-    fn flow(&mut self, n: &[Node], w: f32) -> Flow {
-        let base = Ink { family: "'맑은 고딕','Malgun Gothic',Pretendard", tall: (1.6, false), ..PLAIN };
-        self.apart(|s| s.blocks(n, &base, 0.0, w))
-    }
+    fn flow(&mut self, n: &[Node], w: f32) -> Flow { self.apart(|s| s.blocks(n, &BASE, 0.0, w)) }
 }
 
 // ───────────── 쪽 나누기 ─────────────
@@ -1255,7 +1387,7 @@ struct Section {
 }
 
 #[derive(Deserialize)]
-struct Reply { id: u64, #[serde(default)] kind: String, sections: Vec<Section> }
+struct Reply { id: u64, #[serde(default)] kind: String, sections: Vec<Section>, #[serde(default)] review: Option<Review> }
 
 impl Maker {
     /// 띠를 쪽의 (x, y)에 놓고, 떠 있는 그림도 종이에 맞춰 놓는다.
@@ -1301,11 +1433,14 @@ impl Maker {
 
     fn head(&mut self, html: &str, w: f32) -> Flow {
         // 머리글의 글은 본문을 찾을 때 끼지 않는다.
+        let old = (self.doc.pins.len(), self.bits.len());
         let side = std::mem::take(&mut self.doc.side);
         let text = std::mem::replace(&mut self.doc.text, side);
         let mut n = parse(html);
-        settle(&mut n, false);
+        settle(&mut n, false, self.way.marks);
         let mut f = self.flow(&n, w);
+        self.doc.pins.truncate(old.0);
+        self.bits.truncate(old.1);
         // 본문 끝의 여백은 쪽을 넘기지 않지만, 머리글의 여백은 본문을 민다.
         f.y += f.gap;
         self.doc.side = std::mem::replace(&mut self.doc.text, text);
@@ -1314,11 +1449,13 @@ impl Maker {
 
     /// 놓고 쪽을 나눈다. 글꼴이 달라 한글이 담은 쪽 수(`want`)를 조금 넘치면, 지금 앱처럼 넘친 만큼 줄여 다시 놓는다.
     fn fit(&mut self, n: &[Node], w: f32, height: f32, want: Option<usize>) -> (Flow, Vec<Vec<Piece>>) {
-        let old = (self.doc.text.len(), self.doc.canvases.len(), self.doc.pics.len());
+        let old = (self.doc.text.len(), self.doc.canvases.len(), self.doc.pics.len(), self.doc.pins.len(), self.bits.len());
         let mut lay = |z: f32| {
             self.doc.text.truncate(old.0);
             self.doc.canvases.truncate(old.1);
             self.doc.pics.truncate(old.2);
+            self.doc.pins.truncate(old.3);
+            self.bits.truncate(old.4);
             let mut f = self.flow(n, w / z);
             if z != 1.0 { f.zoom(z) }
             let p = paginate(&mut f, height);
@@ -1344,6 +1481,24 @@ impl Maker {
         drop(bytes);
         self.doc.id = r.id;
         self.hwp = r.kind == "hwp";
+        // 메모 번호는 놓기 전에 정해 두어야 글 속에 적을 수 있다.
+        if let Some(v) = &r.review {
+            let said = r.sections.iter().flat_map(|s| s.html.split("data-c=\"").skip(1)).filter_map(|s| s.split('"').next()?.parse().ok());
+            for c in said.chain(0..v.memos.len() as u32) { if (c as usize) < v.memos.len() && !self.doc.order.contains(&c) { self.doc.order.push(c) } }
+        }
+        self.doc.review = r.review;
+        let mut nth = 0;
+        if self.way.read {
+            let [w, x, y] = READ;
+            let f = self.apart(|s| for k in &r.sections {
+                let mut n = parse(&k.html);
+                count(&mut n, &mut nth);
+                settle(&mut n, false, s.way.marks);
+                s.blocks(&n, &BASE, 0.0, w);
+            });
+            self.roll(f, w + x * 2.0, x, y);
+            return self.finish();
+        }
         let mut made = vec![];
         let mut no = 1;
         for s in &r.sections {
@@ -1359,7 +1514,8 @@ impl Maker {
             let height = (s.h - top - foot).floor().max(40.0);
             let first = self.doc.pages.len();
             let mut n = parse(&s.html);
-            settle(&mut n, false);
+            count(&mut n, &mut nth);
+            settle(&mut n, false, self.way.marks);
             // 한글이 쪽을 나눈 곳마다 따로 놓는다: (한글에서 앞에 있던 쪽 수, 그 뒤의 글)
             let mut parts: Vec<(usize, Vec<Node>)> = vec![(0, vec![])];
             for k in n {
@@ -1371,7 +1527,7 @@ impl Maker {
                 if n.is_empty() && !whole { continue }
                 let (f, pieces) = self.fit(n, w, height, end.filter(|_| s.pages.is_some()).map(|e| e.saturating_sub(*at)));
                 let from = self.doc.pages.len();
-                self.doc.pages.extend(pieces.iter().map(|_| Page { w: s.w, h: s.h, y: 0.0, slices: vec![] }));
+                self.doc.pages.extend(pieces.iter().map(|_| Page::new(s.w, s.h, vec![])));
                 self.place(f, &pieces, from, s.ml, top, s, top, true);
             }
             if let Some(n) = s.start { no = n as u32 }
@@ -1401,10 +1557,49 @@ impl Maker {
     /// 쪽을 위에서부터 늘어놓는다.
     fn finish(mut self) -> Result<Doc, String> {
         if self.doc.pages.is_empty() { return Err("보여 줄 쪽이 없습니다.".into()) }
-        let mut y = crate::paper::TOP;
-        for p in &mut self.doc.pages { p.y = y; y += p.h + crate::paper::GAP }
+        self.doc.stack(self.way.two);
+        self.titles();
+        self.doc.paras = self.bits.iter().map(|b| [b.no, b.text.start]).collect();
         for c in &mut self.doc.canvases { c.glyphs.shrink_to_fit(); c.lines.shrink_to_fit(); c.runs.shrink_to_fit(); c.rects.shrink_to_fit() }
         Ok(self.doc)
+    }
+}
+
+impl Doc {
+    /// 쪽을 위에서부터 늘어놓는다. `two`이면 두 쪽씩 나란히 놓는다.
+    pub fn stack(&mut self, two: bool) {
+        let (mut y, gap) = (crate::paper::TOP, crate::paper::GAP);
+        for row in self.pages.chunks_mut(if two { 2 } else { 1 }) {
+            let h = row.iter().map(|p| p.h).fold(0.0, f32::max);
+            for (i, p) in row.iter_mut().enumerate() { p.y = y; p.x = match (two, i) { (false, _) => -p.w / 2.0, (_, 0) => -p.w - gap / 2.0, _ => gap / 2.0 } }
+            y += h + gap;
+        }
+    }
+}
+
+impl Maker {
+    /// 차례를 모은다. 제목 스타일이 없으면 굵거나 큰 짧은 문단이 고르게 나올 때만 그것을 제목으로 본다. 지금 앱과 같다.
+    fn titles(&mut self) {
+        let d = &self.doc;
+        let say = |r: &Range<u32>| d.text[r.start as usize..r.end as usize].replace('\u{fffc}', "").split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut l: Vec<(u32, u8, String)> = d.pins.iter().filter_map(|(r, p)| match p { Pin::Head(l) => Some((r.start, *l, say(r))), _ => None }).filter(|h| !h.2.is_empty()).collect();
+        if l.is_empty() && !d.deck {
+            let all: Vec<(&Bit, String)> = self.bits.iter().filter(|b| b.top).map(|b| (b, say(&b.text))).filter(|b| !b.1.is_empty()).collect();
+            let mut sizes: HashMap<u32, usize> = HashMap::new();
+            for (b, t) in &all { *sizes.entry(b.size.to_bits()).or_default() += t.chars().count() }
+            let usual = sizes.into_iter().max_by_key(|s| (s.1, s.0)).map_or(0.0, |s| f32::from_bits(s.0));
+            let heads: Vec<_> = all.iter().filter(|(b, t)| t.chars().count() <= 60 && !t.ends_with(['.', ',', ';', ':', '。']) && t.contains(char::is_alphanumeric) && (b.size >= usual * 1.15 || b.bold)).collect();
+            if heads.len() >= 3 && heads.len() * 4 <= all.len() {
+                let mut steps: Vec<f32> = heads.iter().map(|h| h.0.size).collect();
+                steps.sort_by(|a, b| b.total_cmp(a));
+                steps.dedup();
+                l = heads.into_iter().map(|(b, t)| (b.text.start, steps.iter().position(|s| *s == b.size).unwrap_or(0).min(2) as u8, t.clone())).collect();
+            }
+        }
+        if l.is_empty() { return }
+        let mut at: Vec<(u32, u32, f32)> = d.pages.iter().enumerate().flat_map(|(i, p)| p.slices.iter().filter(|s| s.body).flat_map(move |s| d.lines(s).map(move |l| (l.text.start, i as u32, s.y + l.y - s.zero())))).collect();
+        at.sort_by_key(|a| a.0);
+        self.doc.heads = l.into_iter().filter_map(|(t, level, text)| { let (_, page, y) = *at.get(at.partition_point(|a| a.0 <= t).checked_sub(1)?)?; Some(Head { page, y, level, text: text.chars().take(200).collect() }) }).collect();
     }
 }
 
@@ -1521,5 +1716,30 @@ mod tests {
         let s = d.pages[3].slices.iter().find(|s| s.body).unwrap();
         let last: Vec<_> = d.canvases[s.canvas as usize].lines[s.lines.start as usize..s.lines.end as usize].iter().filter(|l| s.has(l.y + l.base)).map(|l| d.text[l.text.start as usize..l.text.end as usize].trim()).collect();
         assert_eq!((d.pages.len(), &last[last.len() - 2..]), (4, &["1)", "시범 운영 결과는 다음 달에 따로 알린다."][..]));
+    }
+
+    #[test]
+    fn documents_know_their_headings_links_and_changes() {
+        let read = |name: &str, way: Way| { let mut m = maker(); m.way = way; let crate::view::Opened::Pages(d) = crate::view::load(&format!("{}/../tests/samples/{name}", env!("CARGO_MANIFEST_DIR")), m).unwrap() else { panic!() }; d };
+        let d = read("보고서.docx", Way::default());
+        assert!(d.heads.len() > 2 && d.heads.windows(2).all(|h| (h[0].page, h[0].y) <= (h[1].page, h[1].y)), "{:?}", d.heads.iter().map(|h| (h.page, h.y, &h.text)).collect::<Vec<_>>());
+        // 문서 안을 가리키는 링크에는 가는 곳이 있다.
+        for (_, p) in &d.pins { if let Pin::Link(Goal::Id(i)) = p { assert!(d.pins.iter().any(|q| matches!(&q.1, Pin::Id(k) | Pin::Note(k) if k == i)), "{i}") } }
+
+        let (plain, marked) = (read("검토.docx", Way::default()), read("검토.docx", Way { marks: true, ..Way::default() }));
+        let n = |d: &Doc| [d.pins.iter().filter(|p| matches!(p.1, Pin::Memo(_))).count(), d.pins.iter().filter(|p| matches!(p.1, Pin::Edit(_))).map(|p| if let Pin::Edit(e) = p.1 { e } else { 0 }).collect::<std::collections::HashSet<_>>().len()];
+        let v = marked.review.as_ref().unwrap();
+        // 바뀐 곳 둘은 머리글에 있다.
+        assert_eq!((n(&plain), n(&marked)), ([0, 0], [v.memos.len(), v.changes.len() - 2]));
+        assert!(marked.text.len() > plain.text.len() && !marked.text.contains('¶'));
+        // 지운 문단이 사라져도 남은 문단의 번호는 그대로다.
+        let say = |d: &Doc, no: u32| d.paras.iter().find(|p| p[0] == no).map(|p| d.text[p[1] as usize..].lines().next().unwrap_or("").to_string());
+        let last = plain.paras.last().unwrap()[0];
+        assert_eq!((marked.paras.last().unwrap()[0], say(&plain, last)), (last, say(&marked, last)));
+
+        let two = read("보고서.docx", Way { two: true, ..Way::default() });
+        assert!(two.pages.len() > 1 && two.pages[0].y == two.pages[1].y && two.pages[0].x + two.pages[0].w < two.pages[1].x);
+        let one = read("보고서.docx", Way { read: true, ..Way::default() });
+        assert_eq!((one.pages.len(), one.heads.len()), (1, d.heads.len()));
     }
 }

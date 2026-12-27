@@ -1,6 +1,6 @@
 //! 텍스트: 글을 창 너비에 맞춰 줄로 나누고, 보이는 줄만 그때그때 그린다. 쪽 문서와 달리 글자마다 자리를 남기지 않아 수십만 줄도 가볍다.
 
-use super::{Doc, Maker, Page, Piece, Section};
+use super::{Doc, Flow, Maker, Page, Section};
 use crate::grid::{Theme, FONT};
 use crate::html::{parse, settle};
 use crate::paper::Sight;
@@ -73,14 +73,19 @@ impl Maker {
         });
         let [w, x, y] = SHEET;
         let mut n = parse(&html);
-        settle(&mut n, false);
+        settle(&mut n, false, false);
         let f = self.flow(&n, crate::md::WIDE);
-        let h = f.y + f.gap + y * 2.0;
-        self.doc.pages.push(Page { w, h, y: 0.0, slices: vec![] });
-        let all: Vec<Vec<Piece>> = vec![vec![(f32::MIN, f32::MAX, 0.0, 0.0)]];
-        self.place(f, &all, 0, x, y, &Section { w, h, mt: y, mb: y, ml: x, mr: x, hd: 0.0, ft: 0.0, title: false, start: None, nums: None, hf: Default::default(), html: String::new(), pages: None }, y, true);
+        self.roll(f, w, x, y);
         self.doc.html = Some(html);
         self.finish()
+    }
+
+    /// 끝없이 긴 쪽 하나에 놓는다.
+    pub(super) fn roll(&mut self, f: Flow, w: f32, x: f32, y: f32) {
+        let h = f.y + f.gap + y * 2.0;
+        self.doc.roll = true;
+        self.doc.pages.push(Page::new(w, h, vec![]));
+        self.place(f, &[vec![(f32::MIN, f32::MAX, 0.0, 0.0)]], 0, x, y, &Section { w, h, mt: y, mb: y, ml: x, mr: x, hd: 0.0, ft: 0.0, title: false, start: None, nums: None, hf: Default::default(), html: String::new(), pages: None }, y, true);
     }
 
     /// 읽기 모양을 A4 비율의 쪽으로 나눈다. 찍을 때만 쓴다.

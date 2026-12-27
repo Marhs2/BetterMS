@@ -61,10 +61,12 @@ pub struct Prefs {
     /// 글과 코드를 볼 때: [줄 바꿈, 줄 번호, 고정폭 글꼴]
     pub prose: [bool; 3],
     pub code: [bool; 3],
+    /// 문서 옆 목록의 폭
+    pub side: f32,
 }
 
 impl Default for Prefs {
-    fn default() -> Prefs { Prefs { dark: None, tone: Tone::White, restore: false, reload: true, folder: false, by_date: false, ran: vec![], place: None, max: false, prose: [true, false, false], code: [true, true, true] } }
+    fn default() -> Prefs { Prefs { dark: None, tone: Tone::White, restore: false, reload: true, folder: false, by_date: false, ran: vec![], place: None, max: false, prose: [true, false, false], code: [true, true, true], side: 212.0 } }
 }
 impl Global for Prefs {}
 

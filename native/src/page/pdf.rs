@@ -4,7 +4,7 @@ use super::*;
 use hayro::hayro_interpret::font::{FontData, FontQuery, GlyphRun};
 use hayro::hayro_interpret::hayro_cmap::{BfString, CidFamily, WritingMode};
 use hayro::hayro_interpret::{interpret_page, BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageDrawProps, InterpreterCache, InterpreterSettings, SoftMask, TransformExt};
-use hayro::hayro_syntax::object::{Array, Dict};
+use hayro::hayro_syntax::object::{Array, Dict, MaybeRef, Number, Object, ObjectIdentifier};
 use hayro::hayro_syntax::{DecryptionError, LoadPdfError, Pdf};
 use hayro::kurbo::{Affine, BezPath, Point, Rect as Area};
 use hayro::vello_cpu::{color::palette::css::WHITE, Pixmap, RasterizerSettings, RenderContext, Resources, TargetInit};
@@ -63,17 +63,111 @@ pub fn open(path: &str) -> Result<Doc, String> {
         LoadPdfError::Invalid => "PDF 형식이 아니거나 손상된 파일입니다.",
     })?;
     let mut doc = Doc::default();
-    let mut y = crate::paper::TOP;
     for (i, p) in pdf.pages().iter().enumerate() {
         let (w, h) = p.render_dimensions();
         let [w, h] = [w, h].map(|n| if n.is_finite() { (n * PT).clamp(1.0, 40000.0) } else { 1.0 });
         doc.canvases.push(Canvas { pics: vec![Pic { x: 0.0, y: 0.0, w, h, src: i as u32 }], ..Default::default() });
-        doc.pages.push(Page { w, h, y, slices: vec![Slice { canvas: i as u32, from: f32::MIN, to: f32::MAX, x: 0.0, y: 0.0, lines: 0..0, rects: 0..0, pics: 0..1, body: true }] });
-        y += h + crate::paper::GAP;
+        doc.pages.push(Page::new(w, h, vec![Slice { canvas: i as u32, from: f32::MIN, to: f32::MAX, x: 0.0, y: 0.0, lines: 0..0, rects: 0..0, pics: 0..1, body: true }]));
     }
     if doc.pages.is_empty() { return Err("보여 줄 쪽이 없습니다.".into()) }
+    doc.stack(false);
+    let d = catch_unwind(AssertUnwindSafe(|| { let k = Dests::new(&pdf); k.outline(&pdf) }));
+    doc.heads = d.unwrap_or_default();
     doc.pdf = Some(Arc::new(pdf));
     Ok(doc)
+}
+
+/// 문서 안에서 이름이나 쪽으로 가리키는 곳을 찾는다.
+struct Dests { pages: HashMap<ObjectIdentifier, usize>, names: HashMap<Vec<u8>, Goal> }
+
+/// 고리를 이루거나 끝없이 이어진 손상된 파일은 여기서 멈춘다.
+const MANY: usize = 20_000;
+
+impl Dests {
+    fn new(pdf: &Pdf) -> Dests {
+        let mut d = Dests { pages: pdf.pages().iter().enumerate().filter_map(|(i, p)| Some((p.raw().obj_id()?, i))).collect(), names: HashMap::new() };
+        let Some(root) = pdf.xref().get::<Dict>(pdf.xref().root_id()) else { return d };
+        let mut put = |k: Vec<u8>, o: Object| { let a = match o { Object::Array(a) => Some(a), Object::Dict(o) => o.get::<Array>("D"), _ => None }; if let Some(g) = a.and_then(|a| d.array(pdf, &a)) { d.names.insert(k, g); } };
+        if let Some(l) = root.get::<Dict>("Dests") { for k in l.keys().take(MANY).collect::<Vec<_>>() { if let Some(o) = l.get::<Object>(&*k) { put(k.to_vec(), o) } } }
+        // 이름은 나무로 나뉘어 적혀 있다.
+        let mut left: Vec<Dict> = root.get::<Dict>("Names").and_then(|n| n.get("Dests")).into_iter().collect();
+        let mut n = 0;
+        while let Some(t) = left.pop().filter(|_| n < MANY) {
+            n += 1;
+            if let Some(k) = t.get::<Array>("Kids") { left.extend(k.iter::<Object>().take(MANY - n).filter_map(|o| o.into_dict())) }
+            let Some(l) = t.get::<Array>("Names") else { continue };
+            let mut l = l.iter::<Object>();
+            while let (Some(k), Some(v)) = (l.next(), l.next()) { n += 1; if n > MANY { break } if let Object::String(k) = k { put(k.as_bytes().to_vec(), v) } }
+        }
+        d
+    }
+
+    /// [쪽, 맞추는 방법, 자리…]
+    fn array(&self, pdf: &Pdf, a: &Array) -> Option<Goal> {
+        let first = a.raw_iter().next()?;
+        let page = match first { MaybeRef::Ref(r) => *self.pages.get(&r.into())?, MaybeRef::NotRef(o) => o.into_number()?.as_i64() as usize };
+        let p = pdf.pages().get(page)?;
+        let l: Vec<Object> = a.iter::<Object>().collect();
+        let n = |i: usize| match l.get(i) { Some(Object::Number(n)) => Some(n.as_f64()), _ => None };
+        let y = match l.get(1) { Some(Object::Name(k)) => match k.as_str() { "XYZ" => n(3), "FitH" | "FitBH" => n(2), "FitR" => n(5), _ => None }, _ => None };
+        let at = y.map_or(0.0, |y| (place(p, 0.0, 0.0, [1.0; 2]) * Point::new(0.0, y)).y as f32);
+        Some(Goal::At(page as u32, if at.is_finite() { at.max(0.0) } else { 0.0 }))
+    }
+
+    fn goal(&self, pdf: &Pdf, o: Object) -> Option<Goal> {
+        match o { Object::Array(a) => self.array(pdf, &a), Object::Name(n) => self.names.get(&*n).cloned(), Object::String(s) => self.names.get(s.as_bytes()).cloned(), _ => None }
+    }
+
+    /// 링크나 차례 항목이 가리키는 곳
+    fn link(&self, pdf: &Pdf, d: &Dict) -> Option<Goal> {
+        if let Some(o) = d.get::<Object>("Dest") { return self.goal(pdf, o) }
+        let a = d.get::<Dict>("A")?;
+        match a.get::<Object>("S")?.into_name()?.as_str() {
+            "GoTo" => self.goal(pdf, a.get("D")?),
+            "URI" => Some(Goal::Url(said(a.get::<Object>("URI")?.into_string()?.as_bytes()))),
+            _ => None,
+        }
+    }
+
+    fn outline(&self, pdf: &Pdf) -> Vec<Head> {
+        let mut out = vec![];
+        let first = |d: &Dict, k: &str| d.get_ref(k).map(ObjectIdentifier::from);
+        let Some(root) = pdf.xref().get::<Dict>(pdf.xref().root_id()).and_then(|r| r.get::<Dict>("Outlines")) else { return out };
+        let (mut left, mut met) = (vec![(first(&root, "First"), 0u8)], std::collections::HashSet::new());
+        while let Some((id, level)) = left.pop() {
+            let Some(id) = id.filter(|i| met.len() < MANY && met.insert(*i)) else { continue };
+            let Some(d) = pdf.xref().get::<Dict>(id) else { continue };
+            let text = d.get::<Object>("Title").and_then(|t| t.into_string()).map(|t| said(t.as_bytes())).unwrap_or_default();
+            if let Some(Goal::At(page, y)) = self.link(pdf, &d) { if !text.is_empty() { out.push(Head { page, y, level, text }) } }
+            left.push((first(&d, "Next"), level));
+            left.push((first(&d, "First"), (level + 1).min(8)));
+        }
+        out
+    }
+
+    fn areas(&self, pdf: &Pdf, i: usize, out: &mut Vec<(u32, [f32; 4], Goal)>) {
+        let p = &pdf.pages()[i];
+        let Some(l) = p.raw().get::<Array>("Annots") else { return };
+        for d in l.iter::<Object>().take(MANY).filter_map(|o| o.into_dict()) {
+            if d.get::<Object>("Subtype").and_then(|s| s.into_name()).is_none_or(|s| s.as_str() != "Link") { continue }
+            let (Some(r), Some(g)) = (d.get::<Array>("Rect"), self.link(pdf, &d)) else { continue };
+            let r: Vec<f64> = r.iter::<Number>().map(|n| n.as_f64()).collect();
+            let [a, b, c, e] = r[..] else { continue };
+            let r = place(p, 0.0, 0.0, [1.0; 2]).transform_rect_bbox(Area::new(a, b, c, e));
+            out.push((i as u32, [r.x0, r.y0, r.x1, r.y1].map(|n| n as f32), g));
+        }
+    }
+}
+
+/// PDF에 적힌 글을 읽는다.
+fn said(b: &[u8]) -> String {
+    let s: String = match b {
+        [0xfe, 0xff, b @ ..] => String::from_utf16_lossy(&b.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect::<Vec<_>>()),
+        [0xef, 0xbb, 0xbf, b @ ..] => String::from_utf8_lossy(b).into(),
+        // 정해진 것은 아니지만 UTF-8로 적는 프로그램이 많다.
+        _ => std::str::from_utf8(b).map_or_else(|_| b.iter().map(|c| *c as char).collect(), Into::into),
+    };
+    s.split(|c: char| c.is_whitespace() || c.is_control()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ").chars().take(2000).collect()
 }
 
 /// `at`(쪽 안의 x, y, 너비, 높이)을 `n` 픽셀로 그린다.
@@ -100,7 +194,7 @@ pub fn paint(pdf: &Pdf, page: usize, at: [f32; 4], n: [u16; 2], tone: crate::pre
 
 /// 쪽마다 읽은 글
 #[derive(Default)]
-pub struct Words { pub text: String, pub canvases: Vec<Canvas> }
+pub struct Words { pub text: String, pub canvases: Vec<Canvas>, areas: Vec<(u32, [f32; 4], Goal)>, dests: Option<Dests> }
 
 impl Words {
     pub fn read(&mut self, pdf: &Pdf, page: usize, size: [f32; 2]) {
@@ -113,12 +207,18 @@ impl Words {
         r.c.runs.shrink_to_fit();
         self.text = r.text;
         self.canvases.push(r.c);
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            let d = self.dests.take().unwrap_or_else(|| Dests::new(pdf));
+            d.areas(pdf, page, &mut self.areas);
+            self.dests = Some(d);
+        }));
     }
 
     /// 읽은 글을 얹은 문서
     pub fn onto(self, d: &Doc) -> Doc {
         let mut n = Doc::default();
-        (n.text, n.canvases, n.pdf) = (self.text, self.canvases, d.pdf.clone());
+        (n.text, n.canvases, n.pdf, n.areas) = (self.text, self.canvases, d.pdf.clone(), self.areas);
+        n.heads = d.heads.iter().map(|h| Head { text: h.text.clone(), ..*h }).collect();
         for (p, (c, old)) in d.pages.iter().zip(n.canvases.iter_mut().zip(&d.canvases)) {
             let s = &p.slices[0];
             n.pages.push(Page { slices: vec![Slice { lines: 0..c.lines.len() as u32, rects: 0..0, pics: 0..1, ..*s }], ..*p });
@@ -285,6 +385,34 @@ mod tests {
         let (y, h) = d.spot(d.find("하반기 운영 보고서")[0].0).unwrap();
         let ink = |at: [f32; 4]| paint(&pdf, 0, at, [200, 40], Default::default()).unwrap().as_bytes(0).unwrap().iter().any(|b| *b < 128);
         assert!(ink([100.0, y - d.pages[0].y, 300.0, h]) && !ink([0.0, 0.0, 60.0, 20.0]));
+    }
+
+    #[test]
+    fn reads_the_outline_and_links() {
+        // 차례의 두 번째 항목은 이름으로, 링크 하나는 쪽으로 가리킨다. 마지막 항목은 처음으로 돌아가는 고리다.
+        let objs = [
+            "<</Type/Catalog/Pages 2 0 R/Outlines 5 0 R/Names<</Dests<</Names[(two)[4 0 R/XYZ 0 700 0]]>>>>>>",
+            "<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2>>",
+            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 600 800]/Annots[<</Subtype/Link/Rect[60 720 120 740]/Dest[4 0 R/FitH 400]>><</Subtype/Link/Rect[60 600 120 620]/A<</S/URI/URI(https://a.b/c)>>>><</Subtype/Text/Rect[0 0 9 9]>>]>>",
+            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 600 800]>>",
+            "<</Type/Outlines/First 6 0 R/Last 7 0 R>>",
+            "<</Title(One)/Parent 5 0 R/Dest[3 0 R/Fit]/Next 7 0 R>>",
+            "<</Title<FEFFB458>/Parent 5 0 R/A<</S/GoTo/D(two)>>/First 6 0 R/Next 6 0 R>>",
+        ];
+        let (mut f, mut at) = (String::from("%PDF-1.7\n"), vec![]);
+        for (i, o) in objs.iter().enumerate() { at.push(f.len()); f += &format!("{} 0 obj\n{o}\nendobj\n", i + 1) }
+        let x = f.len();
+        f += &format!("xref\n0 8\n0000000000 65535 f \n{}trailer\n<</Size 8/Root 1 0 R>>\nstartxref\n{x}\n%%EOF", at.iter().map(|n| format!("{n:010} 00000 n \n")).collect::<String>());
+        let p = std::env::temp_dir().join(format!("betterms-links-{}.pdf", std::process::id()));
+        std::fs::write(&p, f).unwrap();
+        let d = open(p.to_str().unwrap()).unwrap();
+        std::fs::remove_file(p).unwrap();
+        assert_eq!(d.heads.iter().map(|h| (h.text.as_str(), h.level, h.page, h.y.round())).collect::<Vec<_>>(), [("One", 0, 0, 0.0), ("둘", 0, 1, 133.0)]);
+        let (mut w, pdf) = (Words::default(), d.pdf.clone().unwrap());
+        for i in 0..2 { w.read(&pdf, i, [800.0, 1066.7]) }
+        let d = w.onto(&d);
+        assert_eq!((d.areas.len(), &d.areas[0].2, &d.areas[1].2, d.areas[0].1.map(f32::round)), (2, &Goal::At(1, 400.0 * PT), &Goal::Url("https://a.b/c".into()), [80.0, 80.0, 160.0, 107.0]));
+        assert_eq!((d.heads.len(), d.pages[1].y > 1000.0), (2, true));
     }
 
     #[test]
