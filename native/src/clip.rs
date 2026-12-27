@@ -36,7 +36,6 @@ mod win {
     struct Ear(Arc<AtomicBool>);
     impl IMFMediaEngineNotify_Impl for Ear_Impl {
         fn EventNotify(&self, event: u32, kind: usize, why: u32) -> Result<()> {
-            eprintln!("{} 신호 {event} {kind} {why:#x}", super::now());
             if event == MF_MEDIA_ENGINE_EVENT_ERROR.0 as u32 { eprintln!("재생하지 못했습니다: {kind} {why:#x}"); self.0.store(true, Relaxed) }
             Ok(())
         }
@@ -47,9 +46,7 @@ mod win {
     impl Clip {
         /// `name`의 확장자로 무엇인지 알려 준다.
         pub fn open(bytes: &[u8], name: &str, sound: bool) -> Result<Clip> {
-            eprintln!("{} 열기 {name}", super::now());
             let (make, wrap) = kit().ok_or(Error::from(E_FAIL))?;
-            eprintln!("{} 불러옴", super::now());
             let bad = Arc::new(AtomicBool::new(false));
             unsafe {
                 let mut raw = std::ptr::null_mut();
@@ -64,7 +61,6 @@ mod win {
                 let mut raw = std::ptr::null_mut();
                 wrap(held.as_raw(), &mut raw).ok()?;
                 clip.it.cast::<IMFMediaEngineEx>()?.SetSourceFromByteStream(&IMFByteStream::from_raw(raw), &BSTR::from(name))?;
-                eprintln!("{} 넘김", super::now());
                 Ok(clip)
             }
         }
@@ -85,7 +81,6 @@ mod win {
             unsafe {
                 let mut at = 0;
                 if (Interface::vtable(&self.it).OnVideoStreamTick)(self.it.as_raw(), &mut at) != S_OK { return None }
-                eprintln!("{} 장면 {at} {:?}", super::now(), self.time());
                 let (mut w, mut h) = (0, 0);
                 self.it.GetNativeVideoSize(Some(&mut w), Some(&mut h)).ok()?;
                 if w == 0 || h == 0 { return None }
@@ -113,7 +108,6 @@ mod win {
     }
 }
 
-fn now() -> String { static T: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new(); format!("{:.2}", T.get_or_init(std::time::Instant::now).elapsed().as_secs_f32()) }
 /// 받을 장면의 크기. 영상보다도, 보일 자리보다도 크지 않다.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn shrink([w, h]: [u32; 2], [x, y]: [u32; 2], room: [f32; 2]) -> [u32; 2] {
