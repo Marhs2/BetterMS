@@ -611,7 +611,7 @@ impl Shell {
         let scale = self.zoom as f32 * window.scale_factor();
         for (k, [w, h]) in want {
             let mut shots = self.shots.borrow_mut();
-            let shot = shots.entry(k).or_insert(Shot { scale: 0.0, image: None });
+            let shot = shots.entry(k).or_insert(Shot { scale: 0.0, image: None, job: Task::ready(()) });
             if shot.scale == scale || w < 0.5 || h < 0.5 { continue }
             shot.scale = scale;
             let (d, svg) = (d.clone(), cx.svg_renderer());
@@ -621,7 +621,7 @@ impl Shell {
                 svg.render_parsed(&tree, gpui::SvgSize::ExactSize(size(n[0], n[1]))).ok()
             });
             let same = Arc::downgrade(self.pages.as_ref().unwrap());
-            cx.spawn_in(window, async move |me, cx| {
+            shot.job = cx.spawn_in(window, async move |me, cx| {
                 let image = work.await;
                 let _ = me.update_in(cx, |s, window, cx| {
                     // 그 사이에 다른 문서를 열었거나 배율이 바뀌었으면 버린다.
@@ -631,7 +631,7 @@ impl Shell {
                     }
                     cx.notify();
                 });
-            }).detach();
+            });
         }
     }
 

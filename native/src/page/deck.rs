@@ -97,7 +97,7 @@ impl Maker {
                 if let Some([x, y, e, b]) = area.filter(|a| !l.svg.is_empty() && a[2] > a[0] && a[3] > a[1]) {
                     let (w, h) = (e - x, b - y);
                     self.doc.pics.push(format!("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"{x} {y} {w} {h}\">{}</svg>", l.svg));
-                    l.f.c.pics.insert(0, Pic { x, y, w, h, src: self.doc.pics.len() as u32 - 1 });
+                    l.f.c.pics.push(Pic { x, y, w, h, src: self.doc.pics.len() as u32 - 1 });
                 }
                 slices.push(self.whole(l.f, true));
             }
@@ -130,13 +130,29 @@ impl Maker {
         f
     }
 
+    /// 슬라이드 바탕의 그림. 여러 장이 같은 바탕을 쓰면 하나만 두고 같이 쓴다.
+    fn backdrop(&mut self, body: &str, w: f32, h: f32) -> u32 {
+        let mut s = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {w} {h}\">{body}</svg>");
+        // 엔진은 장마다 다른 이름을 붙인다.
+        let names: Vec<&str> = body.split(" id=\"").skip(1).filter_map(|s| s.split('"').next()).collect();
+        for (i, n) in names.iter().enumerate() { s = s.replace(&format!("\"{n}\""), &format!("\"b{i}\"")).replace(&format!("#{n})"), &format!("#b{i})")) }
+        self.doc.pics.iter().position(|p| *p == s).unwrap_or_else(|| { self.doc.pics.push(s); self.doc.pics.len() - 1 }) as u32
+    }
+
     /// 상자 안의 도형, 글, 표를 차례대로 놓는다.
     fn shapes(&mut self, d: &mut Deck, t: &Tag, m: Turn, [w, h]: [f32; 2]) {
         let first = t.tags().next().map(|k| k.name);
         for k in t.tags() {
             let g = |n: &str| k.px(n).unwrap_or(0.0);
             let area = [0.0, 0.0, w, h];
-            if k.name == "svg" {
+            // 단색 바탕은 그림으로 만들지 않는다. 화면만 한 그림은 칠하고 옮기는 데 오래 걸린다.
+            let plain = (k.is("bg") && d.count == 0).then(|| k.inner().strip_prefix("<defs></defs><rect width=\"100%\" height=\"100%\" fill=\"")?.strip_suffix("\"/>").and_then(color)).flatten().filter(|c| c & 255 == 255);
+            if let Some(color) = plain {
+                d.layers[0].f.c.rects.push(Rect { x: 0.0, y: 0.0, w, h, color, kind: Kind::Fill, over: false });
+            } else if k.is("bg") && d.count == 0 {
+                let src = self.backdrop(k.inner(), w, h);
+                d.layers[0].f.c.pics.push(Pic { x: 0.0, y: 0.0, w, h, src });
+            } else if k.name == "svg" {
                 if k.is("chart") || k.is("bg") {
                     d.draw(m, area, "", &k.raw.replacen("<svg", &format!("<svg width=\"{w}\" height=\"{h}\""), 1));
                 } else {
@@ -286,6 +302,13 @@ mod tests {
         let d = deck(&(one(0, "가") + &sp(10, "", BOX) + &one(150, "나")));
         let k: Vec<_> = d.pages[0].slices.iter().map(|s| { let c = &d.canvases[s.canvas as usize]; (c.pics.len(), c.lines.len()) }).collect();
         assert_eq!(k, [(1, 2), (1, 0)]);
+        // 단색 바탕은 그림이 되지 않는다.
+        let bg = |fill: &str| deck(&format!("<svg class=\"bg\" viewBox=\"0 0 400 300\"><defs></defs><rect width=\"100%\" height=\"100%\" fill=\"{fill}\"/></svg>"));
+        assert_eq!((bg("#123456").pics.len(), bg("#123456").canvases[0].rects[0].color, bg("url(#a)").pics.len()), (0, 0x123456ff, 1));
+        // 이름만 다른 바탕은 같은 그림이다.
+        let mut m = Maker::new(Arc::new(TextSystem::new(gpui_platform::bench_text_system())));
+        let mut back = |id: &str, c: &str| m.backdrop(&format!("<defs><linearGradient id=\"{id}\"><stop stop-color=\"{c}\"/></linearGradient></defs><rect fill=\"url(#{id})\"/>"), 4.0, 3.0);
+        assert_eq!([back("g1-1", "red"), back("g1-10", "red"), back("g1-2", "blue")], [0, 0, 1]);
         // 첫 문단의 위 여백 없이 가운데에 놓인다.
         let l = &d.canvases[d.pages[0].slices[0].canvas as usize].lines[0];
         assert_eq!((l.x, l.y, l.h), (10.0, 90.0, 20.0));

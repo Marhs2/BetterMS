@@ -16,7 +16,7 @@ const SIDE: f32 = 40.0;
 pub struct Sight { pub zoom: f64, pub scroll: [f64; 2], pub room: [f64; 2] }
 
 /// 그려 둔 그림. `scale`은 그릴 때의 배율이다.
-pub struct Shot { pub scale: f32, pub image: Option<Arc<RenderImage>> }
+pub struct Shot { pub scale: f32, pub image: Option<Arc<RenderImage>>, /** 버리면 그리기도 그만둔다 */ pub job: gpui::Task<()> }
 
 impl Doc {
     /// 모든 쪽을 담는 크기
