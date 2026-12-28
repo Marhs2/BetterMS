@@ -22,6 +22,8 @@ pub struct Anchor { /** 문단의 번호. 0이면 쪽으로 찾는다. */ para: 
 #[derive(Default)]
 pub struct Read {
     pub way: Way,
+    /// PDF의 메모와 표시
+    pub ink: ink::Ink,
     /// 옆 목록을 열었는지
     pub open: Option<bool>,
     /// 끌어서 바꾸는 중인 옆 목록의 폭
@@ -60,6 +62,8 @@ impl Read {
 }
 
 enum List { Heads, Thumbs }
+
+impl Read { pub(super) fn tip_off(&mut self) { self.tip = None } }
 
 fn note(key: &str, text: impl Into<String>) -> Say { Say::Note(Note::new(key, text)) }
 
@@ -139,6 +143,8 @@ impl View {
     fn two(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (a, way) = (self.anchor(), Way { two: !self.read.way.two, ..self.read.way });
         // 뒤에서 이 문서를 쓰고 있으면 새로 읽는다.
+        // PDF를 다시 읽으면 저장하지 않은 메모가 사라진다.
+        if self.is_pdf() { self.pages = self.pages.as_ref().map(|d| Arc::new(pdf::twin(d))) }
         let Some(d) = self.pages.as_mut().and_then(Arc::get_mut) else { self.set_way(way, window, cx); if let Some(k) = &mut self.read.keep { k.1 = true } return };
         d.stack(way.two);
         (self.read.way, self.read.auto) = (way, true);
@@ -204,7 +210,9 @@ impl View {
     /// 누른 자리에서 그대로 뗐다.
     pub(super) fn tap(&mut self, p: [f64; 2], cx: &mut Context<Self>) {
         let Some(d) = self.leaf().cloned() else { return };
+        if self.aiming() { return self.tap_ink(&d, p, cx) }
         if let Some((_, g)) = self.link(&d, p) { self.leave_caret(cx); if !matches!(g, Goal::Play(_) | Goal::App) { self.drop_picks(cx); } return self.follow_goal(&d, &g, cx) }
+        if d.pdf.is_some() { return self.tap_ink(&d, p, cx) }
         let memo = self.read.way.marks.then(|| d.under(self.sight(), p)).flatten().and_then(|at| d.pinned(at).find_map(|p| match p.1 { Pin::Memo(m) => Some(m), _ => None }));
         if memo.is_some() { (self.read.memo, self.read.shut) = (memo, false); cx.notify() }
     }
@@ -213,14 +221,14 @@ impl View {
         let inside = p[0] >= 0.0 && p[1] >= 0.0 && p[0] < room[0] && p[1] < room[1];
         let link = inside.then(|| self.link(&d, p)).flatten();
         let cursor = if link.is_some() { Some(CursorStyle::PointingHand) } else { (inside && d.under(self.sight(), p).is_some()).then_some(CursorStyle::IBeam) };
-        let cursor = self.shape_cursor(&d, p).filter(|_| inside).unwrap_or(cursor);
+        let cursor = self.shape_cursor(&d, p).filter(|_| inside).unwrap_or(if inside && self.aiming() { Some(CursorStyle::Crosshair) } else { cursor });
         let on = link.as_ref().and_then(|(r, g)| Some((r.clone(), match g {
             Goal::Url(u) => u.chars().take(300).collect::<String>() + &if self.writing() { keys("\nCtrl+클릭으로 열기") } else { String::new() },
             Goal::Id(i) => d.pins.iter().find(|p| matches!(&p.1, Pin::Note(k) if k == i)).map(|p| d.copy(p.0.start, p.0.end).trim().chars().take(600).collect())?,
             Goal::App => "다른 앱으로 열기".into(),
             Goal::Play(_) => keys("재생 (Alt+P)"),
             Goal::At(..) | Goal::Show(_) => return None,
-        }))).or_else(|| {
+        }))).or_else(|| if inside { self.ink_tip(&d, p) } else { None }).or_else(|| {
             let at = Some(()).filter(|_| inside && self.read.way.marks).and_then(|_| d.under(self.sight(), p))?;
             let open = !self.read.shut;
             d.pinned(at).find_map(|(r, k)| match k {

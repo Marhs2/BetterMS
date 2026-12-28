@@ -123,6 +123,28 @@ impl Doc {
         g.zip(next).filter(|(g, _)| (a..e).contains(&(l.text.start + g.at as u32))).map(|(g, n)| [g.x, n]).reduce(|p, q| [p[0].min(q[0]), p[1].max(q[1])]).unwrap_or_default()
     }
 
+    /// 글의 `a`부터 `e` 앞까지가 덮는 줄마다의 자리: 쪽, 쪽 안의 [왼쪽, 위, 오른쪽, 아래]
+    pub fn bands(&self, a: u32, e: u32) -> Vec<(usize, [f32; 4])> {
+        self.pages.iter().enumerate().flat_map(|(i, p)| p.slices.iter().filter(|s| s.body).map(move |s| (i, s))).flat_map(|(i, s)| self.lines(s).filter(|l| l.text.start < e && l.text.end > a).map(move |l| {
+            let ([x, r], y) = (self.reach(s, l, a, e), s.y + l.y - s.zero());
+            (i, [s.x + l.x + x, y, s.x + l.x + r, y + l.h])
+        })).filter(|(_, r)| r[2] - r[0] > 0.1).collect()
+    }
+
+    /// 쪽의 `quads` 안에 놓인 글
+    pub fn covered(&self, page: usize, quads: &[[f32; 4]]) -> String {
+        let l = self.pages[page].slices.iter().filter(|s| s.body).flat_map(|s| self.lines(s).flat_map(move |l| quads.iter().filter_map(move |q| {
+            let (y, x) = (s.y + l.y - s.zero() + l.h / 2.0, s.x + l.x);
+            if y < q[1] || y > q[3] { return None }
+            let g = self.glyphs(s, l);
+            let next = g.clone().skip(1).map(|g| g.x).chain([l.w]);
+            let at = g.zip(next).filter(|(g, n)| (q[0]..q[2]).contains(&(x + (g.x + n) / 2.0))).map(|(g, _)| l.text.start as usize + g.at as usize);
+            let (a, b) = at.fold((usize::MAX, 0), |(a, b), i| (a.min(i), b.max(i)));
+            Some(self.text.get(a..)?.get(..b - a + self.text.get(b..)?.chars().next()?.len_utf8())?.trim())
+        })));
+        l.filter(|t| !t.is_empty()).take(20).collect::<Vec<_>>().join(" ")
+    }
+
     /// 화면 자리에서 가장 가까운 글자의 앞
     pub fn hit(&self, s: Sight, p: [f64; 2]) -> Option<u32> { self.aim(s, p).map(|a| a.0) }
     /// `hit`과, 그 자리가 이어지는 줄의 끝인지. 줄의 끝과 다음 줄의 처음은 글에서는 같은 자리다.

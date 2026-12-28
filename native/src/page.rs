@@ -25,8 +25,10 @@ pub const GAP: u16 = u16::MAX;
 #[derive(Clone, Copy)]
 pub struct Glyph { pub id: u16, /** 줄의 글에서 몇 번째 바이트인지 */ pub at: u16, /** 줄 왼쪽에서의 거리 */ pub x: f32 }
 
+#[derive(Clone)]
 pub struct Run { pub font: FontId, pub size: f32, pub color: u32, /** 기준선에서 내린 만큼 */ pub drop: f32, pub emoji: bool, pub glyphs: Range<u32> }
 
+#[derive(Clone)]
 pub struct Line {
     pub x: f32, pub y: f32, pub w: f32, pub h: f32,
     /// 줄 위에서 기준선까지
@@ -42,9 +44,10 @@ pub enum Kind { Fill, Dots, Solid, Dashed, Dotted, Double, /** 표의 칸이 놓
 #[derive(Clone, Copy)]
 pub struct Rect { pub x: f32, pub y: f32, pub w: f32, pub h: f32, pub color: u32, pub kind: Kind, /** 글상자 안이라 그림 위에 그린다 */ pub over: bool }
 
+#[derive(Clone)]
 pub struct Pic { pub x: f32, pub y: f32, pub w: f32, pub h: f32, pub src: u32 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Canvas { pub glyphs: Vec<Glyph>, pub runs: Vec<Run>, pub lines: Vec<Line>, pub rects: Vec<Rect>, pub pics: Vec<Pic> }
 
 /// 띠의 `from`~`to`를 종이의 (x, y)에 놓는다.
@@ -177,6 +180,9 @@ pub struct Doc {
     pub heads: Vec<Head>,
     /// PDF에서 링크가 놓인 자리: 쪽, 쪽 안의 [왼쪽, 위, 오른쪽, 아래]
     pub areas: Vec<(u32, [f32; 4], Goal)>,
+    /// PDF의 메모와 표시, 서명한 PDF인지
+    pub marks: Vec<pdf::ink::Mark>,
+    pub signed: bool,
     pub review: Option<Review>,
     /// 고치는 것을 변경 내용으로 기록하는 문서
     pub track: bool,
