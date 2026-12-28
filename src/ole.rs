@@ -1,4 +1,4 @@
-//! OLE 복합 파일(CFB): 한글 5.0 문서를 담는 그릇. 읽기만 한다.
+//! OLE 복합 파일(CFB): 한글 5.0 문서를 담는 그릇.
 //! 잘리거나 고리가 진 파일도 읽을 수 있는 데까지 읽고 끝난다.
 
 use std::collections::HashMap;
@@ -8,7 +8,7 @@ pub const MAGIC: &[u8] = &[0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
 const LAST: u32 = 0xffff_fffa;
 
 pub struct Ole {
-    bytes: Vec<u8>,
+    pub bytes: Vec<u8>,
     shift: u32,
     mini_shift: u32,
     cutoff: u64,
@@ -17,6 +17,8 @@ pub struct Ole {
     mini: Vec<u8>,
     /// 소문자로 쓴 경로 → (첫 섹터, 크기)
     files: HashMap<String, (u32, u64)>,
+    /// 다시 적을 때 쓰는 목록: (든 곳, 128바이트 원문). 첫째가 뿌리다.
+    dir: Vec<(usize, [u8; 128])>,
 }
 
 fn u32_at(b: &[u8], at: usize) -> u32 {
@@ -51,7 +53,7 @@ impl Ole {
         if !matches!(shift, 9 | 12) || !(4..=9).contains(&mini_shift) {
             return None;
         }
-        let mut o = Ole { shift, mini_shift, cutoff: u32_at(&bytes, 56) as u64, bytes, fat: vec![], mini_fat: vec![], mini: vec![], files: HashMap::new() };
+        let mut o = Ole { shift, mini_shift, cutoff: u32_at(&bytes, 56) as u64, bytes, fat: vec![], mini_fat: vec![], mini: vec![], files: HashMap::new(), dir: vec![] };
         let count = o.bytes.len() >> shift;
 
         // FAT이 놓인 섹터의 목록(DIFAT): 앞의 109개는 머리에, 나머지는 사슬로 이어진다.
@@ -77,19 +79,19 @@ impl Ole {
         o.mini = o.sectors(start, size);
 
         let mut seen = vec![false; dir.len() / 128];
-        let mut todo = vec![(u32_at(root, 76), String::new())];
-        while let Some((i, at)) = todo.pop() {
+        o.dir.push((0, root.try_into().unwrap()));
+        let mut todo = vec![(u32_at(root, 76), String::new(), 0)];
+        while let Some((i, at, up)) = todo.pop() {
             let Some(e) = entry(i) else { continue };
             if std::mem::replace(&mut seen[i as usize], true) {
                 continue;
             }
-            let len = (u16::from_le_bytes([e[64], e[65]]) as usize).clamp(2, 64) - 2;
-            let name: Vec<u16> = e[..len].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
-            let path = format!("{at}{}", String::from_utf16_lossy(&name).to_lowercase());
-            todo.push((u32_at(e, 68), at.clone()));
-            todo.push((u32_at(e, 72), at));
+            let path = format!("{at}{}", String::from_utf16_lossy(&name(e)).to_lowercase());
+            todo.push((u32_at(e, 68), at.clone(), up));
+            todo.push((u32_at(e, 72), at, up));
+            if matches!(e[66], 1 | 2) { o.dir.push((up, e.try_into().unwrap())) }
             match e[66] {
-                1 => todo.push((u32_at(e, 76), path + "/")),
+                1 => todo.push((u32_at(e, 76), path + "/", o.dir.len() - 1)),
                 2 => {
                     o.files.insert(path, place(e));
                 }
@@ -124,6 +126,132 @@ impl Ole {
     pub fn has(&self, path: &str) -> bool {
         self.files.contains_key(&path.to_lowercase())
     }
+
+    pub fn list(&self) -> impl Iterator<Item = &String> { self.files.keys() }
+
+    /// `new`(경로, 내용)만 바꾸거나 더해 다시 적는다. 나머지 흐름과 저장소는 이름, 종류, 때까지 그대로다.
+    pub fn write(&self, new: &[(String, Vec<u8>)]) -> Vec<u8> {
+        const FREE: u32 = u32::MAX;
+        const END: u32 = 0xffff_fffe;
+        const FAT: u32 = 0xffff_fffd;
+        const DIFAT: u32 = 0xffff_fffc;
+        // 작은 조각은 언제나 64바이트, 4096바이트 미만의 흐름에만 쓴다.
+        let (sector, small) = (1usize << self.shift, 64);
+        let mut dir = self.dir.clone();
+        let make = |up: usize, text: &str, kind: u8, dir: &mut Vec<(usize, [u8; 128])>| {
+            let mut e = [0u8; 128];
+            let n: Vec<u8> = text.encode_utf16().take(31).flat_map(u16::to_le_bytes).collect();
+            e[..n.len()].copy_from_slice(&n);
+            (e[64], e[66]) = (n.len() as u8 + 2, kind);
+            dir.push((up, e));
+            dir.len() - 1
+        };
+        let find = |up: usize, text: &str, dir: &[(usize, [u8; 128])]| (1..dir.len()).find(|i| dir[*i].0 == up && String::from_utf16_lossy(&name(&dir[*i].1)).to_lowercase() == text.to_lowercase());
+        for (path, _) in new.iter().filter(|n| !self.has(&n.0)) {
+            let (home, text) = path.rsplit_once('/').unwrap_or(("", path));
+            let up = home.split('/').filter(|h| !h.is_empty()).fold(0, |up, h| find(up, h, &dir).unwrap_or_else(|| make(up, h, 1, &mut dir)));
+            make(up, text, 2, &mut dir);
+        }
+        let path = |mut i: usize| {
+            let mut o = String::new();
+            while i > 0 { o = format!("{}{}{o}", String::from_utf16_lossy(&name(&dir[i].1)).to_lowercase(), if o.is_empty() { "" } else { "/" }); i = dir[i].0 }
+            o
+        };
+
+        let (mut body, mut fat, mut mini, mut mini_fat): (Vec<u8>, Vec<u32>, Vec<u8>, Vec<u32>) = Default::default();
+        let link = |fat: &mut Vec<u32>, body: &mut Vec<u8>, data: &[u8], unit: usize| {
+            if data.is_empty() { return END }
+            let (at, n) = (fat.len() as u32, data.len().div_ceil(unit) as u32);
+            fat.extend((1..=n).map(|i| if i == n { END } else { at + i }));
+            body.extend_from_slice(data);
+            body.resize(fat.len() * unit, 0);
+            at
+        };
+        let mut place = vec![(END, 0u64); dir.len()];
+        for i in (1..dir.len()).filter(|i| dir[*i].1[66] == 2) {
+            let p = path(i);
+            let data = new.iter().find(|n| n.0.to_lowercase() == p).map(|n| std::borrow::Cow::Borrowed(&n.1)).or(self.read(&p).map(std::borrow::Cow::Owned)).unwrap_or_default();
+            let at = if data.len() >= 4096 { link(&mut fat, &mut body, &data, sector) } else { link(&mut mini_fat, &mut mini, &data, small) };
+            place[i] = (at, data.len() as u64);
+        }
+        place[0] = (link(&mut fat, &mut body, &mini, sector), mini.len() as u64);
+        let mini_len = (mini_fat.len() * 4).div_ceil(sector);
+        mini_fat.resize(mini_len * sector / 4, FREE);
+        let mini_at = link(&mut fat, &mut body, &mini_fat.iter().flat_map(|f| f.to_le_bytes()).collect::<Vec<_>>(), sector);
+
+        // 형제는 이름의 길이와 대문자 순서로 선 나무여야 Windows가 찾는다.
+        for up in 0..dir.len() {
+            let mut l: Vec<usize> = (1..dir.len()).filter(|i| dir[*i].0 == up).collect();
+            let key = |i: usize| { let n = name(&dir[i].1); (n.len(), String::from_utf16_lossy(&n).to_uppercase().encode_utf16().collect::<Vec<_>>()) };
+            l.sort_by_cached_key(|i| key(*i));
+            let top = plant(&l, 0, l.len().max(1).ilog2(), &mut dir);
+            if up == 0 || dir[up].1[66] == 1 { dir[up].1[76..80].copy_from_slice(&top.to_le_bytes()) }
+        }
+        // 뿌리는 검다.
+        dir[0].1[67] = 1;
+        let mut list = vec![];
+        for (i, (_, e)) in dir.iter_mut().enumerate() {
+            if i == 0 { e[68..76].fill(0xff) }
+            if e[66] != 1 {
+                e[116..120].copy_from_slice(&place[i].0.to_le_bytes());
+                e[120..128].copy_from_slice(&place[i].1.to_le_bytes());
+            }
+            list.extend_from_slice(e);
+        }
+        while list.len() % sector != 0 {
+            let mut e = [0u8; 128];
+            e[68..80].fill(0xff);
+            list.extend_from_slice(&e);
+        }
+        let dir_len = list.len() / sector;
+        let dir_at = link(&mut fat, &mut body, &list, sector);
+
+        // FAT은 자기가 놓인 섹터까지 적어야 한다.
+        let per = sector / 4;
+        let (mut f, mut d) = (0, 0);
+        while (fat.len() + f + d).div_ceil(per) > f || f.saturating_sub(109).div_ceil(per - 1) > d {
+            f = (fat.len() + f + d).div_ceil(per);
+            d = f.saturating_sub(109).div_ceil(per - 1);
+        }
+        let fat_at = fat.len() as u32;
+        fat.extend(std::iter::repeat_n(FAT, f).chain(std::iter::repeat_n(DIFAT, d)));
+        fat.resize(f * per, FREE);
+        let mut where_: Vec<u32> = (0..f as u32).map(|i| fat_at + i).collect();
+        let more = where_.split_off(f.min(109));
+
+        let mut out = self.bytes[..512].to_vec();
+        out[76..512].fill(0xff);
+        let major = if self.shift == 12 { 4 } else { 3 };
+        out[24..34].copy_from_slice(&[0x3e, 0, major, 0, 0xfe, 0xff, self.shift as u8, 0, 6, 0]);
+        out[56..60].copy_from_slice(&4096u32.to_le_bytes());
+        let head = [(40, if self.shift == 12 { dir_len as u32 } else { 0 }), (44, f as u32), (48, dir_at), (60, if mini_len > 0 { mini_at } else { END }), (64, mini_len as u32), (68, if d > 0 { fat_at + f as u32 } else { END }), (72, d as u32)];
+        for (i, v) in head.into_iter().chain(where_.iter().enumerate().map(|(i, v)| (76 + i * 4, *v))) { out[i..i + 4].copy_from_slice(&v.to_le_bytes()) }
+        out.resize(sector, 0);
+        out.extend(body);
+        out.extend(fat.iter().flat_map(|f| f.to_le_bytes()));
+        for (i, l) in more.chunks(per - 1).enumerate() {
+            let next = if i + 1 < d { fat_at + (f + i) as u32 + 1 } else { END };
+            out.extend(l.iter().copied().chain(std::iter::repeat(FREE)).take(per - 1).chain([next]).flat_map(u32::to_le_bytes));
+        }
+        out
+    }
+}
+
+fn name(e: &[u8]) -> Vec<u16> {
+    let len = (u16::from_le_bytes([e[64], e[65]]) as usize).clamp(2, 64) - 2;
+    e[..len].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect()
+}
+
+/// 차례로 선 것들을 한가운데부터 나무로 엮고 꼭대기를 돌려준다. 맨 아래 줄만 붉으면 규칙에 맞는다.
+fn plant(l: &[usize], deep: u32, last: u32, dir: &mut [(usize, [u8; 128])]) -> u32 {
+    let mid = l.len() / 2;
+    let Some(i) = l.get(mid).copied() else { return u32::MAX };
+    let (a, b) = (plant(&l[..mid], deep + 1, last, dir), plant(&l[mid + 1..], deep + 1, last, dir));
+    let e = &mut dir[i].1;
+    e[67] = (deep == 0 || deep < last) as u8;
+    e[68..72].copy_from_slice(&a.to_le_bytes());
+    e[72..76].copy_from_slice(&b.to_le_bytes());
+    i as u32
 }
 
 #[cfg(test)]
@@ -190,6 +318,47 @@ pub mod tests {
         out.extend(body);
         out.extend(fat.iter().flat_map(|f| f.to_le_bytes()));
         out
+    }
+
+    #[test]
+    fn writes_back_everything_and_what_changed() {
+        let long = |n: u32| (0..n).map(|i| (i * 7) as u8).collect::<Vec<u8>>();
+        let mut files = vec![("FileHeader".to_string(), long(256)), ("DocInfo".into(), long(5000)), ("빈 것".into(), vec![])];
+        files.extend((0..40).map(|i| (format!("BinData/BIN{i:04X}.png"), long(i * 300))));
+        let from = build(&files.iter().map(|f| (f.0.as_str(), f.1.clone())).collect::<Vec<_>>());
+        let mut o = Ole::open(from).unwrap();
+        // `build`는 짧은 흐름도 큰 섹터에 둔다.
+        o.cutoff = 4096;
+        o.bytes[56..60].copy_from_slice(&4096u32.to_le_bytes());
+        let o = Ole::open(o.write(&files)).unwrap();
+        let check = |o: &Ole, files: &[(String, Vec<u8>)]| {
+            assert_eq!(o.files.len(), files.len());
+            for (p, d) in files { assert_eq!(o.read(p).as_ref(), Some(d), "{p}") }
+        };
+        check(&o, &files);
+        // 7MB를 넘으면 FAT의 목록이 머리에 다 들어가지 않는다.
+        files[1].1 = long(9_000_000);
+        files.push(("BinData/BIN00FF.jpg".into(), long(10)));
+        files.push(("새 폴더/것".into(), long(4096)));
+        let new: Vec<_> = [1, files.len() - 2, files.len() - 1].iter().map(|i| files[*i].clone()).collect();
+        let again = Ole::open(o.write(&new)).unwrap();
+        check(&again, &files);
+        // 형제 나무: 왼쪽은 앞서고 오른쪽은 뒤선다. 붉은 것이 잇따르지 않고, 끝까지 검은 것의 수가 같다.
+        fn walk(o: &Ole, dir: &[u8], i: u32, red: bool) -> (Vec<(usize, String)>, usize) {
+            let Some(e) = dir.get(i as usize * 128..).filter(|_| i != u32::MAX) else { return (vec![], 1) };
+            assert!(!(red && e[67] == 0));
+            let ((mut a, x), (b, y)) = (walk(o, dir, u32_at(e, 68), e[67] == 0), walk(o, dir, u32_at(e, 72), e[67] == 0));
+            assert_eq!(x, y);
+            let n = name(e);
+            a.push((n.len(), String::from_utf16_lossy(&n).to_uppercase()));
+            a.extend(b);
+            (a, x + e[67] as usize)
+        }
+        let dir = again.sectors(u32_at(&again.bytes, 48), u64::MAX);
+        for i in (0..again.dir.len()).filter(|i| dir[i * 128 + 66] != 2) {
+            let l = walk(&again, &dir, u32_at(&dir, i * 128 + 76), false).0;
+            assert!(l.windows(2).all(|w| w[0] < w[1]) && !l.is_empty());
+        }
     }
 
     #[test]
