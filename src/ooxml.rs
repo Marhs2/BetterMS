@@ -543,7 +543,7 @@ impl Rgba {
     }
 }
 
-fn preset_color(n: &str) -> Option<Rgba> {
+pub fn preset_color(n: &str) -> Option<Rgba> {
     // DrawingML은 CSS 색 이름과 dk/lt/med 축약형을 함께 쓴다. 실제 문서에 나오는 것만 둔다.
     Rgba::hex(match n {
         "black" => "000000",

@@ -43,6 +43,24 @@ pub(super) fn cells(row: &Node) -> Vec<(Vec<usize>, usize, usize)> {
     }).collect()
 }
 
+/// 안의 `left`번째 문단까지의 경로
+pub(super) fn nth(n: &Node, mut left: usize) -> Option<Vec<usize>> {
+    fn go(n: &Node, left: &mut usize, path: &mut Vec<usize>) -> bool {
+        if n.name() == "p" {
+            if *left == 0 { return true }
+            *left -= 1;
+        }
+        for (i, k) in n.kids.iter().enumerate() {
+            path.push(i);
+            if go(k, left, path) { return true }
+            path.pop();
+        }
+        false
+    }
+    let mut path = vec![];
+    go(n, &mut left, &mut path).then_some(path)
+}
+
 /// 세로로 합친 칸에서 처음(Some(true))인지 이어지는 칸(Some(false))인지
 pub(super) fn tied(c: &Node) -> Option<bool> {
     let m = c.c("tcPr")?.c("vMerge")?;
@@ -80,26 +98,12 @@ fn blank(c: &Node) -> Node {
 
 impl Word {
     /// 문단 `i`를 품은 가장 안쪽 표: (자리, 표, 표에서 그 문단까지의 경로)
-    fn table_of(&self, i: usize) -> Res<Option<(Place, Node, Vec<usize>)>> {
+    pub(super) fn table_of(&self, i: usize) -> Res<Option<(Place, Node, Vec<usize>)>> {
         let t = self.text();
         let at = self.paras()[i];
         let Some(p) = places(t, "tbl")?.into_iter().rfind(|p| p.a < at.a && at.b <= p.b) else { return Ok(None) };
         let tbl = tree(&t[p.a..p.b])?.pop().ok_or(ODD)?;
-        let mut left = i - self.paras().iter().position(|q| q.a > p.a).ok_or(ODD)?;
-        fn go(n: &Node, left: &mut usize, path: &mut Vec<usize>) -> bool {
-            if n.name() == "p" {
-                if *left == 0 { return true }
-                *left -= 1;
-            }
-            for (i, k) in n.kids.iter().enumerate() {
-                path.push(i);
-                if go(k, left, path) { return true }
-                path.pop();
-            }
-            false
-        }
-        let mut path = vec![];
-        if !go(&tbl, &mut left, &mut path) { return Err(ODD.into()) }
+        let path = nth(&tbl, i - self.paras().iter().position(|q| q.a > p.a).ok_or(ODD)?).ok_or(ODD)?;
         Ok(Some((p, tbl, path)))
     }
 
@@ -283,12 +287,9 @@ impl Word {
         let w = p.pre();
         let wide = self.room(i)?[0];
         let each = (wide / cols as f64).floor().max(100.0);
-        let side = |s: &str| format!("<{w}{s} {w}val=\"single\" {w}sz=\"4\" {w}space=\"0\" {w}color=\"auto\"/>");
-        let edges: String = ["top", "left", "bottom", "right", "insideH", "insideV"].map(side).concat();
-        let grid = format!("<{w}gridCol {w}w=\"{each}\"/>").repeat(cols);
         let cell = format!("<{w}tc><{w}tcPr><{w}tcW {w}w=\"{each}\" {w}type=\"dxa\"/></{w}tcPr><{w}p></{w}p></{w}tc>").repeat(cols);
         let body = format!("<{w}tr>{cell}</{w}tr>").repeat(rows);
-        let t = node(&format!("<{w}tbl><{w}tblPr><{w}tblW {w}w=\"{}\" {w}type=\"dxa\"/><{w}tblBorders>{edges}</{w}tblBorders><{w}tblLook {w}val=\"04A0\"/></{w}tblPr><{w}tblGrid>{grid}</{w}tblGrid>{body}</{w}tbl>", each * cols as f64));
+        let t = shell(&w, &vec![each; cols], &body);
         // 빈 문단에서는 그 앞에, 글 끝에서는 뒤에, 가운데에서는 문단을 나눠 사이에 넣는다. 표 뒤에는 늘 문단이 있다.
         if p.count() == 0 || off == 0 {
             // 표 둘이 맞닿으면 Word가 하나로 합친다.
@@ -322,8 +323,16 @@ impl Word {
     }
 }
 
+/// 가는 실선 표. `body`는 줄들이다.
+pub(super) fn shell(w: &str, cols: &[f64], body: &str) -> Node {
+    let side = |s: &str| format!("<{w}{s} {w}val=\"single\" {w}sz=\"4\" {w}space=\"0\" {w}color=\"auto\"/>");
+    let edges: String = ["top", "left", "bottom", "right", "insideH", "insideV"].map(side).concat();
+    let grid: String = cols.iter().map(|c| format!("<{w}gridCol {w}w=\"{c}\"/>")).collect();
+    node(&format!("<{w}tbl><{w}tblPr><{w}tblW {w}w=\"{}\" {w}type=\"dxa\"/><{w}tblBorders>{edges}</{w}tblBorders><{w}tblLook {w}val=\"04A0\"/></{w}tblPr><{w}tblGrid>{grid}</{w}tblGrid>{body}</{w}tbl>", cols.iter().sum::<f64>()))
+}
+
 /// 합친 칸을 자르지 않게 넓힌 자리: [첫 줄, 첫 열, 끝 줄, 끝 열의 다음]
-fn whole(t: &Node, rows: &[Vec<usize>], mut g: [usize; 4]) -> [usize; 4] {
+pub(super) fn whole(t: &Node, rows: &[Vec<usize>], mut g: [usize; 4]) -> [usize; 4] {
     let hit = |r: usize, a: usize, b: usize| cells(t.at(&rows[r])).into_iter().filter(move |c| c.1 < b && a < c.1 + c.2);
     let goes = |r: usize, a: usize, b: usize| hit(r, a, b).any(|c| tied(t.at(&rows[r]).at(&c.0)) == Some(false));
     loop {
@@ -441,7 +450,7 @@ fn span(c: &mut Node, n: usize) {
     tcpr(c).set(&TCPR, "gridSpan", one);
 }
 
-fn widths(t: &Node) -> Vec<f64> {
+pub(super) fn widths(t: &Node) -> Vec<f64> {
     t.c("tblGrid").iter().flat_map(|g| &g.kids).filter(|k| k.name() == "gridCol").map(|k| k.a("w").and_then(|v| v.parse().ok()).unwrap_or(0.0)).collect()
 }
 

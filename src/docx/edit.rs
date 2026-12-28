@@ -9,6 +9,7 @@ use crate::past::Past;
 use crate::raw::{attr, clean, hits, letters, linked, node, places, plain, stretch, tag, tree, with_attr, without_attr, Node, Place, ODD};
 use serde_json::{json, Value};
 
+mod clip;
 mod look;
 mod memo;
 pub(super) mod page;
@@ -108,6 +109,9 @@ impl Word {
         }
         if let Some(yes) = ask["settle"].as_bool() {
             return self.settle(at, yes, ask);
+        }
+        if ask["paste"].is_object() {
+            return self.paste(at, &ask["paste"]);
         }
         if ask["look"].is_object() {
             return self.look(at, &ask["look"]);
@@ -345,30 +349,37 @@ impl Word {
 
     /// 그림을 글자 하나처럼 넣고 그 뒤의 자리를 돌려준다.
     fn photo(&mut self, at: [Pos; 2], file: &str, ask: &Value) -> Res<Pos> {
-        const DRAW: &str = "http://schemas.openxmlformats.org/drawingml/2006";
         if self.text().contains("purl.oclc.org/ooxml/wordprocessingml") {
             return Err("엄격한 형식(Strict)의 파일에는 그림을 넣을 수 없습니다. Word에서 보통 문서로 저장해 주세요.".into());
         }
         let (no, off) = self.replace(at, "", &Value::Null)?;
         self.paras = Some(places(self.text(), "p")?);
         let [w, h] = crate::parts::fit(ask, 9525.0, self.room(no)?.map(|n| n * 635.0))?;
-        let main = self.on.clone();
-        let dir = main.rsplit_once('/').map_or(String::new(), |d| format!("{}/", d.0));
-        let r = self.pkg.picture(&main, &format!("{dir}media/image"), file)?;
-        let t = self.text();
-        let used = t.match_indices("docPr ").filter_map(|(i, _)| tag(t, t[..i].rfind('<')?)).filter_map(|t| attr(t.attrs, "id")?.parse::<u64>().ok()).max();
-        let id = used.unwrap_or(0) + 1;
-        let size = format!("cx=\"{w}\" cy=\"{h}\"");
         let mut p = self.para(no)?;
         let pre = p.pre();
+        let new = self.drawing(crate::parts::photo(file)?, [w, h], &pre)?;
         put_text(&mut p, off, "\u{fffc}", false, &json!({}));
         if self.tracking { track::inserted(&mut p, off, off + 1, &mut self.pen()) }
         let b = p.bits().into_iter().find(|b| b.from == off && b.to > off && b.run).ok_or(ODD)?;
-        *p.at_mut(&b.path).kids.iter_mut().find(|k| k.name() == "t").ok_or(ODD)? = node(&format!(
-            "<{pre}drawing><wp:inline xmlns:wp=\"{DRAW}/wordprocessingDrawing\" distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\"><wp:extent {size}/><wp:docPr id=\"{id}\" name=\"그림 {id}\"/><wp:cNvGraphicFramePr><a:graphicFrameLocks xmlns:a=\"{DRAW}/main\" noChangeAspect=\"1\"/></wp:cNvGraphicFramePr><a:graphic xmlns:a=\"{DRAW}/main\"><a:graphicData uri=\"{DRAW}/picture\"><pic:pic xmlns:pic=\"{DRAW}/picture\"><pic:nvPicPr><pic:cNvPr id=\"{id}\" name=\"그림 {id}\"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip xmlns:r=\"{REL}\" r:embed=\"{r}\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext {size}/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></{pre}drawing>"));
+        *p.at_mut(&b.path).kids.iter_mut().find(|k| k.name() == "t").ok_or(ODD)? = new;
         let spot = self.paras()[no];
         self.swap_text(spot.a, spot.b, &[p]);
         Ok((no, off + 1))
+    }
+    /// 그림에 아직 쓰지 않은 번호
+    fn next_id(&self) -> u64 {
+        let t = self.text();
+        t.match_indices("docPr ").filter_map(|(i, _)| tag(t, t[..i].rfind('<')?)).filter_map(|t| attr(t.attrs, "id")?.parse::<u64>().ok()).max().unwrap_or(0) + 1
+    }
+    /// 그림 파일을 넣고, 글자처럼 놓을 그림을 만든다. 크기는 EMU다.
+    fn drawing(&mut self, file: (Vec<u8>, &str, &str), [w, h]: [f64; 2], pre: &str) -> Res<Node> {
+        const DRAW: &str = "http://schemas.openxmlformats.org/drawingml/2006";
+        let main = self.on.clone();
+        let dir = main.rsplit_once('/').map_or(String::new(), |d| format!("{}/", d.0));
+        let r = self.pkg.pictured(&main, &format!("{dir}media/image"), file)?;
+        let (id, size) = (self.next_id(), format!("cx=\"{w}\" cy=\"{h}\""));
+        Ok(node(&format!(
+            "<{pre}drawing><wp:inline xmlns:wp=\"{DRAW}/wordprocessingDrawing\" distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\"><wp:extent {size}/><wp:docPr id=\"{id}\" name=\"그림 {id}\"/><wp:cNvGraphicFramePr><a:graphicFrameLocks xmlns:a=\"{DRAW}/main\" noChangeAspect=\"1\"/></wp:cNvGraphicFramePr><a:graphic xmlns:a=\"{DRAW}/main\"><a:graphicData uri=\"{DRAW}/picture\"><pic:pic xmlns:pic=\"{DRAW}/picture\"><pic:nvPicPr><pic:cNvPr id=\"{id}\" name=\"그림 {id}\"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip xmlns:r=\"{REL}\" r:embed=\"{r}\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext {size}/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></{pre}drawing>")))
     }
 
     /// `p`를 `off`에서 나누고 사이에 줄을 넣는다. (문단들, 마지막 줄의 끝)
@@ -1132,6 +1143,164 @@ mod tests {
         assert!(new.starts_with("<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>가</w:t></w:r></w:p><w:tbl>") && new.ends_with("다</w:t></w:r></w:p>"), "{new}");
     }
 
+    /// 붙인 결과를 보고, 되돌리면 처음과 같고 다시 하면 또 같은지 본다.
+    fn put(w: &mut Word, mut ask: Value, what: Value) -> (String, Value) {
+        let was = w.pkg.text("w/doc.xml").unwrap();
+        ask["paste"] = what;
+        let o = w.edit(&ask).unwrap_or_else(|e| panic!("{ask}: {e}"));
+        let after = body(w);
+        w.turn(false).unwrap();
+        assert_eq!(w.pkg.text("w/doc.xml").unwrap(), was);
+        w.turn(true).unwrap();
+        assert_eq!(body(w), after);
+        super::super::open(&Package::open(9, w.bytes().unwrap()).unwrap(), true).unwrap();
+        (after, o["at"].clone())
+    }
+    fn copied(w: &mut Word, ask: Value) -> Value {
+        let was = w.pkg.text("w/doc.xml").unwrap();
+        let o = w.copy(&ask).unwrap();
+        assert_eq!(w.pkg.text("w/doc.xml").unwrap(), was);
+        json!({ "clip": o["mark"], "html": o["html"] })
+    }
+
+    #[test]
+    fn pasted_text_keeps_its_looks() {
+        let head = "<w:p w14:paraId=\"1\"><w:pPr><w:pStyle w:val=\"1\"/></w:pPr><w:bookmarkStart w:id=\"0\" w:name=\"b\"/><w:r><w:t>제목</w:t></w:r><w:bookmarkEnd w:id=\"0\"/></w:p>";
+        let mut w = word(&format!("{head}{P}"));
+        // 글의 일부는 그 자리의 문단을 따른다.
+        let c = copied(&mut w, json!({ "at": [[1, 1], [1, 4]] }));
+        assert_eq!(put(&mut w, json!({ "at": [[0, 1], [0, 1]] }), c.clone()), (format!("{}{P}", head.replace("목</w:t></w:r>", "</w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>&amp;나</w:t></w:r><w:r><w:t>다</w:t></w:r><w:r><w:t>목</w:t></w:r>")), json!([[0, 4], [0, 4]])));
+        // 문단을 다 고르면 스타일도 따라가고, 이미 있는 책갈피와 문단 번호는 겹치지 않는다.
+        let c = copied(&mut w, json!({ "at": [[0, 0], [1, 0]] }));
+        let (new, at) = put(&mut w, json!({ "at": [[1, 4], [1, 4]] }), c);
+        assert_eq!((new.matches("pStyle").count(), new.matches("bookmarkStart").count(), new.matches("paraId").count(), new.matches("<w:p>").count() + new.matches("<w:p ").count(), at), (1, 1, 1, 3, json!([[2, 0], [2, 0]])));
+        // 고른 것을 갈아 끼운다.
+        let mut b = word(P);
+        let c = copied(&mut w, json!({ "at": [[0, 0], [1, 4]] }));
+        let (new, _) = put(&mut b, json!({ "at": [[0, 0], [0, 4]] }), c);
+        assert!(new.contains("pStyle w:val=\"1\"") && new.contains("bookmarkStart") && !new.contains("paraId") && new.matches("나").count() == 2, "{new}");
+    }
+
+    /// 기록하면서 붙인 표와 글은 되돌리면 모두 사라지고, 반영하면 그냥 붙인 것과 같다.
+    #[test]
+    fn pasted_things_are_tracked_too() {
+        let cell = |t: &str| format!("<w:tc><w:p><w:r><w:t>{t}</w:t></w:r></w:p></w:tc>");
+        let table = format!("<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"900\"/><w:gridCol w:w=\"900\"/></w:tblGrid><w:tr>{}{}</w:tr></w:tbl>", cell("하나"), cell("둘"));
+        let mut from = word(&format!("{P}{table}{P}"));
+        for (a, b) in [([0, 1], [3, 2]), ([0, 0], [3, 4]), ([1, 0], [2, 1]), ([0, 2], [1, 1])] {
+            let c = copied(&mut from, json!({ "at": [a, b] }));
+            for at in [[[0, 0], [0, 0]], [[0, 2], [0, 2]], [[0, 1], [1, 2]], [[1, 4], [1, 4]]] {
+                let (src, ask) = (format!("{P}{P}"), json!({ "at": at, "paste": c }));
+                let (mut free, mut w) = (word(&src), tracked(&src));
+                free.edit(&ask).unwrap();
+                w.edit(&ask).unwrap();
+                let words = |w: &Word| { let mut o = String::new(); let mut t = body(w).replace("</w:p>", "¶").replace("<w:tbl>", "▦"); while let Some((x, r)) = t.split_once('<') { o += x; t = r.split_once('>').unwrap().1.into() } o + &t };
+                assert!(body(&w).contains("<w:ins ") && !words(&w).is_empty());
+                let all = w.pkg.snap();
+                for (yes, want) in [(false, words(&word(&src))), (true, words(&free))] {
+                    w.pkg.parts = all.parts.clone();
+                    w.paras = None;
+                    w.edit(&json!({ "at": [[0, 0], [0, 0]], "settle": yes, "all": true })).unwrap();
+                    assert_eq!(words(&w), want, "{a:?} {b:?} {at:?} {yes}");
+                    assert!(!["<w:ins", "<w:del"].iter().any(|k| body(&w).contains(k)));
+                }
+            }
+        }
+        let c = copied(&mut from, json!({ "at": [[1, 0], [2, 1]], "only": [1, 2] }));
+        assert!(tracked(&table).edit(&json!({ "at": [[0, 0], [0, 0]], "paste": c })).unwrap_err().contains("덮어쓰는"));
+    }
+
+    /// 머리글은 본문과 다른 파트라 그림과 링크의 번호도 따로 매긴다.
+    #[test]
+    fn headers_copy_and_take_things() {
+        let mut w = word(P);
+        let png = std::env::temp_dir().join(format!("clip-head-{}.png", std::process::id()));
+        std::fs::write(&png, b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x02\0\0\0\x03\x08\x02\0\0\0").unwrap();
+        w.edit(&json!({ "at": [[0, 4], [0, 4]], "pic": png.to_str(), "size": [20, 30] })).unwrap();
+        w.edit(&json!({ "at": [[0, 0], [0, 2]], "link": "https://a.kr" })).unwrap();
+        let c = copied(&mut w, json!({ "at": [[0, 0], [0, 5]] }));
+        let at = w.edit(&json!({ "at": [[0, 0], [0, 0]], "band": { "foot": false } })).unwrap()["at"][0].clone();
+        let end = w.edit(&json!({ "at": [at, at], "paste": c })).unwrap()["at"][0].clone();
+        let part = w.on.clone();
+        let (text, rels) = (w.pkg.text(&part).unwrap(), w.pkg.rels(&part));
+        assert!(part != w.main && end[1] == 5 && rels.len() == 2, "{part} {end} {text}");
+        for (id, r) in &rels { assert!(text.contains(&format!("\"{id}\"")) && (r.external || w.pkg.read(&r.target).is_some()), "{id} {text}") }
+        // 머리글에서 본문으로
+        let c = copied(&mut w, json!({ "at": [at, end] }));
+        assert!(c["html"].as_str().unwrap().contains("가&amp;</span>"), "{c}");
+        let mut b = word(P);
+        b.pkg.id = 2;
+        b.edit(&json!({ "at": [[0, 0], [0, 0]], "paste": c })).unwrap();
+        let (text, rels) = (body(&b), b.pkg.rels("w/doc.xml"));
+        let used: Vec<_> = rels.iter().filter(|(id, _)| text.contains(&format!("\"{id}\""))).collect();
+        assert!(used.len() == 2 && text.contains("<w:drawing") && used.iter().all(|(_, r)| r.external || b.pkg.read(&r.target).is_some()), "{text}");
+        super::super::open(&Package::open(9, b.bytes().unwrap()).unwrap(), true).unwrap();
+        std::fs::remove_file(png).unwrap();
+    }
+
+    #[test]
+    fn other_documents_get_what_the_text_needs() {
+        let (mut a, mut b) = (word(P), word(P));
+        b.pkg.id = 2;
+        a.edit(&json!({ "at": [[0, 0], [0, 0]], "text": "앞\n" })).unwrap();
+        a.edit(&json!({ "at": [[1, 0], [1, 4]], "para": { "list": "number", "style": "heading 3" } })).unwrap();
+        a.edit(&json!({ "at": [[1, 0], [1, 2]], "link": "https://a.kr" })).unwrap();
+        let png = std::env::temp_dir().join(format!("clip-{}.png", std::process::id()));
+        std::fs::write(&png, b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x02\0\0\0\x03\x08\x02\0\0\0").unwrap();
+        a.edit(&json!({ "at": [[1, 4], [1, 4]], "pic": png.to_str(), "size": [20, 30] })).unwrap();
+        b.edit(&json!({ "at": [[0, 0], [0, 4]], "para": { "list": "number" } })).unwrap();
+        let c = copied(&mut a, json!({ "at": [[0, 0], [1, 5]] }));
+        let html = c["html"].as_str().unwrap();
+        assert!(html.contains("data:image/png;base64,") && html.contains("href=\"https://a.kr"), "{html}");
+        let (new, _) = put(&mut b, json!({ "at": [[0, 4], [0, 4]] }), c.clone());
+        let (rels, styles, nums) = (b.pkg.rels("w/doc.xml"), b.pkg.text("w/styles.xml").unwrap(), b.pkg.text("w/numbering.xml").unwrap());
+        assert!(rels.values().any(|r| r.external) && styles.matches("heading 3").count() == 1 && nums.matches("<w:num ").count() == 2, "{styles}{nums}");
+        for r in ["r:id=\"", "r:embed=\""] { let id = new.split_once(r).unwrap().1.split_once('"').unwrap().0; assert!(rels.contains_key(id), "{id}") }
+        // 한 번 더 붙여도 스타일과 그림은 늘지 않는다.
+        put(&mut b, json!({ "at": [[0, 0], [0, 0]] }), c);
+        assert_eq!((b.pkg.text("w/styles.xml").unwrap(), b.pkg.blobs.len()), (styles, 1));
+        let ids: Vec<String> = body(&b).split("<wp:docPr ").skip(1).map(|t| t.split_once('>').unwrap().0.into()).collect();
+        assert!(ids.len() == 2 && ids[0] != ids[1]);
+        std::fs::remove_file(png).unwrap();
+    }
+
+    #[test]
+    fn pasted_cells_fill_a_table_or_make_one() {
+        let c = |t: &str| format!("<w:tc><w:p><w:r><w:t>{t}</w:t></w:r></w:p></w:tc>");
+        let t = format!("<w:tbl><w:tblGrid><w:gridCol w:w=\"10\"/><w:gridCol w:w=\"20\"/></w:tblGrid><w:tr>{}{}</w:tr><w:tr>{}{}</w:tr></w:tbl>{P}", c("a"), c("b"), c("c"), c("d"));
+        let mut w = word(&t);
+        let mark = copied(&mut w, json!({ "at": [[1, 0], [3, 1]], "only": [1, 3] }));
+        let (new, at) = put(&mut w, json!({ "at": [[0, 0], [0, 0]] }), mark.clone());
+        assert_eq!((new, at), (t.replacen(&c("a"), &c("b"), 1).replacen(&c("c"), &c("d"), 1), json!([[2, 1], [2, 1]])));
+        let (new, _) = put(&mut w, json!({ "at": [[4, 1], [4, 1]] }), mark.clone());
+        assert!(new.contains(&format!("가</w:t></w:r></w:p><w:tbl><w:tblGrid><w:gridCol w:w=\"20\"/></w:tblGrid><w:tr>{}</w:tr><w:tr>{}</w:tr></w:tbl><w:p><w:r><w:rPr><w:b/>", c("b"), c("d"))), "{new}");
+        assert_eq!(put(&mut word(&t), json!({ "at": [[2, 1], [2, 1]] }), mark).0.matches("<w:tbl>").count(), 2);
+        // 칸의 밖까지 고르면 표가 통째로 든다.
+        let mut w = word(&t);
+        let all = copied(&mut w, json!({ "at": [[3, 0], [4, 1]] }));
+        assert!(put(&mut w, json!({ "at": [[4, 4], [4, 4]] }), all).0.matches("<w:tbl>").count() == 2);
+    }
+
+    #[test]
+    fn html_and_hwpx_become_word() {
+        let h = "<h1>제목</h1><p align=right><b>굵게</b> <span style='background:#ABCDEF;font-size:20pt'>색</span></p><ul><li>하나<li>둘</ul><table><tr><td colspan=2>칸<td rowspan=2>끝<tr><td>둘<td>셋</table><table><tr><td>표</table>";
+        let mut w = word(&format!("<w:p/>{P}"));
+        let (new, _) = put(&mut w, json!({ "at": [[0, 0], [0, 0]] }), json!({ "html": h }));
+        for t in ["pStyle w:val=\"1\"", "<w:jc w:val=\"right\"/>", "w:fill=\"ABCDEF\"", "<w:sz w:val=\"40\"/>", "<w:gridSpan w:val=\"2\"/>", "</w:tbl><w:p></w:p><w:tbl>"] { assert!(new.contains(t), "{t}: {new}") }
+        assert_eq!(new.matches("<w:numId ").count(), 2);
+        assert!(new.find("<w:vMerge/>") > new.find("셋"), "{new}");
+        let p = Package::open(3, std::fs::read(format!("{}/tests/samples/공문.hwpx", env!("CARGO_MANIFEST_DIR"))).unwrap()).unwrap();
+        let mut x = crate::hwpx::Hwpx::new(p);
+        let o = x.copy(&json!({ "at": [[0, 0], [30, 0]] })).unwrap();
+        put(&mut w, json!({ "at": [[0, 0], [0, 0]] }), json!({ "clip": o["mark"] }));
+        assert!(body(&w).matches("<w:numId ").count() > 2);
+        // 반대로도 옮긴다.
+        let c = copied(&mut w, json!({ "at": [[0, 0], [2, 0]] }));
+        x.edit(&json!({ "at": [[0, 0], [0, 0]], "paste": c })).unwrap();
+        super::super::open(&w.pkg, true).unwrap();
+        crate::hwpx::open(&Package::open(4, x.bytes().unwrap()).unwrap(), true).unwrap();
+    }
+
     #[test]
     fn every_seat_names_the_letter_it_shows() {
         for name in ["검토", "보고서"] {
@@ -1318,11 +1487,14 @@ mod tests {
                 let (a, b) = if roll(3) == 0 { (a, a) } else { (a.min(b), a.max(b).min(a.min(b) + 6)) };
                 let t = ["", "x", "yz", "\n", "p\nq", "\t"][roll(6)];
                 let was = bare(&w);
-                w.edit(&json!({ "at": [spot(&model, a), spot(&model, b)], "text": t })).unwrap();
+                let mut ask = json!({ "at": [spot(&model, a), spot(&model, b)], "text": t });
+                // 붙여 넣은 것도 똑같이 남는다.
+                if ["x", "yz", "p\nq"].contains(&t) && roll(2) == 0 { ask = json!({ "at": ask["at"], "paste": { "html": t.split('\n').map(|l| format!("<p><b>{l}</b></p>")).collect::<String>() } }) }
+                w.edit(&ask).unwrap();
                 model.splice(b..b, t.chars().map(|c| (c, true, false)));
                 for i in (a..b).rev() { if model[i].1 { model.remove(i); } else { model[i].2 = true } }
                 w.ready().unwrap();
-                assert_eq!(show(&w), lines(&model, &|_| true), "{round} {} {} {t:?}\n{was}\n{}", spot(&model, a), spot(&model, b), bare(&w));
+                assert_eq!(show(&w), lines(&model, &|_| true), "{round} {ask}\n{was}\n{}", bare(&w));
             }
             let all = w.pkg.snap();
             for (yes, want) in [(false, before), (true, lines(&model, &|c| !c.2))] {

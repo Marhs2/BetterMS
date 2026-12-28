@@ -2,6 +2,7 @@
 
 mod band;
 mod book;
+mod clip;
 mod edit;
 mod extra;
 mod memo;

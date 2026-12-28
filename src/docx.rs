@@ -526,6 +526,7 @@ impl<'a> Doc<'a> {
         if let Some((key, levels, l)) = level {
             if !info.is_empty() {
                 let _ = write!(info, " data-l=\"{}\"", if l.val("numFmt") == Some("bullet") { "bullet" } else { "number" });
+                if lvl > 0 { let _ = write!(info, " data-lv=\"{lvl}\""); }
             }
             body += &self.marker(key, levels, l, lvl, mark_pr, &rp, hang, gone);
         }

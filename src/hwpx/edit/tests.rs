@@ -264,14 +264,14 @@ fn random_edits_keep_seats_and_undo() {
         let mut seats = agree(&mut w);
         assert!(seats.len() > 50);
         let first = w.pkg.parts.clone();
-        let mut n = 0;
+        let (mut n, mut mark) = (0, Value::Null);
         for _ in 0..40 {
             let i = roll(seats.len());
             let j = match roll(12) { 0 => roll(seats.len()), 1..=3 => (i + roll(12)).min(seats.len() - 1), _ => i };
             let at = json!([seats[i], seats[j]]);
             let list = super::super::open(&w.pkg.snap(), true).unwrap()["review"]["memos"].as_array().cloned().unwrap_or_default();
             let memo = list.get(roll(list.len())).map_or(Value::Null, |m| m["id"].clone());
-            let ask = match roll(22) {
+            let ask = match roll(26) {
                 16 | 17 => json!({ "at": at, "memo": { "do": "add", "text": (["말", "두\n줄\t글"][roll(2)]) } }),
                 18 => json!({ "at": at, "memo": { "do": "edit", "id": memo, "text": (["새 말", "가\n나\n다"][roll(2)]) } }),
                 19 => json!({ "at": at, "memo": { "do": "del", "id": memo } }),
@@ -285,8 +285,17 @@ fn random_edits_keep_seats_and_undo() {
                 6 | 7 => json!({ "at": at, "look": ([json!({ "b": true }), json!({ "size": 14, "mark": "green" }), json!({ "font": "돋움", "up": "super" }), json!({ "clear": true })][roll(4)]) }),
                 8 | 9 => json!({ "at": at, "para": ([json!({ "list": "bullet" }), json!({ "list": "number", "indent": 1 }), json!({ "align": "right", "line": 1.5 }), json!({ "style": "" }), json!({ "list": false })][roll(5)]) }),
                 10 => json!({ "at": at, "table": { "do": "new", "rows": 2, "cols": 2 } }),
+                22 | 23 => json!({ "at": at, "take": {} }),
+                24 => json!({ "at": at, "paste": { "clip": mark } }),
+                25 => json!({ "at": at, "paste": { "html": "<p>글 <b>굵게</b> <a href='https://a.kr'>곳</a></p><ol><li>하나</ol><table><tr><td>칸<td>둘</table>" } }),
                 _ => json!({ "at": at, "table": { "do": (["row-above", "row-below", "row-del", "col-left", "col-right", "col-del", "del"][roll(7)]) } }),
             };
+            if ask["take"].is_object() {
+                let was = w.pkg.parts.clone();
+                mark = w.copy(&ask).unwrap()["mark"].clone();
+                assert!(was.iter().all(|p| w.pkg.parts[p.0] == *p.1));
+                continue;
+            }
             match w.edit(&ask) {
                 Ok(o) => {
                     n += 1;
@@ -307,4 +316,72 @@ fn random_edits_keep_seats_and_undo() {
         for _ in 0..undo { w.turn(false).unwrap(); }
         for (k, v) in &first { assert_eq!(&w.pkg.parts[k], v) }
     }
+}
+
+/// 떠서 붙인다. 되돌리면 처음과 같고 다시 하면 또 같은지도 본다.
+fn paste(from: &mut Hwpx, take: Value, to: &mut Hwpx, at: Value) -> (String, Value) {
+    let mark = from.copy(&take).unwrap()["mark"].clone();
+    put(to, at, json!({ "clip": mark }))
+}
+fn put(to: &mut Hwpx, mut at: Value, what: Value) -> (String, Value) {
+    let was = to.pkg.parts.clone();
+    at["paste"] = what;
+    let o = to.edit(&at).unwrap_or_else(|e| panic!("{at}: {e}"));
+    let after = to.pkg.parts.clone();
+    to.turn(false).unwrap();
+    assert!(was.iter().all(|p| to.pkg.parts[p.0] == *p.1));
+    to.turn(true).unwrap();
+    assert_eq!(to.pkg.parts, after);
+    agree(to);
+    super::super::open(&Package::open(9, to.bytes().unwrap()).unwrap(), true).unwrap();
+    (body(to), o["at"].clone())
+}
+
+#[test]
+fn pasted_paragraphs_keep_their_looks() {
+    let two = format!("{P}{}", P.replace("paraPrIDRef=\"0\"", "paraPrIDRef=\"1\"").replace("styleIDRef=\"0\"", "styleIDRef=\"1\"").replace("가", "라"));
+    let (mut w, all) = (hwpx(&two), json!({ "at": [[0, 1], [1, 2]] }));
+    // 같은 문서: 가운데에 끼우면 앞뒤 글이 이어지고 커서는 붙인 것의 끝에 놓인다.
+    let (new, at) = paste(&mut w, all.clone(), &mut hwpx(P), json!({ "at": [[0, 1], [0, 2]] }));
+    assert_eq!((new.matches("<hp:p ").count(), at), (2, json!([[1, 2], [1, 2]])));
+    let shown: Vec<String> = tree(&new).unwrap().into_iter().map(|n| Para::new(n).bits.iter().map(|b| plain(&b.node.open)).collect()).collect();
+    assert_eq!(shown, ["가&나다", "라&나다"]);
+    // 다른 문서: 번호가 달라도 같은 모양을 찾거나 새로 더한다.
+    let mut b = hwpx(P);
+    b.pkg.id = 2;
+    let other = HEAD.replace("id=\"1\" height=\"1000\"", "id=\"1\" height=\"3000\"").replace("face=\"바탕\"", "face=\"궁서\"").replace("name=\"개요 1\"", "name=\"남의 것\"");
+    b.pkg.parts.insert(HEADER.into(), other);
+    let (new, _) = paste(&mut w, json!({ "at": [[0, 0], [1, 4]] }), &mut b, json!({ "at": [[0, 4], [0, 4]] }));
+    let h = &b.pkg.parts[HEADER];
+    assert!(h.contains("face=\"궁서\"") && h.contains("face=\"바탕\"") && h.contains("name=\"개요 1\"") && h.contains("name=\"남의 것\"") && h.contains("charProperties itemCnt=\"4\""), "{h}");
+    assert!(new.contains("charPrIDRef=\"3\"") || new.contains("charPrIDRef=\"2\""), "{new}");
+    // 문단의 끝까지 고르면 뒤의 글은 제 문단에 남는다.
+    let (new, at) = paste(&mut w, json!({ "at": [[0, 0], [1, 0]] }), &mut hwpx(P), json!({ "at": [[0, 0], [0, 0]] }));
+    assert_eq!((new.matches("다</hp:t>").count(), new.matches("<hp:p ").count(), at), (2, 2, json!([[1, 0], [1, 0]])));
+}
+
+#[test]
+fn pasted_cells_fill_a_table() {
+    let mut w = hwpx(P);
+    w.edit(&json!({ "at": [[0, 0], [0, 0]], "table": { "do": "new", "rows": 3, "cols": 3 } })).unwrap();
+    for i in 1..=9 { w.edit(&json!({ "at": [[i, 0], [i, 0]], "text": i.to_string(), "as": { "b": i == 5 } })).unwrap(); }
+    // 5, 6, 8, 9번 칸을 1번부터 채운다.
+    let mark = w.copy(&json!({ "at": [[5, 0], [9, 1]], "only": [5, 6, 8, 9] })).unwrap()["mark"].clone();
+    let (new, at) = put(&mut w, json!({ "at": [[1, 0], [1, 0]] }), json!({ "clip": mark }));
+    let v: String = tree(&new).unwrap().iter().flat_map(|n| { let mut o = String::new(); n.write(&mut o); o.split("<hp:t>").skip(1).map(|t| t.split('<').next().unwrap().to_string()).collect::<Vec<_>>() }).collect();
+    assert_eq!((v.as_str(), at), ("563896789가&amp;나다", json!([[5, 1], [5, 1]])));
+    // 자리가 모자라면 표를 통째로 넣고, 표 밖에서는 새 표가 된다.
+    for (p, tables) in [(9, 2), (10, 2)] { let mut b = hwpx(&new); b.pkg.parts.insert(HEADER.into(), w.pkg.parts[HEADER].clone()); assert_eq!(put(&mut b, json!({ "at": [[p, 1], [p, 1]] }), json!({ "clip": mark })).0.matches("<hp:tbl ").count(), tables) }
+}
+
+#[test]
+fn html_becomes_paragraphs_lists_and_tables() {
+    let h = "<h1>제목</h1><p style='text-align:center'><b>굵게</b> <span style='color:#123456;background:#ABCDEF'>색</span> <a href='https://a.kr'>곳</a></p><ol><li>하나<li>둘</ol><table><tr><td bgcolor=yellow>칸<td>둘</table>끝";
+    let mut w = hwpx(P);
+    let (new, at) = put(&mut w, json!({ "at": [[0, 1], [0, 1]] }), json!({ "html": h }));
+    let v = html(&w);
+    assert!(new.contains("fieldBegin") && new.contains("markpenBegin color=\"#ABCDEF\"") && v.contains(">1.<") && v.contains(">2.<") && v.contains("text-align:center") && v.contains("#ffff00") && new.contains("끝"), "{new}\n{v}");
+    assert_eq!(at, json!([[7, 1], [7, 1]]));
+    // 읽을 것이 없으면 글만 붙인다.
+    assert_eq!(put(&mut hwpx(P), json!({ "at": [[0, 1], [0, 1]] }), json!({ "html": "<style>p{}</style>", "text": "글" })).0, P.replace("가", "가글"));
 }

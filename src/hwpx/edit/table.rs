@@ -7,10 +7,10 @@ const MOST: u64 = 63;
 
 /// 칸 하나. 자리와 크기는 [세로, 가로]다.
 #[derive(Clone)]
-struct Cell {
-    node: Node,
-    at: [usize; 2],
-    span: [usize; 2],
+pub(super) struct Cell {
+    pub node: Node,
+    pub at: [usize; 2],
+    pub span: [usize; 2],
     size: [f64; 2],
 }
 
@@ -42,18 +42,21 @@ impl Cell {
         }
     }
 }
+/// 새 표에 넣을 칸
+pub(super) struct Seat { pub at: [usize; 2], pub span: [usize; 2], pub fill: Option<String>, pub body: Vec<Node> }
+
 type Rect = ([usize; 2], [usize; 2]);
 
-struct Grid {
+pub(super) struct Grid {
     /// 줄을 뺀 표와, 줄이 있던 자리
     t: Node,
     spot: usize,
     rows: Vec<Node>,
-    cells: Vec<Cell>,
+    pub cells: Vec<Cell>,
 }
 
 impl Grid {
-    fn new(mut t: Node) -> Grid {
+    pub fn new(mut t: Node) -> Grid {
         let spot = t.kids.iter().position(|k| k.name() == "tr").unwrap_or(t.kids.len());
         let (mut rows, mut cells, mut rest) = (vec![], vec![], vec![]);
         for mut r in std::mem::take(&mut t.kids) {
@@ -68,7 +71,7 @@ impl Grid {
         t.kids = rest;
         Grid { t, spot, rows, cells }
     }
-    fn count(&self, x: usize) -> usize { self.cells.iter().map(|c| c.at[x] + c.span[x]).max().unwrap_or(0) }
+    pub fn count(&self, x: usize) -> usize { self.cells.iter().map(|c| c.at[x] + c.span[x]).max().unwrap_or(0) }
     /// 줄의 높이나 열의 너비. 한 칸짜리가 정하고, 합친 칸은 남은 것을 나눈다.
     fn sizes(&self, x: usize) -> Vec<f64> {
         let mut o: Vec<Option<f64>> = vec![None; self.count(x)];
@@ -116,7 +119,7 @@ impl Grid {
         }
     }
     /// `a..b`번째 줄이나 열을 뺀다. 걸친 칸은 줄인다.
-    fn remove(&mut self, x: usize, a: usize, b: usize) {
+    pub fn remove(&mut self, x: usize, a: usize, b: usize) {
         let size = self.sizes(x);
         for c in &mut self.cells {
             let end = c.at[x] + c.span[x];
@@ -131,10 +134,10 @@ impl Grid {
             // 끝이 시작보다 앞이면 없어진 것이다.
             (p[x], q[x]) = if fall(to) > fall(from) { (fall(from), fall(to) - 1) } else { (1, 0) };
         });
-        if x == 0 { self.rows.drain(a..b.min(self.rows.len())); }
+        if x == 0 { let n = self.rows.len(); self.rows.drain(a.min(n)..b.min(n)); }
     }
     /// 합친 칸을 자르지 않게 넓힌다.
-    fn whole(&self, mut a: [usize; 2], mut b: [usize; 2]) -> Rect {
+    pub fn whole(&self, mut a: [usize; 2], mut b: [usize; 2]) -> Rect {
         loop {
             let was = (a, b);
             for c in self.cells.iter().filter(|c| c.over(was)) { for x in [0, 1] { (a[x], b[x]) = (a[x].min(c.at[x]), b[x].max(c.end(x))) } }
@@ -182,7 +185,7 @@ impl Grid {
     }
 
     /// 다시 엮은 표와, `goal`번째 칸의 첫 문단이 표 안에서 몇 번째인지
-    fn node(mut self, goal: [usize; 2]) -> (Node, u32) {
+    pub fn node(mut self, goal: [usize; 2]) -> (Node, u32) {
         let sums = [0, 1].map(|x| self.sizes(x).iter().sum::<f64>().round() as i64);
         let count = [0, 1].map(|x| self.count(x));
         for (k, v) in [("rowCnt", count[0]), ("colCnt", count[1])] { self.t.open = with_attr(&self.t.open, k, &v.to_string()) }
@@ -226,7 +229,7 @@ fn blank(c: &Cell) -> Cell {
 
 impl Hwpx {
     /// 문단을 품은 가장 안쪽 표: (자리, 표, 그 문단이 든 칸)
-    fn table_of(&self, id: u32) -> Res<Option<(Place, Node, usize)>> {
+    pub(super) fn table_of(&self, id: u32) -> Res<Option<(Place, Node, usize)>> {
         let (sec, at) = (id >> SEC, self.place(id)?);
         let t = self.text(sec);
         let Some(p) = places(t, "tbl")?.into_iter().rfind(|p| p.a < at.a && at.b <= p.b) else { return Ok(None) };
@@ -244,7 +247,7 @@ impl Hwpx {
         Err(ODD.into())
     }
     /// 표 안의 첫 문단
-    fn inner(&self, sec: u32, p: Place) -> Res<u32> {
+    pub(super) fn inner(&self, sec: u32, p: Place) -> Res<u32> {
         self.list(sec).iter().position(|q| q.a > p.a).map(|i| sec << SEC | i as u32).ok_or(ODD.into())
     }
 
@@ -322,16 +325,8 @@ impl Hwpx {
         let pre = p.pre();
         let wide = self.room(id)?[0] - 566.0;
         let each = (wide / cols as f64).floor().max(300.0);
-        let (edge, body) = { let h = self.head()?; (h.solid()?, h.style("0")) };
-        let of = |k: &str| body.as_ref().and_then(|s| s.a(k)).unwrap_or("0".into());
-        let four = |name: &str, x: u32, y: u32| format!("<{pre}{name} left=\"{x}\" right=\"{x}\" top=\"{y}\" bottom=\"{y}\"/>");
-        let cell = |r: usize, c: usize| format!(
-            "<{pre}tc name=\"\" header=\"0\" hasMargin=\"0\" protect=\"0\" editable=\"0\" dirty=\"0\" borderFillIDRef=\"{edge}\"><{pre}subList id=\"\" textDirection=\"HORIZONTAL\" lineWrap=\"BREAK\" vertAlign=\"CENTER\" linkListIDRef=\"0\" linkListNextIDRef=\"0\" textWidth=\"0\" textHeight=\"0\" hasTextRef=\"0\" hasNumRef=\"0\"><{pre}p id=\"0\" paraPrIDRef=\"{}\" styleIDRef=\"0\" pageBreak=\"0\" columnBreak=\"0\" merged=\"0\"><{pre}run charPrIDRef=\"{}\"/></{pre}p></{pre}subList><{pre}cellAddr colAddr=\"{c}\" rowAddr=\"{r}\"/><{pre}cellSpan colSpan=\"1\" rowSpan=\"1\"/><{pre}cellSz width=\"{each}\" height=\"1282\"/>{}</{pre}tc>",
-            of("paraPrIDRef"), of("charPrIDRef"), four("cellMargin", 510, 141));
-        let lines: String = (0..rows).map(|r| format!("<{pre}tr>{}</{pre}tr>", (0..cols).map(|c| cell(r, c)).collect::<String>())).collect();
-        let t = node(&format!(
-            "<{pre}tbl id=\"{}\" zOrder=\"0\" numberingType=\"TABLE\" textWrap=\"TOP_AND_BOTTOM\" textFlow=\"BOTH_SIDES\" lock=\"0\" dropcapstyle=\"None\" pageBreak=\"CELL\" repeatHeader=\"1\" rowCnt=\"{rows}\" colCnt=\"{cols}\" cellSpacing=\"0\" borderFillIDRef=\"{edge}\" noAdjust=\"0\"><{pre}sz width=\"{}\" widthRelTo=\"ABSOLUTE\" height=\"{}\" heightRelTo=\"ABSOLUTE\" protect=\"0\"/><{pre}pos treatAsChar=\"1\" affectLSpacing=\"0\" flowWithText=\"1\" allowOverlap=\"0\" holdAnchorAndSO=\"0\" vertRelTo=\"PARA\" horzRelTo=\"PARA\" vertAlign=\"TOP\" horzAlign=\"LEFT\" vertOffset=\"0\" horzOffset=\"0\"/>{}{}{lines}</{pre}tbl>",
-            some_id(), each * cols as f64, 1282 * rows, four("outMargin", 283, 283), four("inMargin", 510, 141)));
+        let cells = (0..rows * cols).map(|i| Seat { at: [i / cols, i % cols], span: [1, 1], fill: None, body: vec![] }).collect();
+        let t = self.sheet(&pre, rows, &vec![each; cols], cells)?;
         // 글의 처음이나 빈 문단에서는 그 앞에, 글 가운데에서는 문단을 나눠 사이에 넣는다. 표 뒤에는 늘 문단이 있다.
         let (mut a, b) = self.divide(p, off)?;
         // 표를 담은 문단에는 글머리 기호를 두지 않는다.
@@ -355,6 +350,28 @@ impl Hwpx {
         };
         self.swap(sec, at.a, at.b, new);
         Ok([(no, 0); 2])
+    }
+
+    /// 가는 실선 표. 본문이 없는 칸에는 빈 문단을 둔다.
+    pub(super) fn sheet(&mut self, pre: &str, rows: usize, cols: &[f64], cells: Vec<Seat>) -> Res<Node> {
+        let (edge, body) = { let h = self.head()?; (h.solid()?, h.style("0")) };
+        let of = |k: &str| body.as_ref().and_then(|s| s.a(k)).unwrap_or("0".into());
+        let four = |name: &str, x: u32, y: u32| format!("<{pre}{name} left=\"{x}\" right=\"{x}\" top=\"{y}\" bottom=\"{y}\"/>");
+        let mut lines: Vec<Node> = (0..rows).map(|_| node(&format!("<{pre}tr></{pre}tr>"))).collect();
+        for Seat { at: [r, c], span: [tall, wide], fill, body } in cells {
+            let look = match fill { Some(f) => self.head()?.dyed(&edge, [None; 4], Some(Some(&f)))?, None => edge.clone() };
+            let w = cols[c..c + wide].iter().sum::<f64>();
+            let mut cell = node(&format!(
+                "<{pre}tc name=\"\" header=\"0\" hasMargin=\"0\" protect=\"0\" editable=\"0\" dirty=\"0\" borderFillIDRef=\"{look}\"><{pre}subList id=\"\" textDirection=\"HORIZONTAL\" lineWrap=\"BREAK\" vertAlign=\"CENTER\" linkListIDRef=\"0\" linkListNextIDRef=\"0\" textWidth=\"0\" textHeight=\"0\" hasTextRef=\"0\" hasNumRef=\"0\"></{pre}subList><{pre}cellAddr colAddr=\"{c}\" rowAddr=\"{r}\"/><{pre}cellSpan colSpan=\"{wide}\" rowSpan=\"{tall}\"/><{pre}cellSz width=\"{w}\" height=\"{}\"/>{}</{pre}tc>",
+                1282 * tall, four("cellMargin", 510, 141)));
+            cell.kids[0].kids = if body.is_empty() { vec![node(&format!("<{pre}p id=\"0\" paraPrIDRef=\"{}\" styleIDRef=\"0\" pageBreak=\"0\" columnBreak=\"0\" merged=\"0\"><{pre}run charPrIDRef=\"{}\"/></{pre}p>", of("paraPrIDRef"), of("charPrIDRef")))] } else { body };
+            lines[r].kids.push(cell);
+        }
+        let mut t = node(&format!(
+            "<{pre}tbl id=\"{}\" zOrder=\"0\" numberingType=\"TABLE\" textWrap=\"TOP_AND_BOTTOM\" textFlow=\"BOTH_SIDES\" lock=\"0\" dropcapstyle=\"None\" pageBreak=\"CELL\" repeatHeader=\"1\" rowCnt=\"{rows}\" colCnt=\"{}\" cellSpacing=\"0\" borderFillIDRef=\"{edge}\" noAdjust=\"0\"><{pre}sz width=\"{}\" widthRelTo=\"ABSOLUTE\" height=\"{}\" heightRelTo=\"ABSOLUTE\" protect=\"0\"/><{pre}pos treatAsChar=\"1\" affectLSpacing=\"0\" flowWithText=\"1\" allowOverlap=\"0\" holdAnchorAndSO=\"0\" vertRelTo=\"PARA\" horzRelTo=\"PARA\" vertAlign=\"TOP\" horzAlign=\"LEFT\" vertOffset=\"0\" horzOffset=\"0\"/>{}{}</{pre}tbl>",
+            some_id(), cols.len(), cols.iter().sum::<f64>(), 1282 * rows, four("outMargin", 283, 283), four("inMargin", 510, 141)));
+        t.kids.extend(lines);
+        Ok(t)
     }
 
     /// 문단이 놓인 칸이나 단의 글 너비와, 쪽의 글 높이
@@ -381,7 +398,7 @@ impl Hwpx {
 
 impl Head {
     /// `base`에서 변(왼쪽, 오른쪽, 위, 아래)과 배경만 바꾼 테두리의 번호. 배경의 안쪽이 None이면 뺀다.
-    fn dyed(&mut self, base: &str, side: [Option<&str>; 4], fill: Option<Option<&str>>) -> Res<String> {
+    pub(super) fn dyed(&mut self, base: &str, side: [Option<&str>; 4], fill: Option<Option<&str>>) -> Res<String> {
         let core = prefix(&self.root()?.open.clone(), "/core").unwrap_or("hc:".into());
         let mut b = match self.find("borderFills", base)? { Some(b) => b, None => { let id = self.solid()?; let mut b = self.find("borderFills", &id)?.ok_or(ODD)?; for k in &mut b.kids { if k.name().ends_with("Border") { k.open = with_attr(&k.open, "type", "NONE") } } b } };
         let pre = b.pre();

@@ -22,7 +22,7 @@ pub(super) struct Pen {
     date: String,
 }
 impl Pen {
-    fn tag(&mut self, pre: &str, name: &str) -> Node {
+    pub(super) fn tag(&mut self, pre: &str, name: &str) -> Node {
         self.id += 1;
         node(&format!("<{pre}{name} {pre}id=\"{}\" {pre}author=\"{ME}\" {pre}date=\"{}\"/>", self.id - 1, self.date))
     }
@@ -31,8 +31,8 @@ impl Pen {
 fn change(n: &str) -> bool { matches!(n, "ins" | "del" | "moveFrom" | "moveTo") }
 fn mine(n: &Node, name: &str) -> bool { n.name() == name && n.a("author").as_deref() == Some(ME) }
 /// 문단 끝을 넣거나 지웠다는 표시
-fn ends(p: &Node) -> impl Iterator<Item = &Node> { p.c("pPr").and_then(|q| q.c("rPr")).into_iter().flat_map(|r| &r.kids).filter(|k| change(k.name())) }
-fn set_end(p: &mut Node, new: Vec<Node>) {
+pub(super) fn ends(p: &Node) -> impl Iterator<Item = &Node> { p.c("pPr").and_then(|q| q.c("rPr")).into_iter().flat_map(|r| &r.kids).filter(|k| change(k.name())) }
+pub(super) fn set_end(p: &mut Node, new: Vec<Node>) {
     let pre = p.pre();
     if new.is_empty() && ends(p).next().is_none() { return }
     let q = look::ppr(p);
@@ -83,6 +83,25 @@ pub(super) fn inserted(p: &mut Node, a: u32, b: u32, pen: &mut Pen) {
         let at = i + new.clone().position(|k| k.name() == "r").unwrap_or(0);
         up.kids.splice(i..i, new);
         wrap(p, &[&k.path[..n - 1], &[at]].concat(), "ins", pen);
+    }
+}
+
+/// 붙이는 것을 모두 넣은 것으로 표시한다. 표는 줄째로 남긴다.
+/// shortcut: `r`이 아닌 필드와 수식은 표시하지 않아 되돌려도 남는다. 지울 때처럼 막아야 하면 여기서 살핀다.
+pub(super) fn fresh(n: &mut Node, cell: bool, pen: &mut Pen) {
+    match n.name() {
+        "p" => {
+            let (c, pre) = (n.count(), n.pre());
+            inserted(n, 0, c, pen);
+            if !cell { set_end(n, vec![pen.tag(&pre, "ins")]) }
+        }
+        "tr" => {
+            let pre = n.pre();
+            if n.c("trPr").is_none() { let i = n.kids.iter().position(|k| k.name() == "tc").unwrap_or(0); n.kids.insert(i, node(&format!("<{pre}trPr></{pre}trPr>"))) }
+            n.c_mut("trPr").unwrap().hold().push(pen.tag(&pre, "ins"));
+            n.kids.iter_mut().for_each(|k| fresh(k, true, pen));
+        }
+        _ => n.kids.iter_mut().for_each(|k| fresh(k, cell, pen)),
     }
 }
 

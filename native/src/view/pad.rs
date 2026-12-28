@@ -385,7 +385,7 @@ impl View {
         ];
         if self.is_pad() {
             l.push(Cmd::new("잘라내기", "Ctrl+X", act(me, |s, _, cx| s.cut_text(cx))).of("고치기").off(!some));
-            l.push(Cmd::new("붙여넣기", "Ctrl+V", act(me, |s, _, cx| s.paste_text(cx))).of("고치기").off(!on));
+            l.push(Cmd::new("붙여넣기", "Ctrl+V", act(me, |s, _, cx| s.paste_text(true, cx))).of("고치기").off(!on));
         }
         if self.is_pad() && self.is_md() {
             let md = |name: &'static str, key: &'static str, f: fn(&mut View, &mut Context<View>)| Cmd::new(name, key, act(me, move |s, _, cx| f(s, cx))).of("Markdown").off(!on);
