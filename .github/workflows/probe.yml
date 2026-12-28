@@ -1,0 +1,31 @@
+# 잠깐 쓰는 확인: 디스크 이미지가 왜 열리지 않는지 본다. 알아내면 지운다.
+name: Probe
+on:
+  push:
+    branches: [claude/focused-cori-c4uvou]
+    paths: [.github/workflows/probe.yml]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: macos-15
+    timeout-minutes: 8
+    steps:
+      - run: |
+          try() { # 이름 폴더 이미지이름
+            d="$2"; mkdir -p "$d/src/BetterMS.app/Contents/MacOS" "$d/got/disk"; echo new > "$d/src/BetterMS.app/Contents/MacOS/x"
+            hdiutil create -quiet -volname BetterMS -srcfolder "$d/src" "$d/got/a.dmg"; echo "[$1] create $?"
+            hdiutil attach -nobrowse -readonly -mountpoint "$d/got/disk" "$d/got/a.dmg" < /dev/null; echo "[$1] attach $?"
+            ls "$d/got/disk"; hdiutil detach -force "$d/got/disk"; echo "[$1] detach $?"
+          }
+          T=$(python3 -c 'import tempfile; print(tempfile.gettempdir())'); echo "$T"
+          try ascii "$T/probe-a"
+          try space "$T/probe b"
+          try hangul "$T/probe-받은 것"
+          try private "/private$T/probe-c"
+          try support "$HOME/Library/Application Support/probe"
+          d="$T/probe-a/got"; echo x > "$d/b.dmg"
+          hdiutil attach -nobrowse -readonly -mountpoint "$d/disk" "$d/b.dmg" < /dev/null; echo "[bad] attach $?"
+          hdiutil attach -nobrowse -readonly -mountpoint "$d/disk" "$d/a.dmg" < /dev/null; echo "[after bad] attach $?"
+          hdiutil detach -force "$d/disk"
+          hdiutil attach -quiet -nobrowse -readonly -mountpoint "$d/disk" "$d/a.dmg" < /dev/null; echo "[quiet] attach $?"
