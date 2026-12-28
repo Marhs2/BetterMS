@@ -1,4 +1,4 @@
-# 네이티브 버전(native/)을 맥에서 빌드하고 확인한다. 맥 러너는 사용 시간이 10배로 계산되므로, 커밋 메시지에 "맥"이 있을 때와 릴리즈할 때만 돈다.
+# 네이티브 버전(native/)을 맥에서 빌드하고 확인한다.
 name: Mac
 
 on:
@@ -16,7 +16,6 @@ concurrency:
 
 jobs:
   build:
-    if: github.event_name != 'push' || startsWith(github.ref, 'refs/tags/') || contains(github.event.head_commit.message, '맥')
     # metal 컴파일러가 Xcode에 들어 있는 마지막 이미지다.
     runs-on: macos-15
     timeout-minutes: 60
