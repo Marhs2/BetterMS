@@ -41,13 +41,13 @@ def watch(_):
         time.sleep(0.3)
         for f in (2, 4):
             ctypes.windll.user32.mouse_event(f, 0, 0, 0, 0)
-        shots = []
-        # 소리 장치가 없으면 Windows가 장치를 찾느라 2초쯤 늦게 시작한다.
-        for _ in range(30):
+        far = lambda a, b: sum(ImageStat.Stat(ImageChops.difference(a.convert("RGB"), b.convert("RGB"))).mean) / 3
+        shots, steps = [], []
+        # 소리 장치가 없거나 처음 재생할 때는 몇 초 늦게 시작한다. 6초를 보고, 덜 움직였으면 15초까지 더 본다.
+        while len(shots) < 30 or (len(shots) < 75 and sum(s > 0.05 for s in steps) < 6):
             time.sleep(0.2)
             shots.append(ImageGrab.grab(box))
-        far = lambda a, b: sum(ImageStat.Stat(ImageChops.difference(a.convert("RGB"), b.convert("RGB"))).mean) / 3
-        steps = [far(a, b) for a, b in zip(shots, shots[1:])]
+            steps += [far(*shots[-2:])] if len(shots) > 1 else []
         moved[name] = sum(s > 0.05 for s in steps)
         ImageGrab.grab().save(f"{OUT}/play-{name}.png")
         print(f"재생: {name} 처음 그림과 다른 정도 {far(still, shots[2]):.1f}, 0.2초마다 바뀐 정도 {' '.join(f'{s:.2f}' for s in steps)}", flush=True)
