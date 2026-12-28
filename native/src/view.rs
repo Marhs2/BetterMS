@@ -1,6 +1,7 @@
 //! 문서 하나를 보여 주는 화면. 탭마다 하나씩 있다.
 
 mod book;
+mod clip;
 mod edit;
 mod extra;
 mod figure;

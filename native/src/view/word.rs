@@ -359,7 +359,7 @@ impl View {
         true
     }
     /// 표의 여러 칸을 골랐으면 그 칸들만 고치게 한다. 글의 차례로는 고르지 않은 칸도 사이에 든다.
-    fn boxed(&self, body: &mut Value) -> bool {
+    pub(super) fn boxed(&self, body: &mut Value) -> bool {
         let (Some(d), Some(c)) = (&self.pages, &self.edit.caret) else { return false };
         if body["table"].is_object() || body["at"] != json!(sorted(c.pick)) { return false }
         let [Some(a), Some(b)] = sorted(c.pick).map(|p| d.byte(p)) else { return false };
@@ -433,8 +433,9 @@ impl View {
         if self.edit.caret.is_none() && !self.edit.picked.l.is_empty() { return self.copy_shapes(cx) }
         if self.copy_still(cx) { return }
         let ([a, b], Some(d)) = (self.picked_text(), &self.pages) else { return };
-        // shortcut: 글만 옮긴다. 서식까지 붙이려면 엔진이 조각을 내주어야 한다.
-        if a < b { cx.write_to_clipboard(ClipboardItem::new_string(d.copy(a, b))) }
+        if a >= b { return }
+        let (html, mark) = self.fragment(a, b).unzip();
+        crate::os::copy(d.copy(a, b), html, mark, cx);
     }
     fn cut_text(&mut self, cx: &mut Context<Self>) {
         if self.edit.caret.is_none() && !self.edit.picked.l.is_empty() { self.copy_shapes(cx); self.shapes(json!({ "do": "del" }), cx); return }
@@ -442,13 +443,14 @@ impl View {
         self.copy_text(cx);
         self.erase(at, false, cx);
     }
-    fn paste_text(&mut self, cx: &mut Context<Self>) {
-        if self.is_deck() && self.paste_shapes(cx) { return }
+    fn paste_text(&mut self, plain: bool, cx: &mut Context<Self>) {
+        if self.is_deck() && !plain && self.paste_shapes(cx) { return }
         let c = cx.read_from_clipboard();
         if !self.writing() { return cx.emit(note("붙여 넣을 곳을 먼저 눌러 주세요")) }
+        if !plain && self.paste_rich(c.as_ref(), cx) { return }
         // 표나 글을 복사하면 글과 함께 그 모습의 그림도 담는 프로그램이 있다.
         let Some(t) = c.as_ref().and_then(|c| c.text()).filter(|t| !t.is_empty()) else {
-            if !c.is_some_and(|c| !self.is_deck() && self.paste_photos(&c, cx)) { cx.emit(note("붙여 넣을 것이 없습니다")) }
+            if !c.is_some_and(|c| !plain && !self.is_deck() && self.paste_photos(&c, cx)) { cx.emit(note("붙여 넣을 것이 없습니다")) }
             return;
         };
         self.insert_text(&t.replace("\r\n", "\n").replace('\r', "\n"), cx);
@@ -519,7 +521,8 @@ impl View {
             Cmd::new("되돌리기", "Ctrl+Z", act(me, |s, _, cx| s.undo_word(false, cx))).of("고치기").off(self.edit.steps[0] == 0),
             Cmd::new("다시 하기", redo, act(me, |s, _, cx| s.undo_word(true, cx))).of("고치기").off(self.edit.steps[1] == 0),
             Cmd::new("잘라내기", "Ctrl+X", act(me, |s, _, cx| s.cut_text(cx))).of("고치기").off(!some),
-            Cmd::new("붙여넣기", "Ctrl+V", act(me, |s, _, cx| s.paste_text(cx))).of("고치기").off(!on && !deck),
+            Cmd::new("붙여넣기", "Ctrl+V", act(me, |s, _, cx| s.paste_text(false, cx))).of("고치기").off(!on && !deck),
+            Cmd::new("글만 붙여넣기", "Ctrl+Shift+V", act(me, |s, _, cx| s.paste_text(true, cx))).of("고치기").off(!on),
             Cmd::new("그림 넣기", "", act(me, |s, w, cx| s.ask_photo(w, cx))).of("고치기").off(!on),
             Cmd::new("쪽 나누기", "", act(me, |s, _, cx| s.insert_text("\u{c}", cx))).of("고치기").off(!on),
             look("굵게", "Ctrl+B", json!({ "b": !w.bold })).on(w.bold), look("기울임꼴", "Ctrl+I", json!({ "i": !w.italic })).on(w.italic), look("밑줄", "Ctrl+U", json!({ "u": !w.under })).on(w.under), look("취소선", "", json!({ "strike": !w.strike })).on(w.strike),
@@ -568,7 +571,7 @@ impl View {
         if let Some((at, tail)) = d.aim(self.sight(), p).filter(|(at, _)| !(a..b).contains(at) && !self.edit.stale) { self.text = [at, at]; self.aimed(tail, cx) }
         let me = cx.entity();
         let all = self.word_commands(&me);
-        let mut l: Vec<Cmd> = all.iter().filter(|c| ["잘라내기", "붙여넣기"].contains(&&*c.name)).cloned().collect();
+        let mut l: Vec<Cmd> = all.iter().filter(|c| ["잘라내기", "붙여넣기", "글만 붙여넣기"].contains(&&*c.name)).cloned().collect();
         l.insert(1, Cmd::new("복사", "Ctrl+C", act(&me, |s, _, cx| s.copy_text(cx))).off(self.text[0] == self.text[1]));
         l.push(Cmd::line());
         l.extend(self.link_menu(&all));
