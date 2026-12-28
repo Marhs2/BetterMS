@@ -11,21 +11,13 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 8
     steps:
+      - uses: actions/checkout@v4
       - run: |
+          mkdir -p "$RUNNER_TEMP/p/src"; cd "$RUNNER_TEMP/p"
+          cp "$GITHUB_WORKSPACE/native/src/update.rs" src/; cp "$GITHUB_WORKSPACE/native/update.pem" .
+          printf '[package]\nname = "p"\nversion = "0.4.1"\nedition = "2021"\n[dependencies]\nserde_json = "1"\nsha2 = "0.11"\np256 = { version = "0.14", default-features = false, features = ["ecdsa", "pem"] }\n' > Cargo.toml
+          printf '#![allow(dead_code)]\nmod update;\nmod recent { pub fn file() -> Option<std::path::PathBuf> { None } }\nfn main() {}\n' > src/main.rs
+          cargo test --no-run
           set +e
-          d=$(python3 -c 'import tempfile; print(tempfile.gettempdir())')/swap; g="$d/got"; mkdir -p "$g/disk" "$d/inst"
-          mk() { mkdir -p "$1/Contents/MacOS"; echo '<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>a.b</string><key>CFBundleExecutable</key><string>x</string></dict></plist>' > "$1/Contents/Info.plist"; printf new > "$1/Contents/MacOS/x"; codesign --force --sign - "$1"; echo "sign $?"; }
-          mk "$d/src/BetterMS.app"
-          hdiutil create -quiet -volname BetterMS -srcfolder "$d/src" "$g/a.dmg"; echo "create $?"
-          printf x > "$g/b.dmg"
-          for f in b a a; do
-            hdiutil attach -quiet -nobrowse -readonly -mountpoint "$g/disk" "$g/$f.dmg" < /dev/null; echo "$f quiet attach $?"
-            ls "$g/disk"
-            rm -rf "$d/inst/.BetterMS-new.app"
-            ditto "$g/disk/BetterMS.app" "$d/inst/.BetterMS-new.app"; echo "ditto $?"
-            codesign --verify --strict "$d/inst/.BetterMS-new.app"; echo "verify $?"
-            codesign --verify --strict -vvv "$d/inst/.BetterMS-new.app"
-            hdiutil detach -quiet -force "$g/disk"; echo "detach $?"
-          done
-          hdiutil attach -nobrowse -readonly -mountpoint "$g/disk" "$g/a.dmg" < /dev/null; echo "loud attach $?"
+          for i in 1 2 3; do cargo test swaps 2>&1 | grep -E "^test |panicked|called|assert" -A3; done
           true
