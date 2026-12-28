@@ -345,9 +345,10 @@ fn put_para(n: &Node, level: u16, last: bool, kin: &Kin, out: &mut Vec<u8>) -> R
     let mut ctrls = vec![];
     let mut add = |text: &mut Vec<u16>, u: &[u16]| { if u[0] < 32 { mask |= 1 << u[0] } text.extend(u) };
     for r in n.kids.iter().filter(|k| k.name() == "run") {
-        // 비어 버린 run은 자리가 없다.
-        runs.pop_if(|r| r.0 == text.len() as u32);
-        runs.push((text.len() as u32, num(r, "charPrIDRef").unwrap_or(0.0) as u32));
+        let now = (text.len() as u32, num(r, "charPrIDRef").unwrap_or(0.0) as u32);
+        // 비어 버린 run은 적지 않는다. 같은 것을 거듭 적은 것은 한글이 적은 문서에도 있다.
+        runs.pop_if(|r| r.0 == now.0 && r.1 != now.1);
+        runs.push(now);
         for k in &r.kids {
             if k.name() != "t" {
                 let k = if k.name() == "ctrl" { k.kids.first().ok_or(ODD)? } else { k };
@@ -548,7 +549,7 @@ fn put_picture(k: &Node, level: u16, kin: &Kin, out: &mut Vec<u8>) -> Res<()> {
     Ok(())
 }
 
-/// 미리 보기에 적을 글. 표의 칸은 꺾쇠로 싼다.
+/// 미리 보기에 적을 글. 표의 칸과 글상자는 꺾쇠로 싼다.
 pub(super) fn text(list: &[Rec], o: &mut Vec<u16>) {
     for (r, kids) in split(list).filter(|r| r.0.tag == PARA) {
         if o.len() > 1022 { return }
@@ -557,31 +558,42 @@ pub(super) fn text(list: &[Rec], o: &mut Vec<u16>) {
     }
 }
 fn words(r: &Rec, kids: &[Rec], o: &mut Vec<u16>) {
-    let t = kids.iter().find(|k| k.tag == TEXT && k.level == r.level + 1).map_or(&[][..], |k| k.data);
-    let (mut skip, mut tables) = (0, split(kids).filter(|k| k.0.tag == CTRL && k.0.data.starts_with(b" lbt")));
-    for (i, u) in units(t).enumerate() {
-        if i < skip { continue }
-        if wide(u) { skip = i + 8 }
-        let is_table = || t.get(i * 2 + 2..i * 2 + 6) == Some(b" lbt");
+    let t: Vec<u16> = units(kids.iter().find(|k| k.tag == TEXT && k.level == r.level + 1).map_or(&[], |k| k.data)).collect();
+    let mut boxes = split(kids).filter(|k| k.0.tag == CTRL && kind(&id_of(k.0.data)).0 == 11);
+    let mut i = 0;
+    while let Some(&u) = t.get(i) {
+        i += if wide(u) { 8 } else { 1 };
         match u {
             9 => o.push(9),
             30 | 31 => o.push(32),
             32.. => o.push(u),
-            11 if is_table() => {
-                let Some((_, kids)) = tables.next() else { continue };
-                let mut row = None;
-                let from = kids.iter().position(|k| k.tag == TABLE).unwrap_or(kids.len());
-                for (k, sub) in split(&kids[from..]) {
-                    if o.len() > 1022 { return }
-                    if k.tag == LIST {
-                        if row.is_some() { o.push('>' as u16); if row != Some(u16_at(k.data, 10)) { o.extend([13, 10]) } }
-                        row = Some(u16_at(k.data, 10));
-                        o.push('<' as u16);
-                    } else if k.tag == PARA { words(k, sub, o) }
-                }
-                if row.is_some() { o.push('>' as u16) }
+            11 => if let Some((c, kids)) = boxes.next() {
+                // 표의 제목은 빼고, 줄마다 줄을 바꾼다.
+                let table = kids.iter().position(|k| k.tag == TABLE).filter(|_| id_of(c.data) == *b"tbl ");
+                cells(&kids[table.unwrap_or(0)..], table.is_some(), o);
             }
             _ => {}
         }
     }
+}
+fn cells(list: &[Rec], table: bool, o: &mut Vec<u16>) {
+    let (mut row, mut first) = (None, true);
+    for (k, sub) in split(list) {
+        if o.len() > 1022 { return }
+        match k.tag {
+            LIST => {
+                let now = if table { u16_at(k.data, 10) } else { 0 };
+                if row.is_some() { o.push('>' as u16) }
+                if row.is_some_and(|r| r != now) { o.extend([13, 10]) }
+                o.push('<' as u16);
+                (row, first) = (Some(now), true);
+            }
+            PARA => {
+                if !std::mem::take(&mut first) { o.push(32) }
+                words(k, sub, o);
+            }
+            _ => cells(sub, table, o),
+        }
+    }
+    if row.is_some() { o.push('>' as u16) }
 }

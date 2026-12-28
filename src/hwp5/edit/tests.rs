@@ -204,7 +204,7 @@ fn tidy(h: &Hwp) {
             }
             assert!(mask == m && ctrls <= kids.iter().filter(|k| k.tag == 71).count(), "{path} {i} {mask:x} {m:x}");
             let runs8: Vec<(u32, u32)> = find(68).chunks_exact(8).map(|b| (Cur(b).u32(), Cur(&b[4..]).u32())).collect();
-            assert!(runs as usize == runs8.len() && runs8[0].0 == 0 && runs8.windows(2).all(|w| w[0].0 < w[1].0) && runs8.iter().all(|r| r.1 < count(9)), "{path} {i} {runs8:?}");
+            assert!(runs as usize == runs8.len() && runs8[0].0 == 0 && runs8.windows(2).all(|w| w[0].0 < w[1].0 || w[0] == w[1]) && runs8.iter().all(|r| r.1 < count(9)), "{path} {i} {runs8:?}");
             assert!(marks as usize == find(70).len() / 12 && (shape as u32) < count(13) && (style as u32) < count(14));
             assert!(kids.iter().map(|k| k.tag).filter(|t| (67..72).contains(t)).collect::<Vec<_>>().is_sorted());
         }
@@ -282,6 +282,8 @@ fn what_cannot_be_edited_stays() {
     let (mut h, _) = load(&o.write(&[("BodyText/Section0".into(), deflate(&t).unwrap())])).unwrap();
     assert!(h.edit(&json!({ "at": [[3, 5], [3, 14]], "text": "" })).unwrap_err().contains("메모") && h.media.new.is_empty());
     h.edit(&json!({ "at": [[3, 0], [3, 0]], "text": "가" })).unwrap();
+    let see: Vec<u16> = units(&Ole::open(h.bytes().unwrap()).unwrap().read("PrvText").unwrap()).collect();
+    assert!(String::from_utf16(&see).unwrap().starts_with("업무 보고서\r\n이 문서는 시험 문서입니다. 😀 <가나> & 다라\r\n가자세한 것은 누리집에 있습니다.\r\n<구분><비고>\r\n<가><나><다>\r\n<라><><마>\r\n\r\n각주가 있고탭\t뒤\r\n"));
     // 고친 것이 없으면 바이트까지 그대로다.
     let b = sample();
     let (h, _) = load(&b).unwrap();
