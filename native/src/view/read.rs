@@ -55,6 +55,10 @@ pub struct Read {
     tip: Option<(Range<u32>, Point<Pixels>, Option<String>, Task<()>)>,
 }
 
+impl Read {
+    pub(super) fn show_memos(&mut self) { (self.memo, self.shut) = (None, false) }
+}
+
 enum List { Heads, Thumbs }
 
 fn note(key: &str, text: impl Into<String>) -> Say { Say::Note(Note::new(key, text)) }
@@ -123,7 +127,7 @@ impl View {
 
     // ── 보는 방식 ──
 
-    fn set_way(&mut self, way: Way, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn set_way(&mut self, way: Way, window: &mut Window, cx: &mut Context<Self>) {
         self.read.keep = self.anchor().map(|a| (a, way.read != self.read.way.read));
         (self.read.way, self.read.edit, self.read.tip) = (way, None, None);
         // 파일을 다시 읽으면 고치던 것이 사라진다.
@@ -328,8 +332,8 @@ impl View {
             let small = |s: String, c: u32| div().text_size(px(12.0)).text_color(rgba(c)).child(s);
             Some(div().id(("memo", i as usize)).role(gpui::Role::Button).aria_label(format!("메모 {}", n + 1)).flex().flex_col().px(px(10.0)).py(px(8.0)).mb(px(6.0)).rounded(px(9.0)).border_1().border_color(rgba(if on { t.mark } else { t.line })).hover(|s| s.bg(rgba(t.ink & !0xff | 0x0f)))
                 .child(div().flex().gap(px(8.0)).child(small(format!("메모 {}", n + 1), t.mark)).children(m.done.then(|| small("해결됨".into(), t.ink2))))
-                .children(self.thread(&[said(m)]))
-                .children((!m.replies.is_empty()).then(|| div().mt(px(6.0)).pl(px(10.0)).border_l_2().border_color(rgba(t.line)).children(self.thread(&m.replies.iter().map(said).collect::<Vec<_>>()))))
+                .children(self.thread(&[said(m)])).children(self.memo_tools(m, true, cx))
+                .children((!m.replies.is_empty()).then(|| div().mt(px(6.0)).pl(px(10.0)).border_l_2().border_color(rgba(t.line)).children(m.replies.iter().map(|r| div().children(self.thread(&[said(r)])).children(self.memo_tools(r, false, cx))).collect::<Vec<_>>())))
                 .children(lost.then(|| small("메모가 붙은 글이 문서에 없습니다.".into(), t.ink2)))
                 .on_click(cx.listener(move |s, _, _, cx| s.pick_memo(i, cx))).into_any_element())
         }).collect();
