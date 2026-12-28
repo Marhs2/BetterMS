@@ -4,6 +4,11 @@ version = "0.2.1"
 edition = "2021"
 description = "Word · Excel · PowerPoint · 한글 문서를 한 창에서 보는 Windows 뷰어"
 
+[features]
+default = ["ui"]
+# 웹 화면 파일을 실행 파일에 담는다. 화면을 따로 그리는 native/는 끈다.
+ui = []
+
 [dependencies]
 aes = "0.8"
 compact_str = "0.10.0"

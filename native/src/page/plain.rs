@@ -371,4 +371,7 @@ mod tests {
         assert_eq!((r.lines, l.len(), l.concat().len()), (1, 3, 10_000));
         assert_eq!(rows("", Look::default()).1, [""]);
     }
+
+    #[test]
+    fn leaves_the_web_screen_out() { assert_eq!(betterms::handle("/app.js", b"").status, 404) }
 }

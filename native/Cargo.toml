@@ -6,7 +6,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
-betterms = { path = ".." }
+betterms = { path = "..", default-features = false }
 gpui = "0.3.0"
 # PDF 그리개. 순수 Rust이고 WebView2의 PDFium처럼 따로 넣을 DLL이 없다.
 hayro = "0.10"

@@ -88,7 +88,7 @@ fn reply(mime: &'static str, body: impl Into<Vec<u8>>) -> Reply {
 /// 실행 파일에 담긴 화면 파일들.
 macro_rules! ui {
     ($path:expr; $($name:literal)*) => {
-        match $path { $(concat!("/", $name) => Some(include_bytes!(concat!("../ui/", $name)).as_slice()),)* _ => None }
+        match $path { $(#[cfg(feature = "ui")] concat!("/", $name) => Some(include_bytes!(concat!("../ui/", $name)).as_slice()),)* _ => None }
     };
 }
 
@@ -97,7 +97,7 @@ pub fn handle(path: &str, body: &[u8]) -> Reply {
         "/" => "/index.html",
         p => p,
     };
-    let file = ui!(path; "index.html" "app.css" "doc.css" "book.css" "show.css" "plain.css" "app.js" "base.js" "frame.js" "word.js" "deck.js" "show.js" "aside.html" "aside.js" "aside.css" "book.js" "plain.js" "text.js" "md.js" "find.js" "print.js" "start.js" "panels.js" "match.js" "pretendard.woff2" "hwp.ttf");
+    let file: Option<&[u8]> = ui!(path; "index.html" "app.css" "doc.css" "book.css" "show.css" "plain.css" "app.js" "base.js" "frame.js" "word.js" "deck.js" "show.js" "aside.html" "aside.js" "aside.css" "book.js" "plain.js" "text.js" "md.js" "find.js" "print.js" "start.js" "panels.js" "match.js" "pretendard.woff2" "hwp.ttf");
     if let Some(b) = file {
         let mime = match path.rsplit('.').next() {
             Some("html") => "text/html; charset=utf-8",
