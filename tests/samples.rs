@@ -126,6 +126,22 @@ fn bad_files_become_messages() {
 }
 
 #[test]
+fn old_formats_open_but_are_not_overwritten() {
+    for (name, kind) in [("옛 매출.xls", "book"), ("옛 보고서.doc", "pages"), ("옛 발표.ppt", "slides")] {
+        let v = open(name);
+        assert_eq!(v["type"], kind, "{name} {}", v["error"]);
+        let path = std::env::temp_dir().join(format!("betterms-{}-{name}", std::process::id()));
+        let no = call("/api/save", json!({ "id": v["id"], "path": path }));
+        assert!(no["error"].as_str().is_some_and(|e| e.contains("새 형식")) && !path.exists(), "{no}");
+        // 꺼지기 전에 적어 두는 것은 그 이름으로 된다.
+        let kept = call("/api/save", json!({ "id": v["id"], "path": path, "copy": true }));
+        assert!(kept["error"].is_null() && std::fs::read(&path).unwrap().starts_with(b"PK"), "{kept}");
+        assert_eq!(call("/api/open", json!({ "path": path }))["type"], kind);
+        std::fs::remove_file(&path).unwrap();
+    }
+}
+
+#[test]
 fn unknown_text_opens() {
     let v = open("make.py");
     assert_eq!((v["type"].as_str(), v["kind"].as_str()), (Some("text"), Some("text")), "{v}");

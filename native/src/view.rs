@@ -324,6 +324,8 @@ impl View {
     }
     /// 한 번도 저장하지 않은 새 문서인지
     pub fn fresh(&self) -> bool { new_path(&self.path) }
+    /// 옛 형식(.doc .xls .ppt)이면 (그 확장자, 저장할 새 확장자)
+    pub fn dated(&self) -> Option<(String, &'static str)> { let ext = Path::new(&self.path).extension()?.to_string_lossy().to_lowercase(); let new = betterms::modern(&ext)?; Some((ext, new)) }
     pub fn ready(&self) -> bool { self.sheet.is_some() || self.pages.is_some() }
 
     /// 다음에 열 때 돌아올 자리. 정리한 모양이나 끝부분에서 보던 자리는 파일을 처음 연 모습에서는 맞지 않는다.

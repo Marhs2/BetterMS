@@ -99,7 +99,7 @@ impl View {
         (self.read.jotted, self.read.jot) = (text, Some((self.edit.turn, at)));
     }
     /// 되돌리기는 문서의 것을 쓴다.
-    fn pad_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn note_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let (k, m) = (e.keystroke.key.as_str(), e.keystroke.modifiers);
         match k {
             "z" | "y" if ctrl(m) => { let again = k == "y" || m.shift; if self.edit.steps[again as usize] > 0 { self.undo_word(again, cx) } }
@@ -126,7 +126,7 @@ impl View {
         let talk = &d.talk[at];
         let text = if let Some(p) = &pad {
             let empty = p.update(cx, |f, _| { f.ink = t.ink; f.text.is_empty() });
-            Some(div().relative().children(empty.then(|| div().absolute().left_0().top_0().text_color(rgba(t.ink2)).child("여기에 발표자 노트를 적으세요"))).child(p.clone()).on_key_down(cx.listener(Self::pad_key)))
+            Some(div().relative().children(empty.then(|| div().absolute().left_0().top_0().text_color(rgba(t.ink2)).child("여기에 발표자 노트를 적으세요"))).child(p.clone()).on_key_down(cx.listener(Self::note_key)))
         } else if !talk.notes.is_empty() { Some(div().child(talk.notes.clone())) } else { talk.comments.is_empty().then(|| div().text_color(rgba(t.ink2)).child("이 슬라이드에는 노트가 없습니다")) };
         let step = |id: &'static str, name: &'static str, by: f32| self.button(id, if by < 0.0 { "가−" } else { "가+" }).aria_label(name).on_click(cx.listener(move |_, _, _, cx| { crate::prefs::change(cx, |p| p.notes[1] = (p.notes[1] + by).clamp(12.0, 40.0)); cx.notify() }));
         let said = talk.comments.iter().map(|c| div().mt(px(8.0)).pt(px(4.0)).border_t_1().border_color(rgba(t.line)).when(c.re, |d| d.ml(px(20.0))).children(self.thread(&[sheet::Said(Some(c.who.clone()), c.when.as_deref().map(read::when), c.text.clone())])));

@@ -438,6 +438,10 @@ impl View {
         self.flush(window, cx);
         if self.fresh() { return self.save_as(then, window, cx) }
         if !self.unsaved(cx) { return match then { Some(f) => window.defer(cx, move |w, cx| f(w, cx)), None => cx.emit(note("바뀐 것이 없습니다")) } }
+        if let Some((old, new)) = self.dated() {
+            let go = act(&cx.entity(), move |s, w, cx| s.save_as(then.clone(), w, cx));
+            return cx.emit(Say::Sure("새 형식으로 저장합니다".into(), format!("옛 형식(.{old})으로는 저장하지 않습니다. 새 형식(.{new}) 파일을 따로 만들고 원래 파일은 그대로 둡니다."), vec![Cmd::new("저장할 곳 고르기", "", go)]));
+        }
         self.store(self.path.clone(), false, false, then, window, cx);
     }
     fn store(&mut self, path: String, force: bool, utf8: bool, then: Option<Act>, window: &mut Window, cx: &mut Context<Self>) {
@@ -456,9 +460,11 @@ impl View {
         self.stop_pen(cx);
         if self.sighted() && !self.settled() { let then = std::cell::Cell::new(then); return self.later(cx, move |s, w, cx| s.save_as(then.take(), w, cx)) }
         self.flush(window, cx);
-        let old = Path::new(&self.path).to_path_buf();
+        let mut old = Path::new(&self.path).to_path_buf();
+        // 옛 형식은 이름만 새것으로 바꿔 권한다.
+        if let Some((_, new)) = self.dated() { old.set_extension(new); }
         let dir = if self.fresh() { papers() } else { old.parent().unwrap_or(Path::new("")).into() };
-        let ask = cx.prompt_for_new_path(&dir, Some(&self.name));
+        let ask = cx.prompt_for_new_path(&dir, old.file_name().and_then(|n| n.to_str()));
         cx.spawn_in(window, async move |me, cx| {
             let Ok(Ok(Some(mut p))) = ask.await else { return };
             let _ = me.update_in(cx, |s, w, cx| {
@@ -466,6 +472,7 @@ impl View {
                 let ext = |p: &Path| p.extension().map(|e| e.to_string_lossy().to_lowercase());
                 let own = s.is_text() && ext(&p).is_some_and(|e| betterms::EXTENSIONS.contains(&e.as_str()) && betterms::kind(&e) == "text");
                 if ext(&p) != ext(&old) && !own {
+                    if s.dated().is_some_and(|d| Some(d.0) == ext(&p)) { p.set_extension(""); }
                     p = format!("{}.{}", p.to_string_lossy(), ext(&old).unwrap_or_default()).into();
                     if p.exists() { return cx.emit(note(format!("같은 이름의 파일이 있어 저장하지 않았습니다: {}", p.file_name().unwrap_or_default().to_string_lossy()))) }
                 }
