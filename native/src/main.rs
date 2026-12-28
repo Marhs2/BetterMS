@@ -5,6 +5,7 @@ mod art;
 mod clip;
 mod cmd;
 mod desk;
+mod draft;
 mod field;
 mod find;
 mod folder;
@@ -32,6 +33,7 @@ mod view;
 use gpui::{div, prelude::*, px, rgba, size, Animation, AnimationExt, App, Bounds, Context, Div, DragMoveEvent, Entity, EntityId, ExternalPaths, FontWeight, MouseButton, MouseDownEvent, PathPromptOptions, ScrollHandle, SharedString, Task, TitlebarOptions, Window, WindowBounds, WindowControlArea, WindowOptions};
 use cmd::{Note, MAC};
 use desk::{Veil, Watch};
+use draft::{Draft, Drafts};
 use folder::Folder;
 use grid::{Theme, FONT};
 use home::{Go, Home};
@@ -105,7 +107,30 @@ impl Shell {
         let paths = if paths.is_empty() && cx.global::<Prefs>().restore { s.home.read(cx).again().to_vec() } else { paths };
         if paths.is_empty() { s.show(None, window, cx) } else { s.open(paths, window, cx) }
         if cx.global::<Prefs>().folder && s.at.is_some() { s.folder(window, cx) }
+        s.offer(window, cx);
         s
+    }
+
+    /// 지난번에 저장하지 못하고 꺼졌으면 되살릴지 묻는다. 고르지 않고 닫으면 다음에 다시 묻는다.
+    fn offer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let l = cx.try_global::<Drafts>().map_or(vec![], |d| d.left());
+        if l.is_empty() { return }
+        let names: Vec<_> = l.iter().map(|d| format!("{} ({})", view::name_of(&d.path).0, recent::when(d.t, &recent::now()).1)).collect();
+        let (a, b) = (l.clone(), l);
+        let back = cmd::act(&cx.entity(), move |s: &mut Shell, w, cx| s.revive(&a, w, cx));
+        let drop: cmd::Act = std::rc::Rc::new(move |_, _| for d in &b { draft::remove(&d.file) });
+        self.panel(over::Kind::Sure(format!("프로그램이 갑자기 꺼지기 전에 고치던 문서입니다: {}. 되살린 뒤 확인하고 저장해 주세요.", names.join(", ")), vec![cmd::Cmd::new("되살리기", "", back), cmd::Cmd::new("버리기", "", drop)]), "저장하지 못한 내용이 있습니다", "", window, cx);
+    }
+    fn revive(&mut self, l: &[Draft], window: &mut Window, cx: &mut Context<Self>) {
+        for d in l {
+            // 저장된 모습으로 열려 있던 탭은 되살린 것으로 바꾼다.
+            let old = self.tabs.iter().position(|v| { let v = v.read(cx); v.path == d.path && !v.unsaved(cx) });
+            let v = self.add_as(d.path.clone(), Some(d.clone()), self.home.read(cx).place(&d.path), window, cx);
+            match old { Some(i) => { self.tabs[i].read(cx).rest(window); self.tabs[i] = v } None => self.tabs.push(v) }
+        }
+        let last = l.last().and_then(|d| self.tabs.iter().rposition(|v| v.read(cx).path == d.path));
+        self.keep(cx);
+        self.show(last, window, cx);
     }
 
     /// 닫히기 전에 적어 둘 것을 적는다.
@@ -135,7 +160,10 @@ impl Shell {
 
     fn add(&self, path: String, window: &mut Window, cx: &mut Context<Self>) -> Entity<View> {
         let back = self.home.read(cx).place(&path);
-        let v = cx.new(|cx| View::new(path, back, self.dark, window, cx));
+        self.add_as(path, None, back, window, cx)
+    }
+    fn add_as(&self, path: String, from: Option<Draft>, back: Option<recent::Place>, window: &mut Window, cx: &mut Context<Self>) -> Entity<View> {
+        let v = cx.new(|cx| View::with(path, from, back, self.dark, window, cx));
         cx.subscribe_in(&v, window, |s, v, e: &Say, w, cx| match e {
             Say::Ready => { let v = v.read(cx); let (p, peek) = (v.path.clone(), v.peek); if !peek { s.home.update(cx, |h, _| h.remember(&p)); s.keep(cx) } s.replay(w, cx); cx.notify() }
             Say::Menu(at, l) => s.doc_menu(l.clone(), *at, w, cx),
@@ -388,6 +416,7 @@ fn main() {
             ..Default::default()
         };
         cx.set_global(p);
+        if let Some(d) = recent::file().and_then(|f| Drafts::at(f.with_file_name("drafts"))) { cx.set_global(d) }
         #[cfg(target_os = "macos")]
         menus(cx);
         let window = cx.open_window(options, |window, cx| cx.new(|cx| Shell::new(args, window, cx)));
@@ -395,7 +424,11 @@ fn main() {
         cx.spawn(async move |cx| {
             let Ok(window) = window.await else { return };
             // 창을 닫지 않고 끝내는 길도 있다: 맥의 ⌘Q와 Dock의 종료.
-            cx.update(|cx| cx.on_app_quit(move |cx| { let _ = window.update(cx, |s, w, cx| s.leave(w, cx)); async {} }).detach());
+            cx.update(|cx| cx.on_app_quit(move |cx| { let _ = window.update(cx, |s, w, cx| {
+                s.leave(w, cx);
+                // 묻지 못하고 끝나는 길이라 저장하지 않은 것을 적어 둔다.
+                for v in &s.tabs { if let Some(work) = v.update(cx, |v, cx| v.keep_draft(cx)) { work() } }
+            }); async {} }).detach());
             // 다른 스레드가 받은 문서를 이쪽으로 옮긴다.
             let later = std::sync::Arc::new(std::sync::Mutex::new(later));
             loop {

@@ -133,11 +133,13 @@ pub fn handle(path: &str, body: &[u8]) -> Reply {
         "/api/undo" => api(body, |v| on_doc(&v, |b| b.turn(v["again"] == true), |t| t.turn(v["again"] == true), |w| w.turn(v["again"] == true), |d| d.turn(v["again"] == true), |h| h.turn(v["again"] == true))),
         "/api/pages" => api(body, pages),
         "/api/save" => api(body, |v| {
-            let book = |b: &mut xlsx::Book| { let o = save(&v, || b.bytes().map(Ok))?; if !o["stamp"].is_null() { b.saved() } Ok(o) };
-            let table = |t: &mut xlsx::Table| { let o = save(&v, || t.bytes(v["utf8"] == true))?; if !o["stamp"].is_null() { t.saved(Path::new(v["path"].as_str().unwrap_or(""))) } Ok(o) };
-            let word = |w: &mut docx::Word| { let o = save(&v, || w.bytes().map(Ok))?; if !o["stamp"].is_null() { w.saved() } Ok(o) };
-            let deck = |d: &mut pptx::Deck| { let o = save(&v, || d.bytes().map(Ok))?; if !o["stamp"].is_null() { d.saved() } Ok(o) };
-            let hwpx = |h: &mut hwpx::Hwpx| { let o = save(&v, || h.bytes().map(Ok))?; if !o["stamp"].is_null() { h.saved() } Ok(o) };
+            // 따로 적어 두는 것은 저장한 것으로 치지 않는다.
+            let kept = |o: &Value| !o["stamp"].is_null() && v["copy"] != true;
+            let book = |b: &mut xlsx::Book| { let o = save(&v, || b.bytes().map(Ok))?; if kept(&o) { b.saved() } Ok(o) };
+            let table = |t: &mut xlsx::Table| { let o = save(&v, || if v["copy"] == true { t.copy() } else { t.bytes(v["utf8"] == true) })?; if kept(&o) { t.saved(Path::new(v["path"].as_str().unwrap_or(""))) } Ok(o) };
+            let word = |w: &mut docx::Word| { let o = save(&v, || w.bytes().map(Ok))?; if kept(&o) { w.saved() } Ok(o) };
+            let deck = |d: &mut pptx::Deck| { let o = save(&v, || d.bytes().map(Ok))?; if kept(&o) { d.saved() } Ok(o) };
+            let hwpx = |h: &mut hwpx::Hwpx| { let o = save(&v, || h.bytes().map(Ok))?; if kept(&o) { h.saved() } Ok(o) };
             on_doc(&v, book, table, word, deck, hwpx)
         }),
         "/api/more" => api(body, |v| match store().docs.get(&(v["id"].as_u64().unwrap_or(0) as u32)).cloned().as_deref() {
@@ -364,9 +366,12 @@ fn sheet(v: Value) -> Res<String> {
     }
 }
 
+/// `from`: 저장하지 못하고 꺼져 따로 적어 둔 내용. 이름과 저장할 곳은 `path`다.
 fn open(v: &Value) -> Res<Value> {
     let path = v["path"].as_str().unwrap_or("");
     let p = Path::new(path);
+    let from = v["from"].as_str().map(Path::new);
+    let src = from.unwrap_or(p);
     let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let ext = ext_of(p);
     if matches!(ext.as_str(), "doc" | "xls" | "ppt") {
@@ -390,12 +395,22 @@ fn open(v: &Value) -> Res<Value> {
             (Doc::Text(t), o)
         }
         _ if matches!(ext.as_str(), "csv" | "tsv") => {
-            std::fs::File::open(p).map_err(why)?;
-            (Doc::Table(Mutex::new(xlsx::Table::new(p.into()))), xlsx::csv_meta(&name))
+            std::fs::File::open(src).map_err(why)?;
+            (Doc::Table(Mutex::new(xlsx::Table::new(src.into()))), xlsx::csv_meta(&name))
         }
         // 다 읽고 바로 닫는다. 파일을 잡아 두지 않으므로 다른 프로그램이 계속 저장할 수 있다.
-        _ => load(id, std::fs::read(p).map_err(why)?, &ext, v)?,
+        _ => load(id, std::fs::read(src).map_err(why)?, &ext, v)?,
     };
+    if from.is_some() {
+        match &doc {
+            Doc::Book(b) => b.write().unwrap_or_else(|e| e.into_inner()).edit.lose(),
+            Doc::Table(t) => t.lock().unwrap_or_else(|e| e.into_inner()).lose(),
+            Doc::Word(w) => w.write().unwrap_or_else(|e| e.into_inner()).past.lose(),
+            Doc::Deck(d) => d.write().unwrap_or_else(|e| e.into_inner()).past.lose(),
+            Doc::Hwpx(h) => h.write().unwrap_or_else(|e| e.into_inner()).past.lose(),
+            _ => {}
+        }
+    }
     match &doc {
         Doc::Book(b) => o["info"] = json!(info(&read(b).pkg)),
         Doc::Word(w) => o["info"] = json!(info(&read(w).pkg)),

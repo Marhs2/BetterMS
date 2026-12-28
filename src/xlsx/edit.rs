@@ -36,6 +36,10 @@ impl State {
     pub fn new() -> State {
         State { saved: Some(0), ..State::default() }
     }
+    /// 다 되돌려도 파일과 같지 않다.
+    pub fn lose(&mut self) {
+        self.saved = None;
+    }
 }
 
 /// 되돌릴 때 갈아 끼울 것

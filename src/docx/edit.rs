@@ -18,7 +18,7 @@ pub struct Word {
     paras: Option<Vec<Place>>,
     /// 고칠 수 없는 까닭
     lock: Option<&'static str>,
-    past: Past,
+    pub past: Past,
 }
 
 impl Word {

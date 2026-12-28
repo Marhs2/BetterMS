@@ -354,6 +354,7 @@ impl View {
         } else if v["at"].is_object() { self.landed_shapes(&v["at"], cx) }
         self.edit.follow = true;
         self.relay(cx);
+        self.watch_over(cx);
         true
     }
     /// 고른 것을 `text`로 바꾼다.
@@ -633,6 +634,31 @@ pub(in crate::view) mod tests {
                 assert!(n > 200);
             });
         }
+    }
+
+    #[gpui::test]
+    fn unsaved_text_survives_a_crash(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("betterms-kept-word-{}", std::process::id()));
+        cx.set_global(crate::draft::Drafts::at(dir.clone()).unwrap());
+        let left = |cx: &mut VisualTestContext| { cx.executor().advance_clock(Duration::from_secs(16)); cx.run_until_parked(); cx.read(|cx| cx.global::<crate::draft::Drafts>().left()) };
+        for f in ["보고서.docx", "공문.hwpx"] {
+            let (v, path, cx) = open("crash", f, cx);
+            let p = long(&v, cx);
+            put(&v, [p, 0], cx);
+            cx.simulate_input("가나");
+            let l = left(cx);
+            assert_eq!((l.len(), &l[0].path), (1, &path), "{f}");
+            let d = l[0].clone();
+            let (b, cx) = cx.add_window_view(|w, cx| View::with(path.clone(), Some(d), None, false, w, cx));
+            cx.run_until_parked();
+            assert!(line(&b, p, cx).starts_with("가나"), "{f}");
+            assert!(b.read_with(cx, |v, cx| v.unsaved(cx)));
+            // 되돌려 원래대로가 되면 적어 둔 것도 없앤다.
+            v.update_in(cx, |v, w, cx| v.focus.focus(w, cx));
+            v.update(cx, |v, cx| v.write("/api/undo", json!({}), cx));
+            assert!(left(cx).is_empty(), "{f}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[gpui::test]

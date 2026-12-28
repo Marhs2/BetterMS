@@ -85,6 +85,10 @@ impl Past {
     pub fn dirty(&self) -> bool {
         self.saved != Some(self.undo.len())
     }
+    /// 다 되돌려도 파일과 같지 않다.
+    pub fn lose(&mut self) {
+        self.saved = None;
+    }
     pub fn saved(&mut self) {
         self.saved = Some(self.undo.len());
     }

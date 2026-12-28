@@ -11,6 +11,8 @@ pub struct Table {
     seen: Option<(u64, u64)>,
     /// 처음 고칠 때 만든다. 보기만 하는 큰 파일은 메모리에 남기지 않는다.
     grid: Option<Grid>,
+    /// 저장하지 못한 것을 되살린 것이다.
+    lost: bool,
 }
 
 struct Grid {
@@ -298,7 +300,7 @@ impl Grid {
 
 impl Table {
     pub fn new(path: PathBuf) -> Table {
-        Table { path, seen: None, grid: None }
+        Table { path, seen: None, grid: None, lost: false }
     }
     pub fn sheet(&mut self, enc: Option<&str>, sep: Option<u8>) -> Res<String> {
         if let Some(g) = &self.grid {
@@ -314,7 +316,9 @@ impl Table {
             if self.seen.is_some() && self.seen != crate::stamp(&self.path) {
                 return Err("파일이 그사이에 바뀌었습니다. 다시 읽은 뒤에 고쳐 주세요.".into());
             }
-            self.grid = Some(Grid::read(&bytes, ask["csv"][0].as_str(), ask["csv"][1].as_str().and_then(|s| s.bytes().next()))?);
+            let mut g = Grid::read(&bytes, ask["csv"][0].as_str(), ask["csv"][1].as_str().and_then(|s| s.bytes().next()))?;
+            if self.lost { g.saved = None }
+            self.grid = Some(g);
         }
         self.grid.as_mut().expect("방금 만들었다").edit(ask)
     }
@@ -331,7 +335,22 @@ impl Table {
         }
         Ok(encode(g.enc, g.bom, &text).map_err(|c| (c, g.enc.name())))
     }
+    /// 다 되돌려도 파일과 같지 않다.
+    pub fn lose(&mut self) {
+        self.lost = true;
+    }
+    /// 따로 적어 둘 바이트. 적을 수 없는 글자가 있어도 인코딩은 바꾸지 않는다.
+    pub fn copy(&mut self) -> Res<Result<Vec<u8>, (char, &'static str)>> {
+        let was = self.grid.as_ref().map(|g| (g.enc, g.bom));
+        let Ok(b) = self.bytes(false)? else {
+            let b = self.bytes(true);
+            if let (Some(g), Some(w)) = (&mut self.grid, was) { (g.enc, g.bom) = w }
+            return b;
+        };
+        Ok(Ok(b))
+    }
     pub fn saved(&mut self, path: &std::path::Path) {
+        self.lost = false;
         (self.path, self.seen) = (path.into(), crate::stamp(path));
         if let Some(g) = &mut self.grid { g.saved = Some(g.undo.len()) }
     }

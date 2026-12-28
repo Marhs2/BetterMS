@@ -180,6 +180,35 @@ impl View {
     /// 고친 것을 버리기로 했다. 파일을 새로 읽었을 때도 부른다.
     pub fn forsake(&mut self, cx: &mut Context<Self>) {
         self.edit = Edit { turn: self.edit.turn + 1, ..Edit::new(&self.focus, cx) };
+        self.unguard();
+    }
+
+    // ── 따로 적어 두기 ──
+
+    /// 저장했거나 버려서 따로 적어 둔 것이 필요 없다.
+    fn unguard(&mut self) {
+        (self.guard, self.from) = (None, None);
+        if let Some(s) = self.slot.take() { s.end() }
+    }
+    /// 저장하지 않은 것이 있으면 조금 뒤에 따로 적는다. 오래 걸리는 문서는 그만큼 드물게 적는다.
+    pub(super) fn watch_over(&mut self, cx: &mut Context<Self>) {
+        if !self.edit.real { return self.unguard() }
+        if self.guard.is_some() || self.slot.is_none() && cx.try_global::<Drafts>().is_none() { return }
+        let wait = (self.slow * 20).max(Duration::from_secs(15));
+        self.guard = Some(cx.spawn(async move |me, cx| {
+            cx.background_executor().timer(wait).await;
+            let Ok(Some((turn, work))) = me.update(cx, |s, cx| Some((s.edit.turn, s.keep_draft(cx)?))) else { return };
+            let t = std::time::Instant::now();
+            cx.background_spawn(async move { work() }).await;
+            let _ = me.update(cx, |s, cx| { (s.guard, s.slow) = (None, t.elapsed()); if s.edit.turn != turn { s.watch_over(cx) } });
+        }));
+    }
+    /// 지금 모습을 적을 일
+    pub fn keep_draft(&mut self, cx: &gpui::App) -> Option<impl FnOnce() + Send + 'static> {
+        let id = self.meta.as_ref().map(|m| m.id).or(self.pages.as_ref().map(|d| d.id)).filter(|_| self.edit.real)?;
+        if self.slot.is_none() { self.slot = Some(cx.try_global::<Drafts>()?.slot(&self.path)) }
+        let (slot, path, stamp) = (self.slot.clone()?, self.path.clone(), self.about.stamp);
+        Some(move || slot.write(id, &path, stamp))
     }
 
     // ── 적기 ──
@@ -549,6 +578,7 @@ impl View {
             }
             (Job::Turn(_), Err(e)) => cx.emit(note(e)),
         }
+        self.watch_over(cx);
         cx.notify();
     }
     /// 넣지 못한 글을 들고 그 칸으로 돌아간다.
@@ -706,6 +736,48 @@ mod tests {
     fn keys(cx: &mut VisualTestContext, k: &str) { cx.simulate_keystrokes(&if crate::cmd::MAC { k.replace("ctrl", "cmd") } else { k.into() }) }
     fn at(v: &Entity<View>, cx: &mut VisualTestContext, r: u32, c: u32) { v.update(cx, |v, cx| v.select(r, c, false, cx)); cx.run_until_parked() }
     fn text(v: &Entity<View>, cx: &mut VisualTestContext, r: u32, c: u32) -> String { cx.run_until_parked(); v.read_with(cx, |v, _| v.sheet.as_ref().unwrap().entry(r, c)) }
+
+    #[gpui::test]
+    fn unsaved_work_survives_a_crash(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("betterms-kept-{}", std::process::id()));
+        cx.set_global(Drafts::at(dir.clone()).unwrap());
+        let (v, path, cx) = open("crash", cx);
+        let left = |cx: &mut VisualTestContext| { cx.run_until_parked(); cx.read(|cx| cx.global::<Drafts>().left()) };
+        let wait = |cx: &mut VisualTestContext| { cx.executor().advance_clock(Duration::from_secs(16)); cx.run_until_parked() };
+        let write = |v: &Entity<View>, cx: &mut VisualTestContext, r, t: &str| { at(v, cx, r, 1); cx.simulate_input(t); cx.simulate_keystrokes("enter"); cx.run_until_parked() };
+        write(&v, cx, 1, "999");
+        assert!(left(cx).is_empty());
+        wait(cx);
+        write(&v, cx, 2, "888");
+        wait(cx);
+        let l = left(cx);
+        assert_eq!((l.len(), &l[0].path), (1, &path));
+        // 꺼졌다가 되살린다. 다 되돌려도 저장할 것이 있고, 파일이 그사이에 바뀌었으면 덮어쓰기 전에 묻는다.
+        let d = l[0].clone();
+        let (b, cx) = cx.add_window_view(|w, cx| View::with(d.path.clone(), Some(d), None, false, w, cx));
+        cx.run_until_parked();
+        b.update_in(cx, |v, w, cx| { v.focus.focus(w, cx); v.go_tab(1, w, cx) });
+        assert_eq!((text(&b, cx, 1, 1), text(&b, cx, 2, 1)), ("999".into(), "888".into()));
+        assert!(b.read_with(cx, |v, cx| v.unsaved(cx)));
+        write(&b, cx, 3, "777");
+        keys(cx, "ctrl-z");
+        cx.run_until_parked();
+        assert!(b.read_with(cx, |v, cx| v.unsaved(cx)));
+        b.update_in(cx, |v, w, cx| v.save(None, w, cx));
+        assert!(left(cx).is_empty());
+        assert!(b.read_with(cx, |v, cx| !v.unsaved(cx) && v.path == path));
+        // 버리면 적어 둔 것도 없앤다.
+        write(&b, cx, 1, "1");
+        wait(cx);
+        assert_eq!(left(cx).len(), 1);
+        b.update(cx, |v, cx| v.forsake(cx));
+        assert!(left(cx).is_empty());
+        let (c, cx) = cx.add_window_view(|w, cx| View::new(path.clone(), None, false, w, cx));
+        cx.run_until_parked();
+        c.update_in(cx, |v, w, cx| v.go_tab(1, w, cx));
+        assert_eq!(text(&c, cx, 1, 1), "999");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[gpui::test]
     fn types_undoes_and_saves(cx: &mut TestAppContext) {

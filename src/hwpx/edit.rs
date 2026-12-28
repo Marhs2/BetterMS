@@ -21,7 +21,7 @@ pub struct Hwpx {
     secs: Vec<Option<Vec<Place>>>,
     /// 글자·문단 모양의 목록. 고치는 동안에만 펼쳐 둔다.
     head: Option<Head>,
-    past: Past,
+    pub past: Past,
 }
 
 impl Hwpx {

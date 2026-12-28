@@ -22,9 +22,11 @@ use crate::paper::{self, Shot, Sight};
 use crate::prefs::{Prefs, Tone};
 use crate::print::{self, What};
 use crate::recent::Place;
+use crate::draft::{Draft, Drafts, Slot};
 use crate::sheet::{self, col_name, Meta, Sheet};
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -50,14 +52,14 @@ pub struct Ask { encoding: Option<&'static str>, /** 큰 파일의 끝부분 */ 
 /// 글자가 깨져 보일 때 고르는 것
 const ENCODINGS: [(&str, &str); 9] = [("UTF-8", "유니코드 (UTF-8)"), ("EUC-KR", "한국어 (CP949, EUC-KR)"), ("UTF-16LE", "유니코드 (UTF-16 LE)"), ("UTF-16BE", "유니코드 (UTF-16 BE)"), ("Shift_JIS", "일본어 (Shift_JIS)"), ("EUC-JP", "일본어 (EUC-JP)"), ("gb18030", "중국어 간체 (GB18030)"), ("Big5", "중국어 번체 (Big5)"), ("windows-1252", "서유럽 (Windows-1252)")];
 
-pub fn load(path: &str, maker: Maker) -> Result<Opened, String> { read(path, None, "", &Ask::default(), &Default::default(), maker).map(|r| r.0) }
+pub fn load(path: &str, maker: Maker) -> Result<Opened, String> { read(path, None, None, "", &Ask::default(), &Default::default(), maker).map(|r| r.0) }
 
 /// `tab`: 처음 보일 시트의 이름
-fn read(path: &str, pass: Option<String>, tab: &str, ask: &Ask, csv: &[String; 2], maker: Maker) -> Result<(Opened, About), String> {
+fn read(path: &str, from: Option<&Path>, pass: Option<String>, tab: &str, ask: &Ask, csv: &[String; 2], maker: Maker) -> Result<(Opened, About), String> {
     #[derive(serde::Deserialize)]
     struct Head { id: u64, kind: Option<String>, r#type: String, #[serde(default)] torn: bool }
     let mut v = serde_json::to_value(ask).map_err(|e| e.to_string())?;
-    (v["path"], v["password"], v["seats"]) = (path.into(), pass.into(), true.into());
+    (v["path"], v["from"], v["password"], v["seats"]) = (path.into(), serde_json::json!(from), pass.into(), true.into());
     let body = sheet::ask("/api/open", v)?;
     let h: Head = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
     let about = serde_json::from_slice(&body).unwrap_or_default();
@@ -117,6 +119,12 @@ pub struct View {
     tone: Tone,
     pub focus: FocusHandle,
     pub path: String,
+    /// 저장하지 못하고 꺼져 되살린 내용. 저장하면 없어진다.
+    from: Option<Draft>,
+    /// 저장하지 않은 것을 따로 적어 두는 자리와, 적으려고 기다리는 일, 지난번에 적는 데 걸린 시간
+    slot: Option<Slot>,
+    guard: Option<Task<()>>,
+    slow: Duration,
     pub name: String,
     pub kind: &'static str,
     /// 폴더를 넘겨 보는 미리 보기 탭
@@ -254,12 +262,14 @@ pub fn button(t: Theme, id: impl Into<gpui::ElementId>, label: impl Into<SharedS
 
 impl View {
     /// `back`: 보던 자리
-    pub fn new(path: String, back: Option<Place>, dark: bool, window: &mut Window, cx: &mut Context<Self>) -> View {
+    pub fn new(path: String, back: Option<Place>, dark: bool, window: &mut Window, cx: &mut Context<Self>) -> View { View::with(path, None, back, dark, window, cx) }
+    /// `from`: 저장하지 못하고 꺼져 되살리는 내용
+    pub fn with(path: String, from: Option<Draft>, back: Option<Place>, dark: bool, window: &mut Window, cx: &mut Context<Self>) -> View {
         let (name, kind) = name_of(&path);
         let book = back.as_ref().map_or_else(Default::default, |b| book::Book::with(b));
         let focus = cx.focus_handle();
         let edit = edit::Edit::new(&focus, cx);
-        let mut v = View { dark, tools: cx.try_global::<Prefs>().is_none_or(|p| p.tools), tone: cx.try_global::<Prefs>().map_or(Tone::White, |p| p.tone), focus, edit, path, name, kind, peek: false, lost: false, told: false, share: 1.0, went: None, meta: None, sheet: None, pages: None, player: None, text: [0; 2], shots: Default::default(), tab: 0, wait: false, fail: None, about: About::default(), pass: None, ask: Ask::default(), fit: false, leap: false, reel: None, laying: (Look::default(), Task::ready(())), back, still: false, print: None, zoom: 1.0, scroll: [0.0; 2], goal: [0.0; 2], sel: [0; 4], ring: [0.0; 4], slide: 0.0, last: Instant::now(), drag: Drag::None, area: Bounds::default(), tally: vec![], book, read: Default::default(), find: None, hunt: Default::default(), hits: Default::default(), hit: 0, job: Task::ready(()), search: Task::ready(()) };
+        let mut v = View { dark, tools: cx.try_global::<Prefs>().is_none_or(|p| p.tools), tone: cx.try_global::<Prefs>().map_or(Tone::White, |p| p.tone), focus, edit, path, name, kind, slot: from.as_ref().map(|d| Slot::of(d.file.clone())), from, guard: None, slow: Duration::ZERO, peek: false, lost: false, told: false, share: 1.0, went: None, meta: None, sheet: None, pages: None, player: None, text: [0; 2], shots: Default::default(), tab: 0, wait: false, fail: None, about: About::default(), pass: None, ask: Ask::default(), fit: false, leap: false, reel: None, laying: (Look::default(), Task::ready(())), back, still: false, print: None, zoom: 1.0, scroll: [0.0; 2], goal: [0.0; 2], sel: [0; 4], ring: [0.0; 4], slide: 0.0, last: Instant::now(), drag: Drag::None, area: Bounds::default(), tally: vec![], book, read: Default::default(), find: None, hunt: Default::default(), hits: Default::default(), hit: 0, job: Task::ready(()), search: Task::ready(()) };
         v.open(window, cx);
         v
     }
@@ -461,6 +471,7 @@ impl View {
         self.edit.moving = true;
         if again { self.back = self.here(); self.leave() } else { (self.wait, self.fail) = (true, None) }
         let end = again && self.plain().is_some() && self.ended();
+        let from = self.from.as_ref().map(|d| d.file.clone());
         let (path, pass, ask, tab) = (self.path.clone(), self.pass.clone(), self.ask.clone(), self.back.as_ref().map(|b| b.tab.clone()).unwrap_or_default());
         let (ts, csv, way) = (cx.text_system().clone(), self.book.read.clone(), self.read.way);
         // 줄도 뒤에서 미리 나눠 온다. 폭이 짐작과 다르면 다시 나눈다.
@@ -470,7 +481,7 @@ impl View {
         let work = cx.background_spawn(async move {
             let mut maker = Maker::new(ts);
             maker.way = way;
-            let mut r = read(&path, pass, &tab, &ask, &csv, maker)?;
+            let mut r = read(&path, from.as_deref(), pass, &tab, &ask, &csv, maker)?;
             if let Opened::Pages(d) = &mut r.0 { if way.two && d.pdf.is_some() { d.stack(true) } if let Some(p) = &d.plain { p.set(Rows::new(&d.text, looks[!p.code as usize * 2 + p.tail() as usize], p.ts())) } }
             Ok::<_, String>(r)
         });
@@ -480,8 +491,10 @@ impl View {
             let _ = me.update_in(cx, |s, window, cx| {
                 match done {
                     Ok((doc, about)) => {
-                        s.forsake(cx);
+                        if s.from.is_none() { s.forsake(cx) }
                         (s.wait, s.fail, s.about, s.still) = (false, None, about, again);
+                        // 되살린 것은 아직 저장하지 않은 것이다. 그사이에 바뀐 파일을 덮어쓰지 않게 그때의 도장을 쓴다.
+                        if let Some(d) = &s.from { (s.about.stamp, s.edit.real, s.edit.moving) = (d.stamp, true, false) }
                         s.rest(window);
                         let mut back = s.back.take();
                         match doc {
@@ -1054,7 +1067,7 @@ impl View {
         let word = self.pages.as_ref().filter(|_| self.is_word() && (fresh.is_some() || self.edit.stale)).and_then(|d| d.open.clone());
         if way.marks { cx.emit(Say::Note(Note::new("print", "바뀐 곳과 메모 표시는 빼고 인쇄합니다"))) }
         // 인쇄 창은 닫을 때까지 스레드를 붙잡는다. 화면은 그동안에도 그려야 한다.
-        let work = cx.background_spawn(async move { if let Some(o) = word { what = What::Pages(Arc::new(now(o, Maker::new(ts.clone()))?)) } else if let Some((path, pass, ask)) = fresh { if let Opened::Pages(d) = read(&path, pass, "", &ask, &Default::default(), Maker::new(ts.clone()))?.0 { what = What::Pages(Arc::new(d)) } } let job = print::Job::with(name, what, ts, svg)?.hand(per); std::thread::spawn(move || print::run(&job, owner)).join().unwrap_or_else(|_| Err("인쇄하지 못했습니다".into())) });
+        let work = cx.background_spawn(async move { if let Some(o) = word { what = What::Pages(Arc::new(now(o, Maker::new(ts.clone()))?)) } else if let Some((path, pass, ask)) = fresh { if let Opened::Pages(d) = read(&path, None, pass, "", &ask, &Default::default(), Maker::new(ts.clone()))?.0 { what = What::Pages(Arc::new(d)) } } let job = print::Job::with(name, what, ts, svg)?.hand(per); std::thread::spawn(move || print::run(&job, owner)).join().unwrap_or_else(|_| Err("인쇄하지 못했습니다".into())) });
         cx.spawn(async move |me, cx| {
             let done = work.await;
             let _ = me.update(cx, |s, cx| { s.print = done.err().map(|e| (e, true)); cx.notify() });

@@ -30,7 +30,7 @@ pub struct Deck {
     main: String,
     /// 고칠 수 없는 까닭
     lock: Option<&'static str>,
-    past: Past,
+    pub past: Past,
     layouts: Vec<(String, String)>,
 }
 
