@@ -72,6 +72,8 @@ pub fn hide_mouse() {
 
 /// 글을 클립보드에 넣는다. `html`이 있으면 서식을 아는 앱(엑셀, 워드, 메일)은 그것을 붙인다.
 pub fn copy(text: String, html: Option<String>, cx: &App) {
+    // 시험의 붙여넣기는 GPUI의 가짜 클립보드를 읽는다.
+    let html = html.filter(|_| !cfg!(test));
     #[cfg(windows)]
     if let Some(h) = &html { if put(&text, &cf_html(h)).is_some() { return } }
     #[cfg(target_os = "macos")]
