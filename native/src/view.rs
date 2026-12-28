@@ -1158,7 +1158,7 @@ impl View {
 
     fn page_no(&self, d: &Doc) -> String {
         if let Some(p) = &d.photo { let [w, h] = p.size(); return format!("{} × {}", number(w as f64), number(h as f64)) }
-        if let Some(p) = &d.plain { let r = p.rows(); return if p.tail() { "끝부분".into() } else { format!("{} / {}{}줄", number(r.line(r.over(self.scroll[1] / self.zoom)) as f64 + 1.0), number(r.lines as f64), if p.facts.cut.is_some() { "+" } else { "" }) } }
+        if let Some(p) = &d.plain { let r = p.rows(); return if p.tail() { "끝부분".into() } else { format!("{} / {}{}줄", number(r.line(self.edit.caret.as_ref().map_or_else(|| r.over(self.scroll[1] / self.zoom), |c| p.row(self.text[1], c.tail))) as f64 + 1.0), number(r.lines as f64), if p.facts.cut.is_some() { "+" } else { "" }) } }
         if d.roll { return String::new() }
         let r = d.row(d.at(self.sight()));
         let n = format!("{}{} / {}", number(r.start as f64 + 1.0), if r.len() > 1 { format!("–{}", number(r.end as f64)) } else { String::new() }, number(d.pages.len() as f64));
