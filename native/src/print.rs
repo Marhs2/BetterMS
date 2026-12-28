@@ -332,7 +332,7 @@ mod tests {
     use super::*;
 
     fn job(name: &str, cx: &App) -> Job {
-        let ts = Arc::new(TextSystem::new(gpui_platform::bench_text_system()));
+        let ts = Arc::new(TextSystem::new(crate::grid::test_text()));
         let path = if std::path::Path::new(name).is_absolute() { name.into() } else { format!("{}/../tests/samples/{name}", env!("CARGO_MANIFEST_DIR")) };
         let what = match load(&path, crate::page::Maker::new(ts.clone())).unwrap() { Opened::Book(_, s) => What::Book(Arc::new(s)), Opened::Pages(d) => What::Pages(Arc::new(d)) };
         Job::with(name.into(), what, ts, cx.svg_renderer()).unwrap()
@@ -366,7 +366,7 @@ mod tests {
             assert!(s[0] > 500.0 && m[0].contains("지점"), "{s:?} {m:?}");
             // 표 옆의 차트도 찍고, 종이의 여백 밖으로는 나가지 않는다.
             let m = crate::sheet::meta(&crate::sheet::ask("/api/open", serde_json::json!({ "path": format!("{}/../tests/samples/매출.xlsx", env!("CARGO_MANIFEST_DIR")) })).unwrap()).unwrap();
-            let ts = Arc::new(TextSystem::new(gpui_platform::bench_text_system()));
+            let ts = Arc::new(TextSystem::new(crate::grid::test_text()));
             let mut s = Sheet::load(&m, 1, &Default::default()).unwrap();
             s.draw(crate::page::Maker::new(ts.clone()));
             let j = Job::with("분기".into(), What::Book(Arc::new(s)), ts, cx.svg_renderer()).unwrap();

@@ -7,7 +7,7 @@ use objc2::{AllocAnyThread, MainThreadMarker};
 use objc2_app_kit::{NSApplication, NSPaperOrientation, NSPrintInfo};
 use objc2_core_foundation::{CFData, CFMutableData, CFRange, CFRetained, CFString, CGAffineTransform, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{CGBitmapInfo, CGColorRenderingIntent, CGColorSpace, CGContext, CGDataConsumer, CGDataProvider, CGImage, CGImageAlphaInfo, CGImageByteOrderInfo, CGPDFContextClose, CGPDFContextCreate};
-use objc2_core_text::{CTFont, CTFontSymbolicTraits};
+use objc2_core_text::{CTFont, CTFontOrientation, CTFontSymbolicTraits};
 use objc2_foundation::{NSCopying, NSData, NSString};
 use objc2_pdf_kit::{PDFDocument, PDFPrintScalingMode};
 use std::path::Path;
@@ -57,6 +57,8 @@ fn pdf(job: &Job) -> Option<Vec<u8>> {
         CGContext::translate_ctm(Some(&c), 0.0, size[1] as f64);
         CGContext::scale_ctm(Some(&c), 1.0, -1.0);
         CGContext::save_g_state(Some(&c));
+        // 바로 앞에 찍은 글의 기준선과 끝
+        let mut last = [f32::NAN; 2];
         for m in &marks {
             match m {
                 Mark::Fill(q, k) => { ink(&c, *k); CGContext::fill_rect(Some(&c), rect(*q)) }
@@ -65,7 +67,7 @@ fn pdf(job: &Job) -> Option<Vec<u8>> {
                     CGContext::save_g_state(Some(&c));
                     if let Some(q) = q { CGContext::clip_to_rect(Some(&c), rect(*q)) }
                 }
-                Mark::Text(t) => { ink(&c, t.color); words(&c, t) }
+                Mark::Text(t) => { ink(&c, t.color); last = [t.y, words(&c, t, last)] }
                 Mark::Pic(..) => {}
             }
         }
@@ -87,7 +89,8 @@ fn image(b: Board) -> Option<CFRetained<CGImage>> {
     unsafe { CGImage::new(b.w, b.h, 8, 32, b.w * 4, Some(&*CGColorSpace::new_device_rgb()?), kind, Some(&from), null(), true, CGColorRenderingIntent::RenderingIntentDefault) }
 }
 
-fn words(c: &CGContext, t: &Text) {
+/// 글의 오른쪽 끝을 돌려준다.
+fn words(c: &CGContext, t: &Text, [y, end]: [f32; 2]) -> f32 {
     let mut want = CTFontSymbolicTraits(0);
     if t.font.weight.0 >= 600.0 { want |= CTFontSymbolicTraits::TraitBold }
     if t.font.style != gpui::FontStyle::Normal { want |= CTFontSymbolicTraits::TraitItalic }
@@ -96,8 +99,12 @@ fn words(c: &CGContext, t: &Text) {
     // 종이를 뒤집어 놓았으므로 글자는 다시 바로 세운다.
     CGContext::set_text_matrix(Some(c), CGAffineTransform { a: 1.0, b: 0.0, c: 0.0, d: -1.0, tx: 0.0, ty: 0.0 });
     let glyph = |f: &CTFont, s: &[u16]| { let mut g = [0u16; 2]; unsafe { f.glyphs_for_characters(NonNull::from(&s[0]), NonNull::from(&mut g[0]), s.len() as isize) }; g[0] };
+    let long = |f: &CTFont, g: u16| unsafe { f.advances_for_glyphs(CTFontOrientation::Horizontal, NonNull::from(&g), std::ptr::null_mut(), 1) };
     let draw = |f: &CTFont, g: &[u16], at: &[CGPoint]| if let (Some(a), Some(b)) = (g.first(), at.first()) { unsafe { f.draw_glyphs(NonNull::from(a), NonNull::from(b), g.len(), c) } };
     let (mut run, mut at) = (vec![], vec![]);
+    // 글은 낱말마다 따로 온다. 맥의 PDF 앱은 벌어진 자리를 빈칸으로 치지 않으므로, 복사할 때 붙지 않게 빈칸을 찍어 둔다.
+    if y == t.y && t.x - end > t.size * 0.12 { draw(&base, &[glyph(&base, &[32])], &[CGPoint { x: end as f64, y: -t.y as f64 }]) }
+    let mut wide = 0.0;
     for (k, x) in t.text.chars().zip(&t.at) {
         let (mut b, p) = ([0; 2], CGPoint { x: (t.x + x) as f64, y: -t.y as f64 });
         let s: &[u16] = k.encode_utf16(&mut b);
@@ -105,10 +112,13 @@ fn words(c: &CGContext, t: &Text) {
             // 이 글꼴에 없는 글자는 시스템이 고른 글꼴로 찍는다.
             0 if !k.is_whitespace() => {
                 let f = unsafe { base.for_string(&CFString::from_str(&k.to_string()), CFRange { location: 0, length: s.len() as isize }) };
-                draw(&f, &[glyph(&f, s)], &[p]);
+                let g = glyph(&f, s);
+                draw(&f, &[g], &[p]);
+                wide = long(&f, g);
             }
-            g => { run.push(g); at.push(p) }
+            g => { run.push(g); at.push(p); wide = long(&base, g) }
         }
     }
     draw(&base, &run, &at);
+    t.x + t.at.last().unwrap_or(&0.0) + wide as f32
 }

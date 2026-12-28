@@ -342,7 +342,7 @@ mod tests {
     use super::*;
 
     fn rows(text: &str, look: Look) -> (Rows, Vec<String>) {
-        let r = Rows::new(text, look, &Arc::new(TextSystem::new(gpui_platform::bench_text_system())));
+        let r = Rows::new(text, look, &Arc::new(TextSystem::new(crate::grid::test_text())));
         let l = (0..r.rows.len()).map(|i| text[r.span(text, i)].to_string()).collect();
         (r, l)
     }
@@ -357,7 +357,7 @@ mod tests {
         assert!(l.len() > 5 && l[2..l.len() - 1].concat() == text.split('\n').nth(2).unwrap(), "{l:?}");
         assert_eq!((r.start(3) as usize, r.line(r.row(r.start(2) + 60))), (text.len() - 3, 2));
         // 덧붙은 글은 처음부터 나눈 것과 같다.
-        let p = Plain::new(Facts::default(), Arc::new(TextSystem::new(gpui_platform::bench_text_system())));
+        let p = Plain::new(Facts::default(), Arc::new(TextSystem::new(crate::grid::test_text())));
         p.set(r);
         let more = format!("{text}에 이어 쓴다\n새 줄\n");
         p.grown(&more, text.len());

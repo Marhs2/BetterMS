@@ -680,7 +680,7 @@ mod tests {
     #[test]
     fn failures_say_why() {
         let sample = |n: &str| {
-            let ts = Arc::new(gpui::TextSystem::new(gpui_platform::bench_text_system()));
+            let ts = Arc::new(gpui::TextSystem::new(crate::grid::test_text()));
             crate::view::load(&format!("{}/../tests/samples/{n}", env!("CARGO_MANIFEST_DIR")), crate::page::Maker::new(ts)).err()
         };
         assert_eq!(sample("make.py"), None);

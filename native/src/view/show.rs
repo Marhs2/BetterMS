@@ -733,7 +733,7 @@ mod tests {
     use super::*;
 
     fn made(slides: serde_json::Value, cx: &mut gpui::TestAppContext) -> Entity<Show> {
-        let m = Maker::new(Arc::new(gpui::TextSystem::new(gpui_platform::bench_text_system())));
+        let m = Maker::new(Arc::new(gpui::TextSystem::new(crate::grid::test_text())));
         let d = m.slides(serde_json::json!({ "id": 0, "w": 400, "h": 300, "slides": slides }).to_string().into_bytes()).unwrap();
         cx.update(|cx| { cx.set_global(Prefs::default()); cx.new(|cx| Show::new(Arc::new(d), 0, false, cx)) })
     }

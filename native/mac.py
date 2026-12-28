@@ -1,8 +1,6 @@
 """맥 앱을 띄워 열기, 단축키, 복사, 인쇄, 끝내기를 확인한다. 맥 CI에서만 돌린다: python3 mac.py BetterMS.app
-화면은 내려받지 않아도 볼 수 있게 작은 JPEG을 base64로 로그에 적는다.
-준비: pip install pypdf"""
+화면은 내려받지 않아도 볼 수 있게 작은 JPEG을 base64로 로그에 적는다."""
 import base64, json, os, subprocess, sys, tempfile, time
-from pypdf import PdfReader
 
 SAMPLES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tests", "samples")
 DATA = os.path.expanduser("~/Library/Application Support/com.betterms.viewer")
@@ -37,14 +35,16 @@ def open_(*names):
 app = os.path.abspath(sys.argv[1])
 exe = os.path.join(app, "Contents/MacOS", NAME)
 with tempfile.TemporaryDirectory() as d:
-    for name, pages, words in (("매출.xlsx", 0, ["지점"]), ("보고서.docx", 5, ["2026년하반기운영보고", "2/5"]), ("공문.hwpx", 0, ["가람시도서관운영안내"]), ("발표.pptx", 5, []), ("보고서.pdf", 5, [])):
+    for name, pages, words in (("매출.xlsx", 0, ["2026년 지점별 매출", "서울"]), ("보고서.docx", 5, ["2026년 하반기 운영 보고", "2 / 5"]), ("공문.hwpx", 0, ["가람시 도서관"]), ("발표.pptx", 5, []), ("보고서.pdf", 5, [])):
         out, t = os.path.join(d, name + ".pdf"), time.time()
         r = sh(exe, "--print", out, os.path.join(SAMPLES, name))
         if r.returncode or not os.path.exists(out): check(f"PDF로 저장 {name}", False, r.stderr[-600:]); continue
-        pdf = PdfReader(out)
-        flat = "".join("".join(p.extract_text() for p in pdf.pages).split())
-        lost, b = [w for w in words if w not in flat], pdf.pages[0].mediabox
-        check(f"PDF로 저장 {name}", (not pages or len(pdf.pages) == pages) and not lost, f"{len(pdf.pages)}쪽 {float(b.width):.0f}x{float(b.height):.0f} {os.path.getsize(out) >> 10}KB {time.time() - t:.1f}초 빠진 말 {lost}")
+        t = time.time() - t
+        # "미리보기"와 같은 PDFKit으로 읽는다. 글이 어떻게 복사될지도 이것이 정한다.
+        r = sh("osascript", "-l", "JavaScript", "-e", 'function run([f]) { ObjC.import("PDFKit"); const d = $.PDFDocument.alloc.initWithURL($.NSURL.fileURLWithPath(f)), s = d.pageAtIndex(0).boundsForBox(0).size; return JSON.stringify([d.pageCount, s.width, s.height, ObjC.unwrap(d.string)]) }', out)
+        n, w, h, text = json.loads(r.stdout)
+        lost = [x for x in words if x not in text]
+        check(f"PDF로 저장 {name}", (not pages or n == pages) and not lost, f"{n}쪽 {w:.0f}x{h:.0f} {os.path.getsize(out) >> 10}KB {t:.1f}초 빠진 말 {lost} {text[:80]!r}")
     # 맥의 PDF 그리개로 그려 글자가 바로 서 있는지 눈으로 본다.
     for name in ("보고서.docx", "매출.xlsx"):
         if os.path.exists(os.path.join(d, name + ".pdf")):

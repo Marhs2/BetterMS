@@ -374,7 +374,7 @@ mod tests {
 
     #[test]
     fn opens_a_pdf() {
-        let m = Maker::new(Arc::new(TextSystem::new(gpui_platform::bench_text_system())));
+        let m = Maker::new(Arc::new(TextSystem::new(crate::grid::test_text())));
         let Ok(crate::view::Opened::Pages(d)) = crate::view::load(concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/samples/보고서.pdf"), m) else { panic!() };
         let pdf = d.pdf.clone().unwrap();
         let mut w = Words::default();

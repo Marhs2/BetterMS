@@ -1618,7 +1618,7 @@ impl Maker {
 mod tests {
     use super::*;
 
-    fn maker() -> Maker { Maker::new(Arc::new(TextSystem::new(gpui_platform::bench_text_system()))) }
+    fn maker() -> Maker { Maker::new(Arc::new(TextSystem::new(crate::grid::test_text()))) }
 
     /// 폭 200, 본문 높이 100인 종이에 놓고 쪽마다의 줄을 (x, y, 폭, 글)로 돌려준다.
     fn set(html: &str) -> (Doc, Vec<Vec<(f32, f32, f32, String)>>) {

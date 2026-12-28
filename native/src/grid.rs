@@ -29,6 +29,15 @@ fn family(l: &Look) -> SharedString {
     l.font.clone().filter(have).map_or(FONT.into(), Into::into)
 }
 
+/// 시험에서 쓰는 글자 놓기. 맥의 `bench_text_system`은 첫 스레드에서만 만들 수 있는데 시험은 스레드를 나눠 돈다.
+#[cfg(test)]
+pub fn test_text() -> std::sync::Arc<dyn gpui::PlatformTextSystem> {
+    #[cfg(target_os = "macos")]
+    return std::sync::Arc::new(gpui_platform_apple::AppleTextSystem::new());
+    #[cfg(not(target_os = "macos"))]
+    gpui_platform::bench_text_system()
+}
+
 #[derive(Clone, Copy)]
 pub struct Theme { pub desk: u32, pub bar: u32, pub line: u32, pub surface: u32, pub ink: u32, pub ink2: u32, pub mark: u32, pub pick: u32, pub accent: u32, pub head: u32, pub head_ink: u32, pub head_line: u32, pub head_on: u32, pub head_on_ink: u32, /** 종이 색. 어두운 화면에서도 따로 고르지 않으면 희다. */ pub tone: Tone }
 

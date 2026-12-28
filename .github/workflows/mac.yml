@@ -22,11 +22,10 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
+        id: cache
         with:
-          path: |
-            ~/.cargo/registry
-            native/target
+          path: native/target
           key: mac-${{ hashFiles('native/Cargo.lock', 'native/Cargo.toml', 'native/rust-toolchain.toml') }}
           restore-keys: mac-
       - run: native/mac.sh
@@ -36,10 +35,14 @@ jobs:
         continue-on-error: true
         run: cargo test --locked
         working-directory: native
+      # 아래 확인이 틀려도 다음 빌드가 짧게 캐시를 남긴다.
+      - uses: actions/cache/save@v4
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: native/target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
       - name: 앱 확인
-        run: |
-          python3 -m pip install -q --break-system-packages pypdf
-          python3 native/mac.py native/target/mac/dmg/BetterMS.app
+        run: python3 native/mac.py native/target/mac/dmg/BetterMS.app
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -368,7 +368,7 @@ mod tests {
     use super::*;
 
     fn deck(html: &str) -> Doc {
-        let m = Maker::new(Arc::new(TextSystem::new(gpui_platform::bench_text_system())));
+        let m = Maker::new(Arc::new(TextSystem::new(crate::grid::test_text())));
         m.slides(serde_json::json!({ "id": 0, "w": 400, "h": 300, "slides": [{ "html": html }, { "html": "", "hidden": true }] }).to_string().into_bytes()).unwrap()
     }
     fn sp(x: i32, more: &str, kids: &str) -> String { format!("<div class=\"sp\" style=\"left:{x}px;top:50px;width:100px;height:100px;{more}\">{kids}</div>") }
@@ -388,7 +388,7 @@ mod tests {
         let bg = |fill: &str| deck(&format!("<svg class=\"bg\" viewBox=\"0 0 400 300\"><defs></defs><rect width=\"100%\" height=\"100%\" fill=\"{fill}\"/></svg>"));
         assert_eq!((bg("#123456").pics.len(), bg("#123456").canvases[0].rects[0].color, bg("url(#a)").pics.len()), (0, 0x123456ff, 1));
         // 이름만 다른 바탕은 같은 그림이다.
-        let mut m = Maker::new(Arc::new(TextSystem::new(gpui_platform::bench_text_system())));
+        let mut m = Maker::new(Arc::new(TextSystem::new(crate::grid::test_text())));
         let mut back = |id: &str, c: &str| m.backdrop(&format!("<defs><linearGradient id=\"{id}\"><stop stop-color=\"{c}\"/></linearGradient></defs><rect fill=\"url(#{id})\"/>"), 4.0, 3.0);
         assert_eq!([back("g1-1", "red"), back("g1-10", "red"), back("g1-2", "blue")], [0, 0, 1]);
         // 첫 문단의 위 여백 없이 가운데에 놓인다.
@@ -412,7 +412,7 @@ mod tests {
     #[test]
     fn moving_shapes_and_paragraphs_get_their_own_slices() {
         let show = |html: String, steps: serde_json::Value| {
-            let m = Maker::new(Arc::new(TextSystem::new(gpui_platform::bench_text_system())));
+            let m = Maker::new(Arc::new(TextSystem::new(crate::grid::test_text())));
             m.slides(serde_json::json!({ "id": 0, "w": 400, "h": 300, "slides": [{ "html": html, "steps": steps, "title": "가", "notes": "말할 것" }], "sections": [{ "name": "처음", "at": 0 }] }).to_string().into_bytes()).unwrap()
         };
         let text = "<div class=\"tx\" style=\"left:0px;top:0px;right:0px;bottom:0px;padding:0 0 0 0\"><div><p data-p=\"0\" style=\"line-height:20px\"><span>하나</span></p><p data-p=\"1\" style=\"line-height:20px\"><a data-go=\"next\" href=\"#\">둘</a></p></div></div>";
@@ -441,7 +441,7 @@ mod tests {
 
     #[test]
     fn opens_a_presentation() {
-        let m = Maker::new(Arc::new(TextSystem::new(gpui_platform::bench_text_system())));
+        let m = Maker::new(Arc::new(TextSystem::new(crate::grid::test_text())));
         let Ok(crate::view::Opened::Pages(d)) = crate::view::load(concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/samples/발표.pptx"), m) else { panic!() };
         assert_eq!((d.pages.len(), d.deck, d.find("제품 계획").len()), (5, true, 1));
         assert!(d.svg(d.canvases.iter().rev().find_map(|c| c.pics.first()).unwrap().src).contains("data:image/"));

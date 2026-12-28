@@ -653,6 +653,7 @@ dependencies = [
  "fontdb 0.24.0",
  "gpui",
  "gpui_platform",
+ "gpui_platform_apple",
  "hayro",
  "icu_normalizer",
  "image",
