@@ -37,7 +37,7 @@ struct Pop {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Side { Row, Notes }
+pub(super) enum Side { Row, Notes, Pivot }
 
 /// 보는 모습 가운데 파일에 적힌 것과 다른 것
 fn sight_of(s: &Sheet, filed: &serde_json::Value) -> Option<serde_json::Value> {
@@ -64,7 +64,8 @@ pub struct Book {
     pop: Option<Pop>,
     /// 바깥을 눌러 방금 닫은 필터 상자. 같은 단추를 누른 것이면 다시 열지 않는다.
     was: Option<(usize, u32)>,
-    side: Option<Side>,
+    pub(super) side: Option<Side>,
+    pub(super) pivot: super::pivot::Pane,
     /// 행을 목록으로 볼 때의 [이름, 값]과 빈 칸, 그 표의 자리
     row: (Vec<(String, String, u32)>, Vec<String>, Option<[u32; 4]>),
     /// 가리키고 있는 메모와 마우스 모양
@@ -617,6 +618,7 @@ impl View {
         let (s, t) = (self.sheet.as_ref()?, self.theme());
         let shut = |s: &mut View, w: &mut Window, cx: &mut Context<View>| { s.book.side = None; s.focus.focus(w, cx); cx.notify() };
         match self.book.side? {
+            Side::Pivot => Some(self.pivot_pane(cx)),
             Side::Row => {
                 let (full, blank, _) = &self.book.row;
                 let mut l: Vec<gpui::AnyElement> = full.iter().take(SHOWN).map(|(name, text, c)| {
@@ -754,7 +756,7 @@ impl View {
     pub(super) fn cell_menu(&self, me: &Entity<View>) -> Vec<Cmd> {
         let all = self.book_commands(me);
         let mut l = vec![Cmd::new("복사", "Ctrl+C", act(me, |s, _, cx| s.copy_cells(false, cx)))];
-        for n in ["잘라내기", "붙여넣기", "내용 지우기", "칸 고치기", "", "위에 행 넣기", "왼쪽에 열 넣기", "행 삭제", "열 삭제", "", "링크 열기", "링크 넣기", "링크 고치기", "링크 빼기", "메모 넣기", "메모 고치기", "메모 지우기", "드롭다운 목록", "조건부 서식", "차트 넣기", "머리글과 함께 복사", "", "오름차순 정렬", "내림차순 정렬", "이 열 정렬과 필터", "이 값만 보기", "필터와 정렬 모두 지우기", "", "열 너비 맞춤", "열 숨기기", "열 통계", "행을 목록으로 보기", "", "여기서 틀 고정", "첫 행 고정", "틀 고정 해제"] {
+        for n in ["잘라내기", "붙여넣기", "내용 지우기", "칸 고치기", "", "위에 행 넣기", "왼쪽에 열 넣기", "행 삭제", "열 삭제", "", "링크 열기", "링크 넣기", "링크 고치기", "링크 빼기", "메모 넣기", "메모 고치기", "메모 지우기", "드롭다운 목록", "조건부 서식", "차트 넣기", "피벗 테이블 필드", "피벗 테이블 새로 고침", "피벗 테이블 지우기", "머리글과 함께 복사", "", "오름차순 정렬", "내림차순 정렬", "이 열 정렬과 필터", "이 값만 보기", "필터와 정렬 모두 지우기", "", "열 너비 맞춤", "열 숨기기", "열 통계", "행을 목록으로 보기", "", "여기서 틀 고정", "첫 행 고정", "틀 고정 해제"] {
             if n.is_empty() { l.push(Cmd::line()) } else { l.extend(all.iter().find(|c| *c.name == *n && !c.off).cloned().map(|c| Cmd { on: None, key: if n == "행을 목록으로 보기" { "Space" } else { c.key }, ..c })) }
         }
         l
@@ -778,6 +780,7 @@ impl View {
         if self.edit.dye.take().is_some() || self.edit.grid.take().is_some() { cx.notify(); return true }
         if self.book.pop.is_some() { self.shut_filter(window, cx); return true }
         let had = self.book.side.take().is_some();
+        self.book.pivot.shut |= had;
         if had { self.focus.focus(window, cx); cx.notify() }
         // 쪽을 다시 놓기를 기다리는 글이 있으면 그것부터 적고 그만둔다.
         if !had && self.edit.stale && (self.writing() || self.is_deck()) { self.hold(word::Held::Esc, cx); return true }

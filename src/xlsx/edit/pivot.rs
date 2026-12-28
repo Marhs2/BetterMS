@@ -116,6 +116,8 @@ fn key(v: &V) -> String {
 /// 속성에 적을 글. 줄바꿈은 그대로 적으면 빈칸으로 읽힌다.
 fn quoted(s: &str) -> String { quote(s).replace('\n', "_x000a_").replace('\t', "&#9;") }
 
+/// 피벗 캐시는 때를 초까지만 적는다. 그보다 잘게 다른 값은 같은 것으로 본다.
+fn second(n: f64) -> f64 { (n * 86_400.0).round() / 86_400.0 }
 fn moment(n: f64, d1904: bool) -> String {
     let secs = (n * 86_400.0).round() as i64;
     let ((y, m, d), t) = (numfmt::civil(secs.div_euclid(86_400), d1904), secs.rem_euclid(86_400));
@@ -126,7 +128,7 @@ fn unmoment(s: &str, d1904: bool) -> Option<f64> {
     let n = |s: &str, c| s.split(c).map(|n| n.parse::<f64>().ok()).collect::<Option<Vec<_>>>();
     let (d, t) = (n(d, '-')?, n(t, ':')?);
     if d.len() != 3 || t.len() != 3 { return None }
-    Some(calc::serial(d[0] as i64, d[1] as i64, d[2] as i64, d1904) + ((t[0] * 3600.0 + t[1] * 60.0 + t[2]) / 86_400.0))
+    Some(second(calc::serial(d[0] as i64, d[1] as i64, d[2] as i64, d1904) + (t[0] * 3600.0 + t[1] * 60.0 + t[2]) / 86_400.0))
 }
 
 /// 피벗 테이블이 차지한 자리. 위에 따로 놓이는 필터까지 넣는다.
@@ -225,7 +227,9 @@ impl Plan {
             let items: Vec<(&V, bool)> = f.c("items").iter().flat_map(|l| l.cs("item")).filter_map(|i| Some((shared.get(i.num("x")? as usize)?, is_true(i.a("h"))))).collect();
             // 필터에서 하나만 고른 것이면 새로 생긴 값도 감춘다.
             let picked = x.c("pageFields").iter().flat_map(|l| l.cs("pageField")).find(|g| g.num("fld") == Some(i as f64)).and_then(|g| items.get(g.num("item")? as usize)).map(|i| key(i.0));
-            let off: HashSet<String> = match picked { Some(k) => data.fields[n].all.iter().map(|i| i.key.clone()).filter(|i| *i != k).collect(), None => items.iter().filter(|i| i.1).map(|i| key(i.0)).collect() };
+            // 여럿 고르기를 켜지 않은 필터는 감춘 표시가 남아 있어도 모두 센다.
+            let multi = f.a("axis") != Some("axisPage") || is_true(f.a("multipleItemSelectionAllowed"));
+            let off: HashSet<String> = match picked { Some(k) => data.fields[n].all.iter().map(|i| i.key.clone()).filter(|i| *i != k).collect(), None => items.iter().filter(|i| i.1 && multi).map(|i| key(i.0)).collect() };
             if !off.is_empty() { p.off.insert(n, off); }
             let vs: Vec<&V> = items.iter().map(|i| i.0).collect();
             let (list, down) = (listed(&vs.iter().filter(|v| ***v != V::None).map(|v| key(v)).collect::<Vec<_>>()), p.down.contains(&n));
@@ -465,7 +469,9 @@ impl Book {
     pub(super) fn unpivoted(&self, i: usize, hit: &dyn Fn(&[u32; 4]) -> bool) -> Res<()> {
         if self.zones(i).iter().any(hit) { Err(LOCKED.into()) } else { Ok(()) }
     }
+    /// `at`: 피벗 테이블 안의 칸이나 이름. 필드를 바꾸면 자리가 밀리므로 잇달아 바꿀 때는 이름으로 찾는다.
     fn pivot_at(&self, i: usize, at: &Value) -> Res<Pivot> {
+        if let Some(n) = at.as_str() { return self.pivots().into_iter().find(|p| p.sheet == i && p.name == n).ok_or("피벗 테이블을 찾을 수 없습니다.".into()) }
         let [r, c] = [0, 1].map(|k| at[k].as_u64().unwrap_or(u64::MAX) as u32);
         self.pivots().into_iter().find(|p| p.sheet == i && self.part(&p.path).ok().and_then(|x| zone(&x.1)).is_some_and(|g| meets(&g, &[r, c, r, c]))).ok_or("피벗 테이블 안의 칸을 골라 주세요.".into())
     }
@@ -536,7 +542,7 @@ impl Book {
             let day = day && style.is_some();
             let (mut all, mut of, mut seen) = (vec![], Vec::with_capacity(n), HashMap::new());
             for r in a[0] + 1..=end {
-                let v = m.get((i, r, c));
+                let v = &match m.get((i, r, c)) { V::N(n) if day => V::N(second(*n)), v => v.clone() };
                 of.push(*seen.entry(key(v)).or_insert_with_key(|k| {
                     let text = match v {
                         V::None => "(비어 있음)".to_string(),
@@ -546,6 +552,12 @@ impl Book {
                     all.push(Item { key: k.clone(), v: v.clone(), text });
                     all.len() as u32 - 1
                 }));
+            }
+            // 표시 형식이 시각을 숨겨 똑같이 보이는 날짜는 때까지 적어 가린다.
+            if day {
+                let mut n: HashMap<String, usize> = HashMap::new();
+                for i in &all { *n.entry(i.text.clone()).or_default() += 1 }
+                for i in &mut all { if let V::N(v) = i.v { if n[&i.text] > 1 { i.text = moment(v, self.date1904).replace('T', " ") } } }
             }
             let list = listed(&all.iter().filter(|i| i.v != V::None).map(|i| i.key.clone()).collect::<Vec<_>>());
             let mut at: Vec<usize> = (0..all.len()).collect();
@@ -566,7 +578,7 @@ impl Book {
         self.wake(ask["take"]["now"].as_f64().unwrap_or(0.0))?;
         let p = self.pivot_at(i, &ask["take"]["pivot"])?;
         let (x, cache) = (self.part(&p.path)?.1, self.part(&p.cache)?.1);
-        let mut o = json!({ "at": zone(&x), "name": p.name });
+        let mut o = json!({ "at": zone(&x), "name": p.name, "top": x.c("location").and_then(|l| parse_range(l.a("ref")?)).map(|g| [g[0], g[1]]) });
         let w = cache.at("cacheSource/worksheetSource").cloned().unwrap_or_default();
         // 캐시를 함께 쓰는 것도 같이 바뀌므로 그쪽도 우리가 아는 것이어야 한다.
         let near = |q: Pivot| self.refusal(&q, &self.part(&q.path)?.1, &cache);
@@ -577,19 +589,17 @@ impl Book {
         o["fields"] = data.fields.iter().map(|f| json!([f.name, !f.day && f.all.iter().any(|i| rank(&i.v) == 0) && !f.all.iter().any(|i| (1..3).contains(&rank(&i.v)))])).collect();
         for (k, n) in ["rows", "cols", "pages"].iter().enumerate() { o[*n] = json!(plan.on[k].iter().map(|f| &data.fields[*f].name).collect::<Vec<_>>()) }
         o["vals"] = json!(plan.vals.iter().map(|v| (&data.fields[v.f].name, HOWS[v.how].0)).collect::<Vec<_>>());
-        // 값이 아주 많은 필드는 앞의 것만 보낸다. 나머지에서 감춘 것은 그대로 두도록 `off`에 모두 적는다.
         for f in plan.placed() {
             let (n, off) = (&data.fields[f].name, plan.off.get(&f));
             let hid = |i: &u32| off.is_some_and(|o| o.contains(&data.fields[f].all[*i as usize].key));
             let l = plan.perm(f, &data);
-            o["items"][n] = json!(l.iter().take(1000).map(|i| &data.fields[f].all[*i as usize].text).collect::<Vec<_>>());
+            o["items"][n] = json!(l.iter().map(|i| &data.fields[f].all[*i as usize].text).collect::<Vec<_>>());
             o["off"][n] = json!(l.iter().filter(|i| hid(i)).map(|i| &data.fields[f].all[*i as usize].text).collect::<Vec<_>>());
-            o["many"][n] = json!(l.len());
         }
         Ok(o)
     }
 
-    /// `ask`: { do: "new", at: 자료의 자리 } | { do: "set", at: [행, 열], rows, cols, pages, vals: [[이름, 셈]], off: { 이름: 감출 값들 } } | { do: "refresh" | "drop", at }
+    /// `ask`: { do: "new", at: 자료의 자리 } | { do: "set", at: [행, 열]이나 이름, rows, cols, pages, vals: [[이름, 셈]], off: { 이름: 감출 값들 } } | { do: "refresh" | "drop", at }
     pub(super) fn pivot(&mut self, i: usize, ask: &Value, now: f64) -> Res<Value> {
         self.pkg.size.reset();
         if self.pkg.main_part().and_then(|m| self.pkg.text(&m)).is_some_and(|t| t.contains("purl.oclc.org/ooxml/spreadsheetml")) { return Err("엄격한 형식(Strict)의 파일은 피벗 테이블을 고칠 수 없습니다. Excel에서 보통 통합 문서로 저장해 주세요.".into()) }
@@ -687,7 +697,7 @@ impl Book {
         let mut open = with_attr(&text[root..end], "refreshedDate", &number(now));
         if let Some(r) = rel_of(&self.pkg.rels(cache), "pivotCacheRecords").map(str::to_string) {
             open = with_attr(&open, "recordCount", &data.n.to_string());
-            let (t, _) = self.part(&r).or_else(|_| self.pkg.text(&r).map(|t| (t, El::default())).ok_or(ODD.to_string()))?;
+            let t = self.pkg.text(&r).ok_or(ODD)?;
             let at = t.find("<pivotCacheRecords").ok_or(ODD)?;
             let g = tag(&t, at).ok_or(ODD)?;
             let head = with_attr(&t[at..g.end], "count", &data.n.to_string());
@@ -923,6 +933,13 @@ mod tests {
         ask(&mut b, 0, json!({ "do": "set", "at": [2, 0], "rows": ["제품"], "cols": [], "pages": ["지역"], "vals": [["금액", "sum"]], "off": { "지역": ["서울"] } })).unwrap();
         assert_eq!(seen(&b), ["지역|(다중 항목)", "행 레이블|합계 : 금액", "자|4,000", "펜|21", "총합계|4,021"]);
         assert_eq!(info(&mut again(&b), [0, 0])["off"], json!({ "지역": ["서울"], "제품": [] }));
+        // 여럿 고르기가 꺼진 필터에 남은 감춘 표시는 무시한다.
+        let (p, mut c) = ("xl/pivotTables/pivotTable1.xml", again(&b));
+        let x = c.pkg.text(p).unwrap();
+        assert!(x.contains(" multipleItemSelectionAllowed=\"1\""));
+        c.pkg.parts.insert(p.into(), x.replace(" multipleItemSelectionAllowed=\"1\"", ""));
+        ask(&mut c, 0, json!({ "do": "refresh", "at": [2, 0] })).unwrap();
+        assert_eq!((seen(&c)[0].as_str(), seen(&c).last().unwrap().as_str()), ("지역|(모두)", "총합계|4,131"));
         // 모두 감추거나 없는 필드를 고르면 그대로 둔다.
         let was = all(&b);
         assert!(ask(&mut b, 0, json!({ "do": "set", "at": [2, 0], "rows": ["없음"] })).is_err());
@@ -992,6 +1009,26 @@ mod tests {
             assert!(ask(&mut b, 0, json!({ "do": "refresh", "at": [2, 0] })).is_err());
             assert_eq!(all(&b), was);
         }
+    }
+
+    #[test]
+    fn times_are_told_apart_by_the_second() {
+        let mut b = start();
+        for (r, t) in [(1, "2024-03-02 09:30:15"), (2, "2024-03-02 09:30:15"), (3, "2024-03-02 09:30:16")] { put(&mut b, 0, r, 1, t).unwrap(); }
+        let t = b.pkg.text("s.xml").unwrap();
+        let at = t.find("r=\"B2\"").unwrap();
+        let v = at + t[at..].find("<v>").unwrap() + 3;
+        let e = v + t[v..].find("</v>").unwrap();
+        let n = t[v..e].parse::<f64>().unwrap() + 0.3 / 86_400.0;
+        b.pkg.parts.insert("s.xml".into(), [&t[..v], &n.to_string(), &t[e..]].concat());
+        let mut b = again(&b);
+        ask(&mut b, 0, json!({ "do": "new", "at": [0, 1, 3, 3] })).unwrap();
+        ask(&mut b, 0, json!({ "do": "set", "at": [2, 0], "rows": ["월"], "vals": [["금액", "sum"]] })).unwrap();
+        let o = info(&mut b, [2, 0]);
+        assert_eq!(o["items"]["월"].as_array().unwrap().len(), 2, "{o}");
+        ask(&mut b, 0, json!({ "do": "set", "at": [2, 0], "rows": ["월"], "vals": [["금액", "sum"]], "off": { "월": [o["items"]["월"][0]] } })).unwrap();
+        ask(&mut b, 0, json!({ "do": "refresh", "at": [2, 0] })).unwrap();
+        assert_eq!(seen(&b).last().unwrap(), "총합계|3");
     }
 
     #[test]

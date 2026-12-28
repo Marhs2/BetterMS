@@ -6,6 +6,7 @@ mod extra;
 mod figure;
 mod hunt;
 mod notes;
+mod pivot;
 mod player;
 mod read;
 mod slide;
@@ -663,6 +664,7 @@ impl View {
         let Some(s) = self.sheet.clone() else { return };
         self.tally = self.count_up();
         self.list_row();
+        self.pivot_near(false, cx);
         if reveal {
             let (z, room, mut goal) = (self.zoom, self.room(), self.goal);
             for (axis, a, i) in [(0, &s.cols, self.sel[3]), (1, &s.lines, self.sel[2])] {

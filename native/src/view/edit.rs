@@ -51,7 +51,7 @@ pub struct Edit {
     task: Task<()>,
     busy: bool,
     /// 아직 끝나지 않은 고치기의 수와, 엔진이 알려 준 저장할 것이 있는지
-    left: usize,
+    pub(super) left: usize,
     pub(super) real: bool,
     /// 되돌릴 수 있는 수와 다시 할 수 있는 수
     pub(super) steps: [u64; 2],
@@ -518,6 +518,8 @@ impl View {
     fn did(&mut self, j: Job, r: Result<Value, String>, window: &mut Window, cx: &mut Context<Self>) {
         let me = cx.entity();
         let mut other = false;
+        let pivot = match &j { Job::Put { body, .. } => body["pivot"]["do"].as_str().map(String::from), _ => None };
+        let bad = r.is_err();
         if !matches!(j, Job::Save { .. }) { self.edit.left = self.edit.left.saturating_sub(1) }
         if let (Ok(v), false) = (&r, matches!(j, Job::Save { .. })) {
             self.edit.real = v["dirty"] == true;
@@ -592,6 +594,7 @@ impl View {
             }
             (Job::Turn(_), Err(e)) => cx.emit(note(e)),
         }
+        match pivot.as_deref() { Some("new") if !bad => self.book.goto = Some((2, 0)), Some(_) if bad => self.pivot_near(true, cx), _ => {} }
         self.watch_over(cx);
         cx.notify();
     }
@@ -626,6 +629,7 @@ impl View {
         let to = land.filter(|_| self.edit.at.is_none());
         if let Some(a) = to { self.sel = a }
         self.picked(to.is_some_and(|a| a[2] - a[0] < 30), cx);
+        self.pivot_near(true, cx);
     }
 
     // ── 화면 ──
@@ -718,7 +722,7 @@ impl View {
             Cmd::new("행 삭제", "", act(me, |s, w, cx| s.remove(0, w, cx))).off(all[0]),
             Cmd::new("열 삭제", "", act(me, |s, w, cx| s.remove(1, w, cx))).off(all[1]),
         ].into_iter().chain(self.tab_commands(me)).map(|c| c.of("고치기").own()).collect();
-        if self.is_sheets() { l.extend(self.look_commands(me)); l.push(Cmd::new("그림 넣기", "", act(me, |s, w, cx| s.ask_fig(w, cx))).of("고치기")); l.extend(self.link_commands(me)); l.extend(self.extra_commands(me)) }
+        if self.is_sheets() { l.extend(self.look_commands(me)); l.push(Cmd::new("그림 넣기", "", act(me, |s, w, cx| s.ask_fig(w, cx))).of("고치기")); l.extend(self.link_commands(me)); l.extend(self.extra_commands(me)); l.extend(self.pivot_commands(me)) }
         l.extend(self.save_commands(me));
         l
     }
@@ -761,6 +765,67 @@ mod tests {
     fn keys(cx: &mut VisualTestContext, k: &str) { cx.simulate_keystrokes(&if crate::cmd::MAC { k.replace("ctrl", "cmd") } else { k.into() }) }
     fn at(v: &Entity<View>, cx: &mut VisualTestContext, r: u32, c: u32) { v.update(cx, |v, cx| v.select(r, c, false, cx)); cx.run_until_parked() }
     fn text(v: &Entity<View>, cx: &mut VisualTestContext, r: u32, c: u32) -> String { cx.run_until_parked(); v.read_with(cx, |v, _| v.sheet.as_ref().unwrap().entry(r, c)) }
+
+    #[gpui::test]
+    fn pivot_tables_are_made_changed_refreshed_and_deleted(cx: &mut TestAppContext) {
+        use crate::view::{book::Side, pivot::push};
+        let (v, path, cx) = open("pivot", cx);
+        v.update_in(cx, |v, w, cx| v.go_tab(0, w, cx));
+        cx.run_until_parked();
+        let got = |cx: &mut VisualTestContext, k: &str| { cx.run_until_parked(); v.read_with(cx, |v, _| v.book.pivot.got[k].clone()) };
+        let shown = |cx: &mut VisualTestContext| { cx.run_until_parked(); v.read_with(cx, |v, _| v.book.side == Some(Side::Pivot)) };
+        // 칸 하나만 골라도 그 칸이 든 자료로 새 시트에 만들고 옆 칸을 연다.
+        at(&v, cx, 4, 1);
+        run(&v, cx, "피벗 테이블 만들기");
+        let (l, tab) = names(&v, cx);
+        assert_eq!((l.len(), tab), (3, 0));
+        assert!(shown(cx));
+        assert_eq!(got(cx, "fields").as_array().unwrap().len(), 6);
+        // 잇달아 놓아도 모두 들어간다.
+        v.update_in(cx, |v, w, cx| { v.pivot_set(w, cx, |g| push(g, "지점", 2)); v.pivot_set(w, cx, |g| push(g, "금액", 3)) });
+        assert_eq!([text(&v, cx, 2, 0), text(&v, cx, 2, 1)], ["행 레이블", "합계 : 금액"]);
+        let last = v.read_with(cx, |v, _| v.sheet.as_ref().unwrap().pivots[0][2]);
+        let sum = text(&v, cx, last, 1);
+        assert_eq!(text(&v, cx, last, 0), "총합계");
+        // 값 하나를 감추고, 셈을 바꾼다.
+        let one = text(&v, cx, 3, 0);
+        v.update_in(cx, |v, w, cx| v.pivot_sift("지점", &one, false, w, cx));
+        assert_ne!(text(&v, cx, 3, 0), one);
+        assert_eq!(text(&v, cx, last, 0), "");
+        let menu = v.update(cx, |v, cx| v.pivot_menu(3, 0, "금액", &cx.entity()));
+        let f = menu.iter().find(|c| *c.name == *"개수").unwrap().run.clone().unwrap();
+        cx.update(|w, cx| f(w, cx));
+        assert_eq!(text(&v, cx, 2, 1), "개수 : 금액");
+        for _ in 0..2 { keys(cx, "ctrl-z"); cx.run_until_parked(); }
+        assert_eq!((text(&v, cx, last, 1), got(cx, "vals")), (sum.clone(), json!([["금액", "sum"]])));
+        // 표를 벗어나면 닫히고 돌아오면 다시 열린다. 표 안에는 적지 못한다.
+        at(&v, cx, 0, 8);
+        assert!(!shown(cx));
+        at(&v, cx, 4, 1);
+        assert!(shown(cx));
+        keys(cx, "delete");
+        assert_ne!(text(&v, cx, 4, 1), "");
+        // 원본을 고치고 새로 고친다.
+        v.update_in(cx, |v, w, cx| v.go_tab(1, w, cx));
+        cx.run_until_parked();
+        v.update_in(cx, |v, w, cx| v.put(json!({ "sheet": 1, "cells": [[2, 4, "0"]] }), None, false, w, cx));
+        cx.run_until_parked();
+        v.update_in(cx, |v, w, cx| v.go_tab(0, w, cx));
+        cx.run_until_parked();
+        assert_eq!(text(&v, cx, last, 1), sum);
+        at(&v, cx, 4, 1);
+        run(&v, cx, "피벗 테이블 새로 고침");
+        assert_ne!(text(&v, cx, last, 1), sum);
+        run(&v, cx, "저장");
+        assert!(!v.read_with(cx, |v, cx| v.unsaved(cx)));
+        run(&v, cx, "피벗 테이블 지우기");
+        assert_eq!((shown(cx), text(&v, cx, 2, 0)), (false, String::new()));
+        let (v, cx) = cx.add_window_view(|w, cx| View::new(path, None, false, w, cx));
+        cx.run_until_parked();
+        v.update_in(cx, |v, w, cx| v.go_tab(0, w, cx));
+        cx.run_until_parked();
+        assert_eq!(v.read_with(cx, |v, _| v.sheet.as_ref().unwrap().pivots.len()), 1);
+    }
 
     #[gpui::test]
     fn cells_get_notes_lists_rules_and_charts(cx: &mut TestAppContext) {

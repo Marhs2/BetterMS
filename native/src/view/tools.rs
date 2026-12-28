@@ -196,6 +196,7 @@ impl View {
             .child(b.bar())
             .child(b.tool("그림 넣기", "그림 넣기", b.pic("photo"))).child(b.link(cx))
             .child(b.one("chart", "차트 넣기").child(b.pic("chart")).on_click(cx.listener(|s, e: &gpui::ClickEvent, _, cx| s.drop_list(e.position(), s.chart_list(&cx.entity()), cx))))
+            .child(b.one("pivot", "피벗 테이블").child(b.pic("pivot")).on_click(cx.listener(|s, _, w, cx| if s.book.pivot.here() { s.pivot_open(cx) } else { s.add_pivot(w, cx) })))
             .child(b.one("rule", "조건부 서식").child(b.pic("rule")).on_click(cx.listener(|s, e: &gpui::ClickEvent, _, cx| s.drop_list(e.position(), s.rule_list(e.position(), &cx.entity()), cx))))
             .child(b.tool("드롭다운 목록", "드롭다운 목록", b.pic("choice"))).child(b.one("note", "메모 (Shift+F2)").child(b.pic("note")).on_click(cx.listener(|s, _, w, cx| s.ask_remark(w, cx))))
             .child(b.tool("서식 지우기", "서식 지우기", b.pic("rub")))
