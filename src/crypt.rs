@@ -1,7 +1,7 @@
 //! 암호가 걸린 Office 파일(MS-OFFCRYPTO)을 푼다. Office 2010부터의 agile과 2007의 standard 방식.
 
 use crate::ooxml::{parse_xml, El, Res};
-use aes::cipher::{consts::U16, inout::InOutBuf, BlockDecrypt, BlockSizeUser, KeyInit};
+use aes::cipher::{consts::U16, inout::InOutBuf, BlockDecrypt, BlockEncrypt, BlockSizeUser, KeyInit};
 use sha1::{Digest, Sha1};
 use sha2::{Sha256, Sha384, Sha512};
 
@@ -13,7 +13,7 @@ const MAX_SPIN: f64 = 1e7;
 
 type Hash = fn(&[&[u8]]) -> Vec<u8>;
 
-fn digest<D: Digest>(parts: &[&[u8]]) -> Vec<u8> {
+pub fn digest<D: Digest>(parts: &[&[u8]]) -> Vec<u8> {
     let mut h = D::new();
     parts.iter().for_each(|p| h.update(p));
     h.finalize().to_vec()
@@ -45,10 +45,32 @@ fn ecb(key: &[u8], data: &[u8]) -> Res<Vec<u8>> {
     Ok(out)
 }
 
-fn cbc(key: &[u8], iv: &[u8], data: &[u8]) -> Res<Vec<u8>> {
+pub fn cbc(key: &[u8], iv: &[u8], data: &[u8]) -> Res<Vec<u8>> {
     let mut out = ecb(key, data)?;
     out.iter_mut().zip(iv.iter().chain(data)).for_each(|(o, p)| *o ^= p);
     Ok(out)
+}
+
+/// AES-CBC로 잠근다. 16바이트가 안 되는 끝은 버린다.
+pub fn seal(key: &[u8], iv: &[u8], data: &[u8]) -> Res<Vec<u8>> {
+    fn run<C: KeyInit + BlockEncrypt + BlockSizeUser<BlockSize = U16>>(key: &[u8], iv: &[u8], out: &mut [u8]) -> Res<()> {
+        let (c, mut last) = (C::new_from_slice(key).map_err(|_| BROKEN)?, <[u8; 16]>::try_from(iv).map_err(|_| BROKEN)?);
+        for b in out.chunks_exact_mut(16) {
+            b.iter_mut().zip(last).for_each(|(b, l)| *b ^= l);
+            c.encrypt_block(b.into());
+            last.copy_from_slice(b);
+        }
+        Ok(())
+    }
+    let mut out = data[..data.len() & !15].to_vec();
+    if key.len() == 16 { run::<aes::Aes128>(key, iv, &mut out)? } else { run::<aes::Aes256>(key, iv, &mut out)? }
+    Ok(out)
+}
+
+/// 16진수로 적은 바이트. 다른 글자는 건너뛰고, 홀수로 끝나면 0을 더한다.
+pub fn hexed(s: &[u8]) -> Vec<u8> {
+    let l: Vec<u8> = s.iter().filter_map(|c| (*c as char).to_digit(16)).map(|d| d as u8).collect();
+    l.chunks(2).map(|c| c[0] << 4 | c.get(1).unwrap_or(&0)).collect()
 }
 
 /// 모자란 길이는 규격대로 0x36으로 채운다.
