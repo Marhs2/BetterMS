@@ -58,8 +58,8 @@ impl Shell {
             Cmd::new("어두운 화면", "", act(&me, |s, _, cx| { let d = !s.dark; prefs::change(cx, |p| p.dark = Some(d)) })).of("보기").on(self.dark),
         ];
         // 새 문서 단축키는 보고 있는 것과 같은 종류를 만든다.
-        let kind = self.now().map(|v| v.read(cx).kind).filter(|k| NEW.iter().any(|n| n.1 == *k)).unwrap_or("docx");
-        l.splice(1..1, NEW.map(|(ext, k, name)| Cmd { kind: k, ..Cmd::new(format!("새 {name} 문서"), if k == kind { "Ctrl+N" } else { "" }, act(&me, move |s: &mut Shell, w, cx| s.make(ext, w, cx))) }.of("파일")));
+        let same = self.now().map(|v| v.read(cx)).and_then(|v| NEW.iter().find(|n| v.path.to_lowercase().ends_with(&format!(".{}", n.0))).or(NEW.iter().find(|n| n.1 == v.kind))).map_or("docx", |n| n.0);
+        l.splice(1..1, NEW.map(|(ext, k, name)| Cmd { kind: k, ..Cmd::new(format!("새 {name} 문서"), if ext == same { "Ctrl+N" } else { "" }, act(&me, move |s: &mut Shell, w, cx| s.make(ext, w, cx))) }.of("파일")));
         l.extend(self.pair_commands(cx));
         if let Some(v) = self.now() {
             l.extend(v.read(cx).commands(v, cx));

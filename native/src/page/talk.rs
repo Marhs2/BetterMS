@@ -32,7 +32,7 @@ pub struct Talk {
     pub steps: Vec<Vec<Fx>>,
     /// 첫 단계가 누르지 않아도 시작한다.
     pub auto: bool,
-    /// `cut`, `fade`, `push-방향`. 비었으면 문서에 없는 것이다.
+    /// `cut`, `fade`, `push-방향`, `over-방향`, `wipe-방향`. 비었으면 문서에 없는 것이다.
     pub trans: String,
     pub comments: Vec<Word>,
     /// `Slice::who`가 1부터 센다.
@@ -101,12 +101,14 @@ impl Talk {
                         let dy = match side(4, 1) { 0.0 if dx == 0.0 => 1.0, y => y };
                         match f.fx.as_str() {
                             "fly" => o.at = [o.at[0] + dx * x, o.at[1] + dy * x],
-                            "wipe" => { o.of = k; for (c, hide) in o.cut.iter_mut().zip([dy > 0.0, dx < 0.0, dy < 0.0, dx > 0.0]) { if hide { *c = c.max(x) } } }
+                            // 나갈 때는 그쪽부터 지워진다.
+                            "wipe" => { let (dx, dy) = if show { (dx, dy) } else { (-dx, -dy) }; o.of = k; for (c, hide) in o.cut.iter_mut().zip([dy > 0.0, dx < 0.0, dy < 0.0, dx > 0.0]) { if hide { *c = c.max(x) } } }
                             _ => o.ink *= 1.0 - x,
                         }
                     }
                     "mv" if i < n => { let (a, x) = (to[k], x.unwrap_or(1.0)); to[k] = [0, 1].map(|i| a[i] + (f.to[i] - a[i]) * x) }
-                    // shortcut: 강조는 색이나 크기를 그대로 따르지 않고 한 번 도드라지기만 한다. 강조가 뜻을 담는 문서가 많으면 종류별로 나눈다.
+                    "em" if i < n && f.fx == "grow" => { o.of = k; o.big *= 1.0 + (f.to[0].max(f.to[1]) - 1.0) * x.unwrap_or(1.0) }
+                    // shortcut: 다른 강조는 색이나 모양을 그대로 따르지 않고 한 번 도드라지기만 한다. 강조가 뜻을 담는 문서가 많으면 종류별로 나눈다.
                     "em" if i < n => if let Some(r) = run.filter(|r| *r > 0.0) { o.of = k; o.big *= 1.0 + 0.07 * if r < 0.5 { ease(r * 2.0) } else { 1.0 - ease(r * 2.0 - 1.0) } },
                     _ => {}
                 }
@@ -164,9 +166,12 @@ mod tests {
         // 기다리는 동안은 밖에 있고, 끝나면 제자리다.
         assert_eq!((t.pose(1, 1, Some(50.0)).at, t.pose(1, 1, Some(600.0)), t.long(0)), ([-1.0, 0.0], HERE, 600.0));
         let mid = t.pose(1, 3, Some(250.0));
-        assert!(mid.ink == 1.0 && mid.cut[2] > 0.5 && mid.cut[2] < 1.0 && mid.cut[0] == 0.0, "{mid:?}");
+        assert!(mid.ink == 1.0 && mid.cut[0] > 0.5 && mid.cut[0] < 1.0 && mid.cut[2] == 0.0, "{mid:?}");
         assert_eq!([t.mates(1, 0, 2), t.mates(1, 1, 2), t.mates(4, 0, 1), t.mates(0, 0, 0)], [true, false, false, false]);
         assert!(t.pose(4, 3, Some(250.0)).big > 1.06 && t.pose(4, 3, Some(500.0)).big == 1.0);
+        // 커지는 강조는 커진 채로 남는다.
+        let t = talk(serde_json::json!([[{ "s": "2", "do": "em", "fx": "grow", "ms": 500.0, "to": [1.5, 1.5] }], []]), vec![piece(&["2"], None, false)]);
+        assert!(t.pose(1, 0, None).big == 1.0 && t.pose(1, 1, Some(100.0)).big < 1.5 && t.pose(1, 2, None).big == 1.5);
         assert!(ease(0.0) == 0.0 && ease(1.0) == 1.0 && ease(0.3) > 0.7);
     }
 

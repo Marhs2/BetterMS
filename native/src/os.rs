@@ -71,7 +71,8 @@ pub fn hide_mouse() {
 }
 
 /// 글을 클립보드에 넣는다. `html`이 있으면 서식을 아는 앱(엑셀, 워드, 메일)은 그것을 붙인다.
-pub fn copy(text: String, html: Option<String>, cx: &App) {
+/// `mark`는 HTML을 넣지 못했을 때 우리가 복사한 것임을 알아볼 표시다.
+pub fn copy(text: String, html: Option<String>, mark: Option<String>, cx: &App) {
     // 시험의 붙여넣기는 GPUI의 가짜 클립보드를 읽는다.
     let html = html.filter(|_| !cfg!(test));
     #[cfg(windows)]
@@ -86,7 +87,50 @@ pub fn copy(text: String, html: Option<String>, cx: &App) {
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     let _ = html;
-    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+    cx.write_to_clipboard(match mark { Some(m) => gpui::ClipboardItem::new_string_with_metadata(text, m), None => gpui::ClipboardItem::new_string(text) });
+}
+/// 다른 앱이 서식과 함께 복사한 것의 HTML
+#[cfg(not(test))]
+pub fn html() -> Option<String> {
+    #[cfg(windows)]
+    return read_html().map(|b| from_cf(&b));
+    #[cfg(target_os = "macos")]
+    return unsafe { objc2_app_kit::NSPasteboard::generalPasteboard().stringForType(objc2_app_kit::NSPasteboardTypeHTML) }.map(|s| s.to_string());
+    // shortcut: 리눅스에서는 글만 읽는다. GPUI가 HTML 형식을 내주면 여기서 읽는다.
+    #[cfg(not(any(windows, target_os = "macos")))]
+    None
+}
+#[cfg(test)]
+thread_local!(pub static HTML: std::cell::RefCell<Option<String>> = Default::default());
+#[cfg(test)]
+pub fn html() -> Option<String> { HTML.with_borrow(Clone::clone) }
+#[cfg(all(windows, not(test)))]
+fn read_html() -> Option<Vec<u8>> {
+    use windows::{core::w, Win32::{Foundation::{HGLOBAL, HWND}, System::{DataExchange::*, Memory::{GlobalLock, GlobalSize, GlobalUnlock}}}};
+    struct Open;
+    impl Drop for Open { fn drop(&mut self) { unsafe { let _ = CloseClipboard(); } } }
+    unsafe {
+        let kind = RegisterClipboardFormatW(w!("HTML Format"));
+        IsClipboardFormatAvailable(kind).ok()?;
+        let owner = crate::print::owner().map(|h| HWND(h as _));
+        (0..5).find(|i| OpenClipboard(owner).is_ok() || { std::thread::sleep(std::time::Duration::from_millis(10 * i)); false })?;
+        let _open = Open;
+        let m = HGLOBAL(GetClipboardData(kind).ok()?.0);
+        let p = GlobalLock(m) as *const u8;
+        if p.is_null() { return None }
+        let b = std::slice::from_raw_parts(p, GlobalSize(m)).to_vec();
+        let _ = GlobalUnlock(m);
+        Some(b)
+    }
+}
+/// "HTML Format"에서 HTML만 꺼낸다. 적힌 자리는 바이트이고 믿을 수 없다.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn from_cf(b: &[u8]) -> String {
+    let head = String::from_utf8_lossy(&b[..b.len().min(1000)]).into_owned();
+    let at = |k: &str| head.split_once(k).and_then(|(_, t)| t.trim_start().split(|c: char| !c.is_ascii_digit()).next()?.parse::<usize>().ok());
+    let two = |a: &str, z: &str| b.get(at(a)?..at(z)?);
+    let hit = two("StartHTML:", "EndHTML:").filter(|h| !h.is_empty()).or_else(|| two("StartFragment:", "EndFragment:")).unwrap_or(b);
+    String::from_utf8_lossy(hit).trim_end_matches('\0').to_string()
 }
 /// GPUI의 클립보드에는 HTML 형식이 없다. 하나라도 넣지 못하면 없음을 돌려주고, 부른 쪽이 글만 다시 넣는다.
 #[cfg(windows)]
@@ -132,4 +176,6 @@ fn clipboard_offsets_are_bytes() {
     let h = cf_html("<b>가</b>");
     let at = |k: &str| h.split(k).nth(1).unwrap()[..10].parse::<usize>().unwrap();
     assert_eq!((&h[at("StartFragment:")..at("EndFragment:")], &h[at("StartHTML:")..][..6], at("EndHTML:")), ("<b>가</b>", "<html>", h.len()));
+    assert!(from_cf(h.as_bytes()).starts_with("<html>") && from_cf(h.as_bytes()).ends_with("</html>"));
+    for bad in ["", "StartHTML:-1\r\nEndHTML:-1\r\n<b>", "StartHTML:99999\r\nEndHTML:3\r\n", "StartHTML:99999999999999999999999"] { from_cf(bad.as_bytes()); }
 }

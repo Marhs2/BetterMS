@@ -10,6 +10,7 @@ mod extra;
 mod figure;
 mod lines;
 mod look;
+pub mod pivot;
 mod table;
 mod tabs;
 mod view;
@@ -404,6 +405,8 @@ impl Book {
             self.tab(i, &ask["tab"], now)
         } else if ask["sort"].is_object() {
             self.sort(i, &ask["sort"])
+        } else if ask["pivot"].is_object() {
+            self.pivot(i, &ask["pivot"], now)
         } else if ask["note"].is_object() {
             self.remark(i, &ask["note"])
         } else if ask.get("pick").is_some() {
@@ -448,6 +451,7 @@ impl Book {
         if puts.len() > MOST {
             return Err("한 번에 고치기에는 칸이 너무 많습니다.".into());
         }
+        self.unpivoted(i, &|g| puts.keys().any(|k| (g[0]..=g[2]).contains(&k.0) && (g[1]..=g[3]).contains(&k.1)))?;
         self.change(i, &text, puts)
     }
 

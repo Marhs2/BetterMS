@@ -508,7 +508,8 @@ impl Book {
                 "vmlDrawing" => notes(&t, mv.axis, &|k| mv.pos(k), &|_, l| mv.near(l as u32) as i64 - l),
                 "ctrlProp" => ["fmlaLink", "fmlaRange", "fmlaTxbx"].iter().fold(t, |t, k| each(&t, "formControlPr", &mut |el| reattr(el, k, &|f| Some(refs(&plain(f), true, &sheet, mv).map_or(f.into(), |f| esc(&f)))))),
                 "pivotTable" => {
-                    let mut cut = false;
+                    // 필터와 본문 사이를 벌리거나 좁혀도 안 된다.
+                    let mut cut = parse_xml(&t).ok().and_then(|x| pivot::zone(&x)).is_some_and(|g| mv.range(g).is_none_or(|n| (n[2] - n[0], n[3] - n[1]) != (g[2] - g[0], g[3] - g[1])));
                     let t = each(&t, "location", &mut |el| reattr(el, "ref", &|r| parse_range(r).and_then(|g| mv.range(g)).map(spell)).filter(|x| {
                         let size = |x: &str| tag(x, 0).and_then(|t| parse_range(attr(t.attrs, "ref")?)).map(|g| (g[2] - g[0], g[3] - g[1]));
                         size(x) == size(el)

@@ -6,10 +6,10 @@ use crate::ooxml::{El, Package, Res, Theme};
 use quick_xml::events::Event;
 use serde_json::Value;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 mod edit;
-pub use edit::Hwpx;
+pub use edit::{alone, Hwpx};
 #[cfg(test)]
 pub(crate) use edit::tests as shake;
 
@@ -62,7 +62,7 @@ pub fn open(pkg: &Package, seats: bool) -> Res<Value> {
     let (files, parts) = sections(pkg);
     let old = doubled(pkg);
     let head = part(pkg, HEADER).and_then(|t| tree(&t)).map_err(|_| "문서의 글자·문단 모양을 읽을 수 없습니다. 파일이 손상되었을 수 있습니다.")?;
-    let mut r = Reader { pkg, files, doc: Doc { id: pkg.id, ..Doc::default() }, old, sec: RefCell::default(), note: RefCell::new([0; 2]) };
+    let mut r = Reader { pkg, files, doc: Doc { id: pkg.id, ..Doc::default() }, old, sec: RefCell::default(), note: RefCell::new([0; 2]), memos: RefCell::default() };
     r.header(&head);
     for (i, p) in parts.iter().enumerate() {
         let mut x = part(pkg, p).and_then(|t| tree(&t)).map_err(|e| format!("{}번째 구역을 읽을 수 없습니다. {e}", i + 1))?;
@@ -70,6 +70,8 @@ pub fn open(pkg: &Package, seats: bool) -> Res<Value> {
             crate::docx::seated(&mut x, &mut ((i as u32) << SEC));
         }
         r.sec.replace(Section::default());
+        r.memos.borrow_mut().0.clear();
+        ends(&x, &mut r.memos.borrow_mut().0);
         let paras = r.paras(&x);
         r.doc.sections.push(Section { paras, ..r.sec.take() });
     }
@@ -236,6 +238,13 @@ struct Reader<'a> {
     sec: RefCell<Section>,
     /// 번호를 적지 않은 각주와 미주를 센다.
     note: RefCell<[i64; 2]>,
+    /// 이 구역에서 끝이 적힌 필드들과, 지금까지 나온 메모들의 번호
+    memos: RefCell<(HashSet<String>, HashSet<String>)>,
+}
+
+fn ends(e: &El, o: &mut HashSet<String>) {
+    if e.name == "fieldEnd" { o.extend(e.a("beginIDRef").map(str::to_string)) }
+    e.kids.iter().for_each(|k| ends(k, o));
 }
 
 impl Reader<'_> {
@@ -408,7 +417,10 @@ impl Reader<'_> {
             }
             _ => {
                 if matches!((k.name.as_str(), k.a("type")), ("hiddenComment", _) | ("fieldBegin", Some("MEMO"))) {
-                    put(Item::Note(Box::new(Note { kind: 2, num: Num::default(), paras: self.sub(k) })));
+                    let get = |n: &str| k.at("parameters")?.kids.iter().find(|p| p.a("name") == Some(n)).map(|p| p.text.trim().to_string()).filter(|t| !t.is_empty());
+                    // 번호가 겹치면 어느 것인지 알 수 없어 고칠 수 없다.
+                    let id = k.a("id").filter(|i| k.name == "fieldBegin" && !i.is_empty() && self.memos.borrow_mut().1.insert(i.to_string())).unwrap_or("").to_string();
+                    return put(Item::Memo(Box::new(Memo { open: self.memos.borrow().0.contains(&id), id, who: get("Author").unwrap_or_default(), when: get("CreateDateTime"), paras: self.sub(k) })));
                 }
                 if let Some(i) = self.ctrl(k).or_else(|| Some(Item::Obj(Box::new(self.obj(k)?)))) {
                     out.push((chr, i));
@@ -494,7 +506,7 @@ impl Reader<'_> {
                 // 명령과 달리 주소만 적힌 것은 쌍반점에서 끝나지 않는다.
                 hwp::address(&get("Path").map(|p| if p.contains('\\') { p.into() } else { p.replace(';', "\\;") }).or(get("Command").map(str::to_string))?)
             }).flatten()),
-            "fieldEnd" => Item::Close,
+            "fieldEnd" => match c.a("beginIDRef").filter(|i| self.memos.borrow().1.contains(*i)) { Some(i) => Item::Said(i.into()), None => Item::Close },
             _ => return None,
         })
     }

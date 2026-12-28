@@ -7,6 +7,7 @@ use crate::raw::{letters, plain, Node, ODD};
 use std::fmt::Write;
 
 const PEN: u32 = 2 << 24;
+pub(super) const NEWER: &str = "옛 형식(.hwp)에서는 할 수 없습니다. 한글에서 .hwpx로 저장하면 할 수 있습니다.";
 
 /// 되돌려 적을 때 알아야 할 것
 #[derive(Default)]
@@ -220,6 +221,7 @@ fn ctrl(r: &Rec, kids: &[Rec], odd: &str, o: &mut String) {
             let n = u16_at(d, 9) as usize;
             write!(o, " id=\"{}\" type=\"{}\"", u32_at(d, 11 + n * 2), match &id { b"%hlk" => "HYPERLINK", b"%%me" => "MEMO", _ => "OTHER" })
         }
+        "header" | "footer" => write!(o, " applyPageType=\"{}\"", ["BOTH", "EVEN", "ODD", "BOTH"][(u32_at(d, 4) & 3) as usize]),
         "colPr" => {
             let a = u16_at(d, 4);
             write!(o, " colCount=\"{}\" sameGap=\"{}\"", (a >> 2 & 255).max(1), if a & 1 << 12 != 0 { u16_at(d, 6) } else { 0 })
@@ -330,7 +332,15 @@ fn put_all(list: &[Node], level: u16, kin: &Kin, out: &mut Vec<u8>) -> Res<()> {
                 push(out, tag, level, &d);
                 put_all(&n.kids, level + 1, kin, out)?;
             }
-            "pagePr" => { push(out, PAGE, level, &raw(n, "d").ok_or(ODD)?); put_all(&n.kids, level + 1, kin, out)? }
+            "pagePr" => {
+                let mut d = raw(n, "d").ok_or(ODD)?;
+                let edge = |k: &str| n.c("margin").and_then(|m| num(m, k));
+                for (i, v) in [num(n, "width"), num(n, "height")].into_iter().chain(["left", "right", "top", "bottom", "header", "footer", "gutter"].map(edge)).enumerate() { if let Some(v) = int(v) { put(&mut d, i * 4, &v) } }
+                let wide = u32_at(&d, 36) & !1 | (n.a("landscape").as_deref() == Some("NARROWLY")) as u32;
+                put(&mut d, 36, &wide.to_le_bytes());
+                push(out, PAGE, level, &d);
+                put_all(&n.kids, level + 1, kin, out)?
+            }
             // 원문에 이미 있는 값을 읽기 좋게 적어 둔 것
             _ => {}
         }
@@ -438,7 +448,7 @@ fn put_ctrl(k: &Node, level: u16, kin: &Kin, out: &mut Vec<u8>) -> Res<()> {
             if let Some(id) = num(k, "id") { put(&mut d, at, &(id as u32).to_le_bytes()) }
             push(out, CTRL, level, &d);
         }
-        _ => push(out, CTRL, level, &raw(k, "d").ok_or(ODD)?),
+        _ => push(out, CTRL, level, &raw(k, "d").ok_or(NEWER)?),
     }
     put_all(&k.kids, level + 1, kin, out)
 }

@@ -2,6 +2,7 @@
 
 use super::lines::Move;
 use super::*;
+use crate::text::encode;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -58,22 +59,6 @@ fn fields(row: &str, sep: u8) -> (Vec<&str>, &str) {
 fn written(t: &str, sep: u8) -> String {
     let odd = t.starts_with("sep=") || t.bytes().any(|b| b == sep || matches!(b, b'"' | b'\n' | b'\r'));
     if odd { format!("\"{}\"", t.replace('"', "\"\"")) } else { t.into() }
-}
-
-fn encode(enc: &'static Encoding, bom: bool, text: &str) -> Result<Vec<u8>, char> {
-    let mark = if bom { "\u{feff}" } else { "" };
-    let wide = |f: fn(u16) -> [u8; 2]| mark.encode_utf16().chain(text.encode_utf16()).flat_map(f).collect();
-    if enc == encoding_rs::UTF_16LE {
-        return Ok(wide(u16::to_le_bytes));
-    }
-    if enc == encoding_rs::UTF_16BE {
-        return Ok(wide(u16::to_be_bytes));
-    }
-    let (b, _, bad) = enc.encode(text);
-    if bad {
-        return Err(text.chars().find(|c| enc.encode(c.encode_utf8(&mut [0; 4])).2).unwrap_or('?'));
-    }
-    Ok([mark.as_bytes(), &b].concat())
 }
 
 impl Grid {

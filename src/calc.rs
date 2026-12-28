@@ -1128,7 +1128,7 @@ fn days(y: i64, m: i64, d: i64) -> i64 {
 }
 
 /// 연월일 → 엑셀의 날짜 수
-fn serial(y: i64, m: i64, d: i64, d1904: bool) -> f64 {
+pub fn serial(y: i64, m: i64, d: i64, d1904: bool) -> f64 {
     let n = days(y, m, d) + 25_569;
     (if d1904 { n - 1462 } else if n < 61 { n - 1 } else { n }) as f64
 }

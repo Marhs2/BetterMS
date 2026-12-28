@@ -26,7 +26,7 @@ pub struct Hunt {
     past: Option<usize>,
     draft: String,
     /// 바꿀 말. 바꾸기를 폈을 때만 보인다.
-    new: Option<Entity<Field>>,
+    pub(super) new: Option<Entity<Field>>,
     swap: bool,
     /// 하나를 바꾼 다음이라, 다시 찾으면 그다음 결과로 간다.
     step: bool,
@@ -88,6 +88,7 @@ impl View {
 
     pub(super) fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.sheet.is_none() && self.pages.is_none() || self.photo().is_some() { return }
+        if self.read.way.band.is_some() { self.leave_caret(cx); }
         if self.find.is_none() {
             let f = cx.new(Field::new);
             cx.observe(&f, |s, _, cx| s.look_up(cx)).detach();
@@ -236,7 +237,7 @@ impl View {
 
     // ── 바꾸기 ──
 
-    pub(super) fn can_swap(&self) -> bool { self.can_edit() || self.is_word() && !self.edit.moving }
+    pub(super) fn can_swap(&self) -> bool { self.can_edit() || self.can_write() }
     pub(super) fn open_swap(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_swap() { return }
         if self.find.is_none() { self.open_find(window, cx) }
@@ -284,6 +285,7 @@ impl View {
     }
     /// 바꾼 수와 바꾸지 못한 수를 준다.
     fn swap_text(&mut self, all: bool, new: &str, cx: &mut Context<Self>) -> (usize, usize) {
+        if self.is_pad() { let h = self.hits.clone(); return (self.pad_swap(if all { &h } else { &h[self.hit..=self.hit] }, new, cx), 0) }
         let Some(d) = self.pages.clone() else { return (0, 0) };
         let l = d.spans(if all { &self.hits } else { &self.hits[self.hit..=self.hit] });
         let left = l.iter().filter(|s| s.is_none()).count();

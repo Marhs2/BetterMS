@@ -304,16 +304,53 @@ fn random_edits_come_back() {
             let mut roll = dice(seed);
             if (0..first["sections"].as_array().unwrap().len()).any(|s| h.unfold(s).is_err()) { continue }
             let mut at = agree(&first, &spell(&mut h.inner));
-            let mut n = 0;
-            for _ in 0..30 {
-                let ask = wild(&at, &mut roll);
+            let (mut n, mut mark) = (0, Value::Null);
+            for _ in 0..40 {
+                let ask = wild(&at, &mut roll, [&Value::Null, &mark]);
+                if ask["take"].is_object() { mark = h.copy(&ask).unwrap()["mark"].clone(); continue }
                 match h.edit(&ask) {
                     Ok(o) => { n += 1; assert!(o["at"][1][1].is_u64()); at = agree(&whole(&mut h), &spell(&mut h.inner)); }
-                    Err(e) => assert!(["표", "링크", "메모"].iter().any(|w| e.contains(w)), "{name} {ask}: {e}"),
+                    Err(e) => assert!(["표", "링크", "메모", "옛 형식", "여백"].iter().any(|w| e.contains(w)), "{name} {ask}: {e}"),
                 }
             }
             for _ in 0..n { h.turn(false).unwrap(); }
             assert!(h.media.new.is_empty() && h.view()().unwrap() == first, "{name}");
         }
     }
+}
+
+/// 복사하면 다른 종류의 문서에도 서식이 옮겨 가고, 우리끼리만 아는 값은 새지 않는다. 용지는 바뀌고, 옮길 수 없는 것은 조용히 빠지지 않는다.
+#[test]
+fn copies_and_page_setup() {
+    let (mut h, _) = load(&sample()).unwrap();
+    h.edit(&json!({ "at": [[2, 0], [2, 3]], "look": { "b": true, "color": "FF0000" } })).unwrap();
+    let c = h.copy(&json!({ "at": [[0, 0], [2, 3]], "take": {} })).unwrap();
+    let html = c["html"].as_str().unwrap();
+    assert!(html.contains("업무 보고서") && html.contains("font-weight:bold") && html.to_uppercase().contains("FF0000"), "{html}");
+    let path = format!("{}/tests/samples/공문.hwpx", env!("CARGO_MANIFEST_DIR"));
+    let mut w = Hwpx::new(Package::open(9, std::fs::read(path).unwrap()).unwrap());
+    w.edit(&json!({ "at": [[0, 0], [0, 0]], "paste": { "clip": c["mark"] } })).unwrap();
+    let t = w.pkg.text("Contents/section0.xml").unwrap();
+    assert!(t.contains("업무 보고서") && !t.contains(" d=\"") && !w.pkg.text(HEADER).unwrap().contains(" d=\""));
+    // 같은 문서에서는 있는 그대로 붙고, 다른 옛 문서에도 붙는다.
+    let (mut other, _) = load(&sample()).unwrap();
+    other.inner.pkg.id = 2;
+    for h in [&mut h, &mut other] {
+        h.edit(&json!({ "at": [[0, 0], [0, 0]], "paste": { "clip": c["mark"] } })).unwrap();
+        tidy(h);
+        let v = whole(h);
+        let t = v["sections"][0]["html"].as_str().unwrap();
+        assert_eq!(t.matches("업무 보고서").count(), 2, "{}", &t[..3000.min(t.len())]);
+    }
+    h.edit(&json!({ "at": [[0, 0], [0, 0]], "paper": { "size": [500.0, 700.0], "wide": true, "ml": 40.0 } })).unwrap();
+    let (_, v) = load(&h.bytes().unwrap()).unwrap();
+    let s = &v["sections"][0];
+    assert_eq!(["w", "h", "ml"].map(|k| s[k].as_f64().unwrap().round()), [700.0, 500.0, 40.0]);
+    let was = h.bytes().unwrap();
+    for ask in [json!({ "memo": { "do": "add", "text": "말" } }), json!({ "first": true }), json!({ "field": "PAGE" }), json!({ "number": "bottom-center" })] {
+        let mut ask = ask;
+        ask["at"] = json!([[1, 0], [1, 1]]);
+        assert!(h.edit(&ask).unwrap_err().contains("옛 형식"), "{ask}");
+    }
+    assert!(h.bytes().unwrap() == was);
 }

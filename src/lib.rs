@@ -3,6 +3,7 @@
 mod blank;
 mod calc;
 mod chart;
+mod clip;
 mod crypt;
 mod docx;
 mod drawing;
@@ -11,10 +12,12 @@ mod hwp5;
 mod hwpdraw;
 mod hwpx;
 mod numfmt;
+mod old;
 mod ole;
 mod ooxml;
 mod parts;
 mod past;
+mod pdf;
 mod pptx;
 mod raw;
 mod text;
@@ -29,6 +32,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, RwLockReadGuard};
 use std::time::UNIX_EPOCH;
 
+pub use old::modern;
 pub use xlsx::{cramped, tall};
 
 /// 칸을 고칠 때 보일 글. 그대로 다시 넣으면 같은 값이 된다. `raw`는 시트가 준 글이고, `plain`이면 수식이나 수가 아니다.
@@ -49,9 +53,11 @@ enum Doc {
     Hwp(Box<RwLock<hwp5::Hwp>>),
     /// CSV. 화면이 시트를 달라고 할 때 디스크에서 읽어 JSON으로 바꾼다.
     Table(Mutex<xlsx::Table>),
+    /// 메모와 표시를 더할 수 있게 연 PDF
+    Pdf(RwLock<pdf::Pdf>),
     /// 브라우저가 직접 그리는 파일 (PDF·이미지). 달라고 할 때마다 디스크에서 읽고 메모리에는 남기지 않는다.
     File(PathBuf, &'static str),
-    Text(text::Text),
+    Text(RwLock<text::Text>),
 }
 
 #[derive(Default)]
@@ -68,12 +74,12 @@ fn store() -> std::sync::MutexGuard<'static, Store> {
 /// 열 수 있는 확장자. 파일 선택 창과 화면이 함께 쓴다.
 pub const EXTENSIONS: &[&str] = &[
     "docx", "docm", "dotx", "xlsx", "xlsm", "xltx", "pptx", "pptm", "ppsx", "potx", "csv", "tsv", "pdf", "png", "jpg", "jpeg", "gif",
-    "webp", "bmp", "svg", "txt", "md", "log", "json", "xml", "hwp", "hwpx",
+    "webp", "bmp", "svg", "txt", "md", "log", "json", "xml", "hwp", "hwpx", "doc", "dot", "xls", "xlt", "ppt", "pps", "pot",
 ];
 
 /// 화면이 아이콘과 색을 고르는 종류.
 pub fn kind(ext: &str) -> &'static str {
-    match ext {
+    match old::modern(ext).unwrap_or(ext) {
         "docx" | "docm" | "dotx" => "docx",
         "xlsx" | "xlsm" | "xltx" | "csv" | "tsv" => "xlsx",
         "pptx" | "pptm" | "ppsx" | "potx" => "pptx",
@@ -130,8 +136,8 @@ pub fn handle(path: &str, body: &[u8]) -> Reply {
     match path {
         "/api/open" => api(body, |v| open(&v).map(|v| v.to_string())),
         "/api/sheet" => api(body, sheet),
-        "/api/edit" => api(body, |v| on_doc(&v, |b| if v["take"]["pick"].is_array() { b.choices(&v) } else if v["take"].is_object() { b.take(&v) } else { b.edit(&v) }, |t| t.edit(&v), |w| w.edit(&v), |d| if v["take"].is_object() { d.take(&v["take"]) } else { d.edit(&v) }, |h| h.edit(&v), |h| h.edit(&v))),
-        "/api/undo" => api(body, |v| on_doc(&v, |b| b.turn(v["again"] == true), |t| t.turn(v["again"] == true), |w| w.turn(v["again"] == true), |d| d.turn(v["again"] == true), |h| h.turn(v["again"] == true), |h| h.turn(v["again"] == true))),
+        "/api/edit" => api(body, |v| on_doc(&v, |b| if v["take"]["pick"].is_array() { b.choices(&v) } else if v["take"]["pivot"].is_array() { b.pivot_info(&v) } else if v["take"].is_object() { b.take(&v) } else { b.edit(&v) }, |t| t.edit(&v), |w| if v["take"].is_object() { w.copy(&v) } else { w.edit(&v) }, |d| if v["take"].is_object() { d.take(&v["take"]) } else { d.edit(&v) }, |h| if v["take"].is_object() { h.copy(&v) } else { h.edit(&v) }, |h| if v["take"].is_object() { h.copy(&v) } else { h.edit(&v) }, |t| write(t).edit(&v), |p| p.edit(&v))),
+        "/api/undo" => api(body, |v| on_doc(&v, |b| b.turn(v["again"] == true), |t| t.turn(v["again"] == true), |w| w.turn(v["again"] == true), |d| d.turn(v["again"] == true), |h| h.turn(v["again"] == true), |h| h.turn(v["again"] == true), |t| write(t).turn(v["again"] == true), |p| p.turn(v["again"] == true))),
         "/api/pages" => api(body, pages),
         "/api/save" => api(body, |v| {
             // 따로 적어 두는 것은 저장한 것으로 치지 않는다.
@@ -142,10 +148,13 @@ pub fn handle(path: &str, body: &[u8]) -> Reply {
             let deck = |d: &mut pptx::Deck| { let o = save(&v, || d.bytes().map(Ok))?; if kept(&o) { d.saved() } Ok(o) };
             let hwpx = |h: &mut hwpx::Hwpx| { let o = save(&v, || h.bytes().map(Ok))?; if kept(&o) { h.saved() } Ok(o) };
             let hwp = |h: &mut hwp5::Hwp| { let o = save(&v, || h.bytes().map(Ok))?; if kept(&o) { h.saved() } Ok(o) };
-            on_doc(&v, book, table, word, deck, hwpx, hwp)
+            // 디스크에 적는 동안에도 계속 칠 수 있게 붙잡고 있지 않는다.
+            let text = |t: &RwLock<text::Text>| { let o = save(&v, || if v["copy"] == true { write(t).copy() } else { write(t).bytes(v["utf8"] == true) })?; if kept(&o) { write(t).saved(Path::new(v["path"].as_str().unwrap_or(""))) } Ok(o) };
+            let pdf = |p: &mut pdf::Pdf| { let o = save(&v, || Ok(Ok(p.bytes().0.to_vec())))?; if kept(&o) { p.saved() } Ok(o) };
+            on_doc(&v, book, table, word, deck, hwpx, hwp, text, pdf)
         }),
         "/api/more" => api(body, |v| match store().docs.get(&(v["id"].as_u64().unwrap_or(0) as u32)).cloned().as_deref() {
-            Some(Doc::Text(t)) => t.more().map(|s| json!(s).to_string()),
+            Some(Doc::Text(t)) => write(t).more().map(|s| json!(s).to_string()),
             _ => Err("이미 닫힌 문서입니다.".into()),
         }),
         "/api/close" => api(body, |v| {
@@ -172,6 +181,11 @@ fn api(body: &[u8], f: impl FnOnce(Value) -> Res<String> + Send) -> Reply {
         t.map_err(|e| e.to_string())?.join().map_err(|_| "문서를 해석하는 중 문제가 생겼습니다.".to_string())?
     });
     reply("application/json; charset=utf-8", out.unwrap_or_else(|e| json!({ "locked": e == LOCKED || e == crypt::WRONG, "error": e }).to_string()))
+}
+
+/// 연 PDF의 지금 바이트와 새 객체에 쓸 번호. 화면이 저장할 것과 똑같은 것을 그리게 한다.
+pub fn pdf(id: u64) -> Option<(Arc<Vec<u8>>, u32)> {
+    match &**store().docs.get(&(id as u32))? { Doc::Pdf(p) => Some(read(p).bytes()), _ => None }
 }
 
 /// 바뀌었는지 알아보는 표시: [고친 시각(ms), 크기]
@@ -211,7 +225,7 @@ fn media(path: &str) -> Option<Reply> {
             Some(Reply { csp, ..reply(mime, std::fs::read(p).ok()?) })
         }
         Doc::Text(t) => {
-            let p = t.beside(&ooxml::url_decode(part))?;
+            let p = read(t).beside(&ooxml::url_decode(part))?;
             let mime = image_mime(&ext_of(&p))?;
             Some(Reply { csp: CSP_MEDIA, ..reply(mime, std::fs::read(p).ok()?) })
         }
@@ -220,7 +234,7 @@ fn media(path: &str) -> Option<Reply> {
         Doc::Book(b) => part_of(part, |f| read(b).pkg.read(f)),
         Doc::Hwpx(h) => part_of(part, |f| read(h).pkg.read(f)),
         Doc::Hwp(h) => part_of(part, |f| read(h).read(f)),
-        Doc::Table(_) => None,
+        Doc::Table(_) | Doc::Pdf(_) => None,
     }
 }
 
@@ -275,8 +289,10 @@ fn read<T>(b: &RwLock<T>) -> RwLockReadGuard<'_, T> {
     b.read().unwrap_or_else(|e| e.into_inner())
 }
 
+fn write<T>(b: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> { b.write().unwrap_or_else(|e| e.into_inner()) }
+
 /// 고칠 수 있는 문서에 일을 시킨다.
-fn on_doc(v: &Value, book: impl FnOnce(&mut xlsx::Book) -> Res<Value>, table: impl FnOnce(&mut xlsx::Table) -> Res<Value>, word: impl FnOnce(&mut docx::Word) -> Res<Value>, deck: impl FnOnce(&mut pptx::Deck) -> Res<Value>, hwpx: impl FnOnce(&mut hwpx::Hwpx) -> Res<Value>, hwp: impl FnOnce(&mut hwp5::Hwp) -> Res<Value>) -> Res<String> {
+fn on_doc(v: &Value, book: impl FnOnce(&mut xlsx::Book) -> Res<Value>, table: impl FnOnce(&mut xlsx::Table) -> Res<Value>, word: impl FnOnce(&mut docx::Word) -> Res<Value>, deck: impl FnOnce(&mut pptx::Deck) -> Res<Value>, hwpx: impl FnOnce(&mut hwpx::Hwpx) -> Res<Value>, hwp: impl FnOnce(&mut hwp5::Hwp) -> Res<Value>, text: impl FnOnce(&RwLock<text::Text>) -> Res<Value>, pdf: impl FnOnce(&mut pdf::Pdf) -> Res<Value>) -> Res<String> {
     let doc = store().docs.get(&(v["id"].as_u64().unwrap_or(0) as u32)).cloned().ok_or("이미 닫힌 문서입니다.")?;
     match &*doc {
         Doc::Book(b) => book(&mut b.write().unwrap_or_else(|e| e.into_inner())),
@@ -285,6 +301,8 @@ fn on_doc(v: &Value, book: impl FnOnce(&mut xlsx::Book) -> Res<Value>, table: im
         Doc::Deck(d) => deck(&mut d.write().unwrap_or_else(|e| e.into_inner())),
         Doc::Hwpx(h) => hwpx(&mut h.write().unwrap_or_else(|e| e.into_inner())),
         Doc::Hwp(h) => hwp(&mut h.write().unwrap_or_else(|e| e.into_inner())),
+        Doc::Text(t) => text(t),
+        Doc::Pdf(p) => pdf(&mut p.write().unwrap_or_else(|e| e.into_inner())),
         _ => Err("아직 고칠 수 없는 형식입니다.".into()),
     }
     .map(|v| v.to_string())
@@ -294,6 +312,10 @@ fn on_doc(v: &Value, book: impl FnOnce(&mut xlsx::Book) -> Res<Value>, table: im
 /// 지금 인코딩으로 적을 수 없는 글자가 있으면 쓰지 않고 그 글자를 알린다.
 fn save(v: &Value, bytes: impl FnOnce() -> Res<Result<Vec<u8>, (char, &'static str)>>) -> Res<Value> {
     let path = Path::new(v["path"].as_str().unwrap_or(""));
+    // 옛 형식은 읽기만 하고 새 형식으로만 저장한다. 원본을 덮지 않는다. 따로 적어 두는 것은 속만 새 형식이면 된다.
+    if let (Some(new), false) = (old::modern(&ext_of(path)), v["copy"] == true) {
+        return Err(format!("옛 형식(.{})으로는 저장할 수 없습니다. 새 형식(.{new})으로 저장해 주세요.", ext_of(path)));
+    }
     let now = stamp(path);
     if v["force"] != true && !v["stamp"].is_null() && json!(now) != v["stamp"] && now.is_some() {
         return Ok(json!({ "changed": true }));
@@ -349,6 +371,7 @@ fn pages(v: Value) -> Res<String> {
             o["layouts"] = json!(read(d).layouts());
             (o, "pptx")
         }
+        Doc::Text(t) => (write(t).now(&v)?, "text"),
         _ => return Err("쪽이 없는 문서입니다.".into()),
     };
     (o["id"], o["kind"]) = (v["id"].clone(), kind.into());
@@ -377,9 +400,6 @@ fn open(v: &Value) -> Res<Value> {
     let src = from.unwrap_or(p);
     let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let ext = ext_of(p);
-    if matches!(ext.as_str(), "doc" | "xls" | "ppt") {
-        return Err(format!("옛 형식(.{ext})은 열 수 없습니다. Office에서 .{ext}x로 다시 저장해 주세요."));
-    }
     let seen = stamp(p);
     let id = {
         let mut s = store();
@@ -387,15 +407,19 @@ fn open(v: &Value) -> Res<Value> {
         s.next
     };
     let (doc, mut o) = match kind(&ext) {
-        "pdf" | "image" => file(p, &ext)?,
+        "pdf" | "image" => {
+            let (doc, o) = file(src, &ext)?;
+            if ext == "pdf" && v["seats"] == true { (Doc::Pdf(RwLock::new(pdf::Pdf::new(std::fs::read(src).map_err(why)?, v["password"].as_str().unwrap_or("")))), o) } else { (doc, o) }
+        }
+        "text" if v["blank"] == true => { let mut t = text::Text::blank(p); let o = t.now(v)?; (Doc::Text(RwLock::new(t)), o) }
         "text" => {
-            let (t, o) = text::open(p, EXTENSIONS.contains(&ext.as_str()), v).map_err(|e| match ext.as_str() {
+            let (t, o) = text::open(src, EXTENSIONS.contains(&ext.as_str()), v).map_err(|e| match ext.as_str() {
                 _ if e != text::BINARY => e,
                 "" => "확장자가 없어 형식을 알 수 없습니다.".into(),
                 e if EXTENSIONS.contains(&e) => text::BINARY.into(),
                 _ => format!(".{ext} 파일은 지원하지 않습니다."),
             })?;
-            (Doc::Text(t), o)
+            (Doc::Text(RwLock::new(t)), o)
         }
         _ if matches!(ext.as_str(), "csv" | "tsv") => {
             std::fs::File::open(src).map_err(why)?;
@@ -409,10 +433,12 @@ fn open(v: &Value) -> Res<Value> {
         match &doc {
             Doc::Book(b) => b.write().unwrap_or_else(|e| e.into_inner()).edit.lose(),
             Doc::Table(t) => t.lock().unwrap_or_else(|e| e.into_inner()).lose(),
+            Doc::Text(t) => write(t).lose(p)?,
             Doc::Word(w) => w.write().unwrap_or_else(|e| e.into_inner()).past.lose(),
             Doc::Deck(d) => d.write().unwrap_or_else(|e| e.into_inner()).past.lose(),
             Doc::Hwpx(h) => h.write().unwrap_or_else(|e| e.into_inner()).past.lose(),
             Doc::Hwp(h) => h.write().unwrap_or_else(|e| e.into_inner()).inner.past.lose(),
+            Doc::Pdf(p) => p.write().unwrap_or_else(|e| e.into_inner()).lose(),
             _ => {}
         }
     }
@@ -484,16 +510,20 @@ fn file(p: &Path, ext: &str) -> Res<(Doc, Value)> {
 }
 
 fn load(id: u32, bytes: Vec<u8>, ext: &str, ask: &Value) -> Res<(Doc, Value)> {
+    let (bytes, ext, locked) = match old::modern(ext) {
+        Some(new) => { let (b, l) = old::convert(bytes, ext, ask["password"].as_str())?; (b, new, l) }
+        None => (bytes, ext, false),
+    };
     let pack = |bytes: Vec<u8>| Package::open(id, unlock(bytes, ask["password"].as_str())?);
     Ok(match ext {
         "docx" | "docm" | "dotx" => {
-            let sealed = bytes.starts_with(ole::MAGIC);
+            let sealed = locked || bytes.starts_with(ole::MAGIC);
             let p = pack(bytes)?;
             let v = docx::open(&p, ask["seats"] == true)?;
             (Doc::Word(Box::new(RwLock::new(docx::Word::new(p, sealed)))), v)
         }
         "pptx" | "pptm" | "ppsx" | "potx" => {
-            let sealed = bytes.starts_with(ole::MAGIC);
+            let sealed = locked || bytes.starts_with(ole::MAGIC);
             let p = pack(bytes)?;
             let mut v = pptx::open(&p, ask["seats"] == true)?;
             let d = pptx::Deck::new(p, sealed);
@@ -501,7 +531,7 @@ fn load(id: u32, bytes: Vec<u8>, ext: &str, ask: &Value) -> Res<(Doc, Value)> {
             (Doc::Deck(Box::new(RwLock::new(d))), v)
         }
         "xlsx" | "xlsm" | "xltx" => {
-            let sealed = bytes.starts_with(ole::MAGIC);
+            let sealed = locked || bytes.starts_with(ole::MAGIC);
             let (mut b, v) = xlsx::Book::open(pack(bytes)?)?;
             b.edit.sealed = sealed;
             (Doc::Book(Box::new(RwLock::new(b))), v)
@@ -529,7 +559,7 @@ fn unlock(bytes: Vec<u8>, password: Option<&str>) -> Res<Vec<u8>> {
         return Ok(bytes);
     }
     let o = ole::Ole::open(bytes).ok_or(crypt::BROKEN)?;
-    let data = o.read("EncryptedPackage").ok_or("확장자와 달리 옛 형식으로 저장된 파일입니다. Office에서 새 형식으로 다시 저장해 주세요.")?;
+    let data = o.read("EncryptedPackage").ok_or("확장자와 달리 옛 형식으로 저장된 파일입니다. 파일 이름의 끝을 .doc, .xls, .ppt로 바꿔서 열어 주세요.")?;
     let info = o.read("EncryptionInfo").ok_or(crypt::UNKNOWN)?;
     // Excel은 구조만 보호한 통합 문서를 정해진 암호로 잠근다. Office는 이 암호를 묻지 않는다.
     crypt::open(&info, &data, password.unwrap_or("VelvetSweatshop")).map_err(|e| if password.is_none() && e == crypt::WRONG { LOCKED.into() } else { e })

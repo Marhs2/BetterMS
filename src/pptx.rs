@@ -111,6 +111,7 @@ fn seat(x: &mut El, no: usize, layout: Option<&El>) {
                 _ => "내용을 입력하세요",
             });
             k.attrs.push(("data-i".into(), i.to_string()));
+            k.attrs.push(("data-kind".into(), k.name.clone()));
             k.attrs.extend(what.map(|w| ("data-ask".into(), w.into())));
         }
     }
@@ -163,19 +164,19 @@ fn comments(pkg: &Package, rels: &Rels, who: &HashMap<String, String>) -> Vec<Va
 
 // ───────────────────────── 움직임 ─────────────────────────
 
-/// 화면이 흉내 낼 수 있는 전환 하나: `cut`, `fade`, `push-방향`. 비어 있으면 문서에 없는 것이다.
+/// 화면이 흉내 낼 수 있는 전환 하나: `cut`, `fade`, `push-방향`(밀기), `over-방향`(덮기), `wipe-방향`(닦기). 비어 있으면 문서에 없는 것이다.
 fn transition(x: &El) -> String {
     let alt = |n: &str| x.cs("AlternateContent").find_map(|a| a.c(n)?.c("transition"));
     let Some(t) = x.c("transition").or_else(|| alt("Fallback")).or_else(|| alt("Choice")) else { return String::new() };
     let Some(k) = t.kids.iter().find(|k| !matches!(k.name.as_str(), "sndAc" | "extLst")) else { return "cut".into() };
     match k.name.as_str() {
         "cut" => "cut".into(),
-        "push" | "cover" | "pull" | "wipe" => format!("push-{}", k.a("dir").and_then(|d| d.chars().next()).filter(|d| "lrud".contains(*d)).unwrap_or('l')),
+        n @ ("push" | "cover" | "pull" | "wipe") => format!("{}-{}", match n { "cover" => "over", "wipe" => n, _ => "push" }, k.a("dir").and_then(|d| d.chars().next()).filter(|d| "lrud".contains(*d)).unwrap_or('l')),
         _ => "fade".into(),
     }
 }
 
-/// 움직임 하나. 화면은 `act`만 정확히 지키고 모양(`fx`)은 네 가지로 줄여 보인다.
+/// 움직임 하나. 화면은 `act`만 정확히 지키고 모양(`fx`)은 네 가지로 줄여 보인다. 커진 채로 남는 강조는 `grow`이고 `to`가 그 배율이다.
 struct Fx {
     /// 도형 번호와, 문단만 움직일 때 그 범위
     shape: String,
@@ -284,7 +285,10 @@ fn effects(t: &El, at: f64, out: &mut Vec<Fx>) {
         },
         _ => return,
     };
+    let big = list.kids.iter().filter(|k| k.name == "animScale" && class == "emph" && k.at("cBhvr/cTn").is_none_or(|c| c.a("autoRev").is_none())).find_map(|k| Some((k.c("by")?.num("x")? / 1e5, k.c("by")?.num("y")? / 1e5)));
+    if let Some((x, y)) = big { to = (x.clamp(0.0, 10.0), y.clamp(0.0, 10.0)) }
     let fx = match c.num("presetID").unwrap_or(0.0) as u32 {
+        _ if big.is_some() => "grow",
         _ if act != "in" && act != "out" => "",
         1 => "appear",
         2 | 7 | 12 | 37 | 42 | 47 => "fly",
@@ -498,6 +502,6 @@ mod tests {
         assert_eq!(t(""), "");
         assert_eq!(t("<transition><cut/></transition>"), "cut");
         assert_eq!(t("<transition><push dir=\"u\"/></transition>"), "push-u");
-        assert_eq!(t("<AlternateContent><Choice><transition><vortex/></transition></Choice><Fallback><transition><wipe/></transition></Fallback></AlternateContent>"), "push-l");
+        assert_eq!(t("<AlternateContent><Choice><transition><vortex/></transition></Choice><Fallback><transition><wipe/></transition></Fallback></AlternateContent>"), "wipe-l");
     }
 }

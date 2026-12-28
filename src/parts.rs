@@ -1,7 +1,7 @@
 //! 파일 안의 파트를 더하고 잇고 복사하기. 발표와 통합 문서가 함께 쓴다.
 
 use crate::ooxml::*;
-use crate::raw::{append, tree, with_attr, Node, ODD};
+use crate::raw::{append, clean, tree, with_attr, Node, ODD};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
@@ -65,9 +65,21 @@ pub fn ids(n: &Node, o: &mut Vec<u64>) {
     n.kids.iter().for_each(|k| ids(k, o));
 }
 
+/// 옮겨 갈 파트(`here`)에 없는 이름 공간은 요소에 적어 준다.
+pub fn known(n: &mut Node, theirs: &[(String, String)], here: &[(String, String)]) {
+    let own = names(&n.open);
+    let mut o = String::new();
+    for (k, v) in theirs.iter().filter(|t| !here.contains(t) && !own.iter().any(|o| o.0 == t.0)) {
+        if o.is_empty() { n.write(&mut o) }
+        if k.is_empty() || o.contains(&format!("{k}:")) { n.open = with_attr(&n.open, &if k.is_empty() { "xmlns".into() } else { format!("xmlns:{k}") }, v) }
+    }
+}
+
 /// 관계를 가리키는 속성을 새 번호로 바꾼다.
-fn rename(k: &mut Node, theirs: &[(String, String)], map: &HashMap<String, String>) {
-    for (pre, _) in theirs.iter().filter(|t| t.1.ends_with("/relationships")) {
+pub fn rename(k: &mut Node, theirs: &[(String, String)], map: &HashMap<String, String>) {
+    // 같은 접두사가 두 번 있으면 바꾼 번호를 또 바꾼다.
+    let pres: std::collections::BTreeSet<&str> = theirs.iter().filter(|t| t.1.ends_with("/relationships")).map(|t| &*t.0).collect();
+    for pre in pres {
         for a in ["id", "embed", "link", "pict", "dm", "lo", "qs", "cs"] {
             let full = format!("{pre}:{a}");
             let old = crate::raw::tag(&k.open, 0).filter(|_| k.open.starts_with('<')).and_then(|t| crate::raw::attr(t.attrs, &full).map(String::from));
@@ -79,7 +91,9 @@ fn rename(k: &mut Node, theirs: &[(String, String)], map: &HashMap<String, Strin
 
 /// 넣을 수 있는 그림 파일: (내용, 확장자, 종류)
 pub fn photo(file: &str) -> Res<(Vec<u8>, &'static str, &'static str)> {
-    let b = std::fs::read(file).map_err(|_| "그림 파일을 읽지 못했습니다.")?;
+    drawn(std::fs::read(file).map_err(|_| "그림 파일을 읽지 못했습니다.")?)
+}
+pub fn drawn(b: Vec<u8>) -> Res<(Vec<u8>, &'static str, &'static str)> {
     let (ext, mime) = match &b[..] {
         [0x89, b'P', b'N', b'G', ..] => ("png", "image/png"),
         [0xff, 0xd8, ..] => ("jpeg", "image/jpeg"),
@@ -119,6 +133,47 @@ pub fn address(raw: &str) -> Res<String> {
     Ok(if s.contains('@') && !s.contains('/') { format!("mailto:{s}") } else { format!("https://{s}") })
 }
 /// 링크를 걸 글이 없을 때 대신 적을 글
+/// 메모에 적을 글
+pub fn said(v: &Value) -> Res<String> {
+    let t = clean(v.as_str().unwrap_or("")).replace('\u{c}', " ");
+    if t.trim().is_empty() { return Err("메모에 적을 글이 없습니다.".into()) }
+    if t.chars().count() > 30_000 { return Err("메모가 너무 깁니다.".into()) }
+    Ok(t)
+}
+
+/// 1970년부터 센 지금의 초
+pub fn now() -> i64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.as_secs() as i64) }
+/// 컴퓨터의 시간대가 세계 시각보다 앞선 초. Word와 한글은 적은 사람의 시각을 그대로 적는다.
+pub fn zone() -> i64 {
+    #[cfg(unix)]
+    {
+        extern "C" { fn localtime_r(t: *const i64, tm: *mut [i64; 8]) -> *mut u8; }
+        // `struct tm`은 int 아홉 개 뒤에 시간대의 차이를 long으로 둔다.
+        let mut tm = [0i64; 8];
+        // SAFETY: 64비트의 리눅스와 macOS에서 `struct tm`은 56바이트라 넘치지 않는다.
+        if unsafe { localtime_r(&now(), &mut tm) }.is_null() { 0 } else { tm[5] }
+    }
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        extern "system" { fn GetTimeZoneInformation(z: *mut [i32; 43]) -> u32; }
+        // 차이가 0번째, 표준 시간과 여름 시간에 더할 것이 21번째와 42번째에 있다. 모두 분이다.
+        let mut z = [0i32; 43];
+        // SAFETY: `TIME_ZONE_INFORMATION`은 172바이트다.
+        match unsafe { GetTimeZoneInformation(&mut z) } { 1 => -60 * (z[0] + z[21]) as i64, 2 => -60 * (z[0] + z[42]) as i64, 0 => -60 * z[0] as i64, _ => 0 }
+    }
+}
+/// 1970년부터 센 초 → `2026-01-02T03:04:05Z`
+pub fn utc(s: i64) -> String {
+    // 3월에 시작하는 해로 세면 윤일이 해의 끝에 온다.
+    let day = s.div_euclid(86_400) + 719_468;
+    let (era, d) = (day.div_euclid(146_097), day.rem_euclid(146_097));
+    let y = (d - d / 1460 + d / 36_524 - d / 146_096) / 365;
+    let doy = d - (365 * y + y / 4 - y / 100);
+    let m = (5 * doy + 2) / 153;
+    let (dd, mm) = (doy - (153 * m + 2) / 5 + 1, if m < 10 { m + 3 } else { m - 9 });
+    format!("{:04}-{mm:02}-{dd:02}T{:02}:{:02}:{:02}Z", y + era * 400 + (mm < 3) as i64, s.rem_euclid(86_400) / 3600, s.rem_euclid(3600) / 60, s.rem_euclid(60))
+}
 pub fn shown(url: &str) -> &str { url.strip_prefix("mailto:").unwrap_or(url) }
 
 impl Package {
@@ -245,11 +300,42 @@ impl Package {
 
     /// 그림 파일을 `stem`으로 시작하는 이름으로 넣고 `from`이 가리키게 한 뒤 관계 번호를 돌려준다.
     pub fn picture(&mut self, from: &str, stem: &str, file: &str) -> Res<String> {
-        let (b, ext, mime) = photo(file)?;
+        self.pictured(from, stem, photo(file)?)
+    }
+    pub fn pictured(&mut self, from: &str, stem: &str, (b, ext, mime): (Vec<u8>, &str, &str)) -> Res<String> {
         let path = self.fresh(stem, ext);
         self.typed(ext, mime)?;
         self.blobs.insert(path.clone(), b.into());
         self.link(from, &path, &format!("{REL}/image"), false)
+    }
+
+    /// 다른 파일의 파트를 그것이 가리키는 것까지 가져온다. 똑같은 그림이 이미 있으면 그것을 쓴다.
+    pub fn brought(&mut self, from: &Package, part: &str, seen: &mut HashMap<String, String>) -> Res<String> {
+        if let Some(p) = seen.get(part) { return Ok(p.clone()) }
+        let (b, mime, rels) = (from.read(part).ok_or(ODD)?, from.mime(part)?, from.rels_of(part));
+        if mime.starts_with("image/") && self.read(part).is_some_and(|had| had == b) { return Ok(part.into()) }
+        let (stem, ext) = part.rsplit_once('.').ok_or(ODD)?;
+        let path = self.fresh(stem.trim_end_matches(|c: char| c.is_ascii_digit()), ext);
+        seen.insert(part.into(), path.clone());
+        match String::from_utf8(b) {
+            Ok(t) if ext == "xml" => { self.parts.insert(path.clone(), t); }
+            Ok(t) => { self.blobs.insert(path.clone(), t.into_bytes().into()); }
+            Err(e) => { self.blobs.insert(path.clone(), e.into_bytes().into()); }
+        }
+        if mime.starts_with("image/") { self.typed(ext, &mime)? }
+        if self.mime(&path).ok().as_ref() != Some(&mime) {
+            let t = self.text("[Content_Types].xml").ok_or(ODD)?;
+            self.parts.insert("[Content_Types].xml".into(), append(&t, "Override", &format!("PartName=\"/{}\" ContentType=\"{mime}\"", esc(&path)))?);
+        }
+        let mut l = String::new();
+        for (id, target, kind, outer) in rels {
+            let to = if outer { format!("{}\" TargetMode=\"External", esc(&target)) } else { format!("/{}", esc(&self.brought(from, &target, seen)?)) };
+            l += &format!("<Relationship Id=\"{id}\" Type=\"{}\" Target=\"{to}\"/>", esc(&kind));
+        }
+        if !l.is_empty() {
+            self.parts.insert(rels_path(&path), format!("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">{l}</Relationships>"));
+        }
+        Ok(path)
     }
 
     /// 다른 자리에 붙일 수 있게 떠 둔다. `root`는 요소가 든 파트의 맨 위 태그다.
@@ -287,13 +373,7 @@ impl Package {
             visit(n, &mut |k| if matches!(k.name(), "stCxn" | "endCxn") {
                 if let Some(i) = k.a("id").and_then(|i| swapped.get(&i)) { k.open = with_attr(&k.open, "id", &i.to_string()) }
             });
-            // 붙일 곳에 없는 이름 공간은 요소에 적어 준다.
-            let own = names(&n.open);
-            for (k, v) in theirs.iter().filter(|t| !here.contains(t) && !own.iter().any(|o| o.0 == t.0)) {
-                let mut o = String::new();
-                n.write(&mut o);
-                if k.is_empty() || o.contains(&format!("{k}:")) { n.open = with_attr(&n.open, &if k.is_empty() { "xmlns".into() } else { format!("xmlns:{k}") }, v) }
-            }
+            known(n, &theirs, &here);
         }
         Ok(new)
     }

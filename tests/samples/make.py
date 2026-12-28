@@ -1,5 +1,7 @@
 """샘플 문서 생성기. pip install python-docx openpyxl python-pptx pillow
-이름을 주면 그것만 만든다: python make.py hwpx"""
+이름을 주면 그것만 만든다: python make.py hwpx
+"옛 …" 파일은 매출.xlsx, 보고서.docx, 발표.pptx를 LibreOffice에서 옛 형식으로 저장한 것이다
+(soffice --headless --convert-to xls). 발표는 크기를 줄이려고 미리 보기 그림을 뺐다."""
 import io, datetime, pathlib, sys
 from PIL import Image, ImageDraw
 

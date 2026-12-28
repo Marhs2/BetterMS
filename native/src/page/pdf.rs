@@ -1,5 +1,7 @@
 //! PDF: 쪽은 hayro가 그림으로 그리고, 찾고 고를 수 있게 보이지 않는 글자를 그 자리에 얹는다.
 
+pub mod ink;
+
 use super::*;
 use hayro::hayro_interpret::font::{FontData, FontQuery, GlyphRun};
 use hayro::hayro_interpret::hayro_cmap::{BfString, CidFamily, WritingMode};
@@ -54,14 +56,19 @@ fn place(p: &hayro::hayro_syntax::page::Page, x: f32, y: f32, k: [f64; 2]) -> Af
     Affine::scale_non_uniform(k[0], k[1]) * Affine::translate((-x as f64, -y as f64)) * Affine::scale(PT as f64) * p.initial_transform(true).to_kurbo()
 }
 
-pub fn open(path: &str) -> Result<Doc, String> {
-    // shortcut: 파일을 통째로 메모리에 둔다. 수백 MB짜리가 흔하면 파일을 메모리에 이어 붙여 읽는다.
-    let bytes = std::fs::read(path).map_err(|e| format!("파일을 읽지 못했습니다. {e}"))?;
-    let pdf = catch_unwind(|| Pdf::new(bytes)).unwrap_or(Err(LoadPdfError::Invalid)).map_err(|e| match e {
-        LoadPdfError::Decryption(DecryptionError::PasswordProtected) => "암호가 걸린 PDF입니다. 이 시제품은 아직 암호를 받지 못합니다.",
+/// 암호를 묻는 말은 엔진이 Office 문서에 하는 말과 같아야 화면이 암호 칸을 띄운다.
+fn parse(bytes: Arc<Vec<u8>>, pass: Option<&str>) -> Result<Pdf, String> {
+    catch_unwind(|| Pdf::new_with_password(bytes, pass.unwrap_or(""))).unwrap_or(Err(LoadPdfError::Invalid)).map_err(|e| match e {
+        LoadPdfError::Decryption(DecryptionError::PasswordProtected) if pass.is_none() => "암호가 걸린 문서입니다.",
+        LoadPdfError::Decryption(DecryptionError::PasswordProtected) => "암호가 맞지 않습니다.",
         LoadPdfError::Decryption(_) => "지원하지 않는 방식으로 잠근 PDF입니다.",
         LoadPdfError::Invalid => "PDF 형식이 아니거나 손상된 파일입니다.",
-    })?;
+    }.into())
+}
+
+// shortcut: 파일을 통째로 메모리에 둔다. 수백 MB짜리가 흔하면 파일을 메모리에 이어 붙여 읽는다.
+pub fn open(bytes: Arc<Vec<u8>>, pass: Option<&str>) -> Result<Doc, String> {
+    let pdf = parse(bytes, pass)?;
     let mut doc = Doc::default();
     for (i, p) in pdf.pages().iter().enumerate() {
         let (w, h) = p.render_dimensions();
@@ -73,9 +80,17 @@ pub fn open(path: &str) -> Result<Doc, String> {
     doc.stack(false);
     let d = catch_unwind(AssertUnwindSafe(|| { let k = Dests::new(&pdf); k.outline(&pdf) }));
     doc.heads = d.unwrap_or_default();
+    (doc.marks, doc.signed) = (ink::read(&pdf), catch_unwind(AssertUnwindSafe(|| ink::signed(&pdf))).unwrap_or(false));
     doc.pdf = Some(Arc::new(pdf));
     Ok(doc)
 }
+
+/// 메모와 표시를 고친 `bytes`를 읽어, 쪽과 글은 그대로 두고 바꿔 끼운다.
+pub fn again(d: &Doc, bytes: Arc<Vec<u8>>, pass: Option<&str>) -> Option<Doc> {
+    let pdf = parse(bytes, pass).ok().filter(|p| p.pages().len() == d.pages.len())?;
+    Some(Doc { marks: ink::read(&pdf), pdf: Some(Arc::new(pdf)), ..twin(d) })
+}
+pub fn twin(d: &Doc) -> Doc { Words { text: d.text.clone(), canvases: d.canvases.clone(), areas: d.areas.clone(), dests: None }.onto(d) }
 
 /// 문서 안에서 이름이나 쪽으로 가리키는 곳을 찾는다.
 struct Dests { pages: HashMap<ObjectIdentifier, usize>, names: HashMap<Vec<u8>, Goal> }
@@ -159,19 +174,23 @@ impl Dests {
     }
 }
 
-/// PDF에 적힌 글을 읽는다.
-fn said(b: &[u8]) -> String {
+/// PDF에 적힌 글을 적힌 대로
+fn told(b: &[u8]) -> String {
     let s: String = match b {
         [0xfe, 0xff, b @ ..] => String::from_utf16_lossy(&b.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect::<Vec<_>>()),
         [0xef, 0xbb, 0xbf, b @ ..] => String::from_utf8_lossy(b).into(),
         // 정해진 것은 아니지만 UTF-8로 적는 프로그램이 많다.
         _ => std::str::from_utf8(b).map_or_else(|_| b.iter().map(|c| *c as char).collect(), Into::into),
     };
-    s.split(|c: char| c.is_whitespace() || c.is_control()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ").chars().take(2000).collect()
+    s.replace("\r\n", "\n").replace('\r', "\n")
+}
+/// PDF에 적힌 글을 한 줄로 읽는다.
+fn said(b: &[u8]) -> String {
+    told(b).split(|c: char| c.is_whitespace() || c.is_control()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ").chars().take(2000).collect()
 }
 
 /// `at`(쪽 안의 x, y, 너비, 높이)을 `n` 픽셀로 그린다.
-pub fn paint(pdf: &Pdf, page: usize, at: [f32; 4], n: [u16; 2], tone: crate::prefs::Tone) -> Option<gpui::RenderImage> {
+pub fn paint(pdf: &Pdf, marks: &[ink::Mark], page: usize, at: [f32; 4], n: [u16; 2], tone: crate::prefs::Tone) -> Option<gpui::RenderImage> {
     let p = &pdf.pages()[page];
     let m = catch_unwind(AssertUnwindSafe(|| {
         // shortcut: 무늬와 투명 가면 안의 그림은 미리 보지 못한다. 그리개가 스스로 크기를 살피게 되면 지운다.
@@ -179,7 +198,9 @@ pub fn paint(pdf: &Pdf, page: usize, at: [f32; 4], n: [u16; 2], tone: crate::pre
         r.walk(p);
         if r.huge { return None }
         let mut c = RenderContext::new(n[0], n[1]);
-        render_into(p, &RenderCache::new(), &settings(), &RenderSettings::default(), &mut c, place(p, at[0], at[1], [n[0] as f64 / at[2] as f64, n[1] as f64 / at[3] as f64]));
+        let k = [n[0] as f64 / at[2] as f64, n[1] as f64 / at[3] as f64];
+        render_into(p, &RenderCache::new(), &settings(), &RenderSettings::default(), &mut c, place(p, at[0], at[1], k));
+        ink::draw(&mut c, marks, page, Affine::scale_non_uniform(k[0], k[1]) * Affine::translate((-at[0] as f64, -at[1] as f64)));
         c.flush();
         let mut m = Pixmap::new(n[0], n[1]);
         c.render_with(&mut m, &mut Resources::default(), RasterizerSettings { target_init: TargetInit::Clear(WHITE), ..Default::default() });
@@ -218,6 +239,7 @@ impl Words {
     pub fn onto(self, d: &Doc) -> Doc {
         let mut n = Doc::default();
         (n.text, n.canvases, n.pdf, n.areas) = (self.text, self.canvases, d.pdf.clone(), self.areas);
+        (n.id, n.open, n.marks, n.signed) = (d.id, d.open.clone(), d.marks.clone(), d.signed);
         n.heads = d.heads.iter().map(|h| Head { text: h.text.clone(), ..*h }).collect();
         for (p, (c, old)) in d.pages.iter().zip(n.canvases.iter_mut().zip(&d.canvases)) {
             let s = &p.slices[0];
@@ -383,7 +405,7 @@ mod tests {
         assert_eq!((d.pages.len(), d.find("하반기 운영 보고서").len()), (5, 1));
         // 찾은 글이 그려진 자리에 있다: 그 줄에는 잉크가 있고 종이 구석에는 없다.
         let (y, h) = d.spot(d.find("하반기 운영 보고서")[0].0).unwrap();
-        let ink = |at: [f32; 4]| paint(&pdf, 0, at, [200, 40], Default::default()).unwrap().as_bytes(0).unwrap().iter().any(|b| *b < 128);
+        let ink = |at: [f32; 4]| paint(&pdf, &[], 0, at, [200, 40], Default::default()).unwrap().as_bytes(0).unwrap().iter().any(|b| *b < 128);
         assert!(ink([100.0, y - d.pages[0].y, 300.0, h]) && !ink([0.0, 0.0, 60.0, 20.0]));
     }
 
@@ -403,10 +425,7 @@ mod tests {
         for (i, o) in objs.iter().enumerate() { at.push(f.len()); f += &format!("{} 0 obj\n{o}\nendobj\n", i + 1) }
         let x = f.len();
         f += &format!("xref\n0 8\n0000000000 65535 f \n{}trailer\n<</Size 8/Root 1 0 R>>\nstartxref\n{x}\n%%EOF", at.iter().map(|n| format!("{n:010} 00000 n \n")).collect::<String>());
-        let p = std::env::temp_dir().join(format!("betterms-links-{}.pdf", std::process::id()));
-        std::fs::write(&p, f).unwrap();
-        let d = open(p.to_str().unwrap()).unwrap();
-        std::fs::remove_file(p).unwrap();
+        let d = open(Arc::new(f.into_bytes()), None).unwrap();
         assert_eq!(d.heads.iter().map(|h| (h.text.as_str(), h.level, h.page, h.y.round())).collect::<Vec<_>>(), [("One", 0, 0, 0.0), ("둘", 0, 1, 133.0)]);
         let (mut w, pdf) = (Words::default(), d.pdf.clone().unwrap());
         for i in 0..2 { w.read(&pdf, i, [800.0, 1066.7]) }
@@ -417,9 +436,6 @@ mod tests {
 
     #[test]
     fn broken_files_say_so() {
-        let p = std::env::temp_dir().join("betterms-broken.pdf");
-        std::fs::write(&p, b"%PDF-1.7 nothing").unwrap();
-        assert!(open(p.to_str().unwrap()).is_err_and(|e| e.contains("손상")));
-        std::fs::remove_file(p).unwrap();
+        assert!(open(Arc::new(b"%PDF-1.7 nothing".to_vec()), None).is_err_and(|e| e.contains("손상")));
     }
 }

@@ -12,7 +12,7 @@ const STEP: f64 = 1000.0;
 pub(super) struct Head {
     all: Vec<Node>,
     /// 여백 값이 두 배로 적힌 옛 판
-    old: bool,
+    pub(super) old: bool,
     dirty: bool,
     seen: HashMap<(String, String), String>,
 }
@@ -39,7 +39,7 @@ impl Head {
         self.all.iter_mut().find(|n| n.name() == "head").ok_or(ODD.into())
     }
     /// `refList`에 든 목록. 없으면 만든다.
-    fn list(&mut self, name: &str) -> Res<&mut Node> {
+    pub(super) fn list(&mut self, name: &str) -> Res<&mut Node> {
         let r = self.root()?.c_mut("refList").ok_or(ODD)?;
         if r.c(name).is_none() {
             let pre = r.pre();
@@ -60,7 +60,7 @@ impl Head {
         if let Some(id) = l.kids.iter().filter(|k| k.name() == new.name() && k.kids.len() == new.kids.len()).find(|k| show(k) == want).and_then(|k| k.a("id")) { return Ok(id) }
         self.push(list, new)
     }
-    fn push(&mut self, list: &str, new: Node) -> Res<String> {
+    pub(super) fn push(&mut self, list: &str, new: Node) -> Res<String> {
         let l = self.list(list)?;
         let id = l.kids.iter().filter_map(|k| k.a("id")?.parse::<u32>().ok()).max().map_or(0, |n| n + 1).max((list != "charProperties" && list != "paraProperties") as u32).to_string();
         l.hold().push(Node { open: with_attr(&new.open, "id", &id), ..new });
@@ -107,7 +107,7 @@ impl Head {
         Ok(id)
     }
     /// 언어마다 그 글꼴의 번호. 없으면 더한다.
-    fn font(&mut self, name: &str) -> Res<Vec<(String, String)>> {
+    pub(super) fn font(&mut self, name: &str) -> Res<Vec<(String, String)>> {
         let (mut o, mut new) = (vec![], false);
         for l in self.list("fontfaces")?.kids.iter_mut().filter(|k| k.name() == "fontface") {
             let Some(lang) = l.a("lang") else { continue };
@@ -132,8 +132,12 @@ impl Head {
     pub(super) fn style(&mut self, id: &str) -> Option<Node> {
         self.find("styles", id).ok()?
     }
+    /// 이름이 `name`인 스타일. 없을 수도 있다.
+    pub(super) fn called(&mut self, name: &str) -> Res<Option<Node>> {
+        Ok(self.list("styles")?.kids.iter().find(|s| s.name() == "style" && s.a("name").as_deref() == Some(name)).cloned())
+    }
     /// 이름으로 찾은 문단 스타일. 이름이 없으면 바탕이 되는 첫 스타일
-    fn named(&mut self, name: &str) -> Res<Node> {
+    pub(super) fn named(&mut self, name: &str) -> Res<Node> {
         let mut l = self.list("styles")?.kids.iter().filter(|s| s.name() == "style" && s.a("type").as_deref() != Some("CHAR"));
         (if name.is_empty() { l.next() } else { l.find(|s| s.a("name").as_deref() == Some(name)) }).cloned().ok_or(format!("이 문서에 '{name}' 스타일이 없습니다."))
     }
@@ -191,7 +195,7 @@ impl Head {
     }
 
     /// 쓸 글머리 기호나 새 번호 목록의 번호
-    fn mark(&mut self, bullet: bool) -> Res<String> {
+    pub(super) fn mark(&mut self, bullet: bool) -> Res<String> {
         let pre = self.root()?.pre();
         let para = |attrs: &str, text: &str| format!("<{pre}paraHead {attrs} align=\"LEFT\" useInstWidth=\"{}\" autoIndent=\"1\" widthAdjust=\"0\" textOffsetType=\"PERCENT\" textOffset=\"50\" {text}</{pre}paraHead>", !bullet as u8);
         const NONE: &str = "charPrIDRef=\"4294967295\" checkable=\"0\"";
@@ -210,7 +214,7 @@ fn has(p: &Node, name: &str) -> bool {
     p.kids.iter().any(|k| k.name() == name || matches!(k.name(), "switch" | "case" | "default") && has(k, name))
 }
 /// 판마다 따로 적힌 값을 모두 고친다. `f`가 받는 수는 값을 적을 때 곱할 배수다.
-fn each_of(p: &mut Node, name: &str, twice: bool, f: &mut dyn FnMut(&mut Node, f64)) {
+pub(super) fn each_of(p: &mut Node, name: &str, twice: bool, f: &mut dyn FnMut(&mut Node, f64)) {
     for k in &mut p.kids {
         if k.name() == name { f(k, if twice { 2.0 } else { 1.0 }) } else if matches!(k.name(), "switch" | "case" | "default") { let d = k.name() == "default"; each_of(k, name, twice || d, f) }
     }
@@ -239,18 +243,20 @@ impl Hwpx {
         Ok(at)
     }
 
+    /// 바로 위가 같은 목록이면 이어 갈 번호
+    pub(super) fn above(&mut self, id: u32, kind: &str) -> Res<Option<String>> {
+        let (me, sec) = (self.place(id)?, id >> SEC);
+        let up = (0..id & ((1 << SEC) - 1)).rev().map(|i| self.list(sec)[i as usize]).find(|p| p.home == me.home);
+        let up = up.and_then(|p| { let t = &self.text(sec)[p.a..p.b]; Node { open: t[..tag(t, 0)?.end].into(), ..Node::default() }.a("paraPrIDRef") });
+        Ok(match up { Some(s) => Some(self.head()?.listed(&s)?).filter(|l| l.0 == kind).map(|l| l.1), None => None })
+    }
+
     pub(super) fn shape(&mut self, at: [Pos; 2], set: &Value) -> Res<[Pos; 2]> {
         let style = match set["style"].as_str() { Some(s) => Some(self.head()?.named(s)?), None => None };
         let list = match set["list"].as_str() {
             Some(k) => {
                 let kind = if k == "bullet" { "BULLET" } else { "NUMBER" };
-                // 바로 위가 같은 목록이면 이어 간다.
-                let me = self.place(at[0].0)?;
-                let sec = at[0].0 >> SEC;
-                let up = (0..at[0].0 & ((1 << SEC) - 1)).rev().map(|i| self.list(sec)[i as usize]).find(|p| p.home == me.home);
-                let up = up.and_then(|p| { let t = &self.text(sec)[p.a..p.b]; Node { open: t[..tag(t, 0)?.end].into(), ..Node::default() }.a("paraPrIDRef") });
-                let above = match up { Some(s) => Some(self.head()?.listed(&s)?).filter(|l| l.0 == kind), None => None };
-                Some((kind, match above { Some(l) => l.1, None => self.head()?.mark(k == "bullet")? }))
+                Some((kind, match self.above(at[0].0, kind)? { Some(l) => l, None => self.head()?.mark(k == "bullet")? }))
             }
             None => None,
         };

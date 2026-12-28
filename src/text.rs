@@ -6,7 +6,8 @@ use serde_json::{json, Value};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
-use std::sync::Mutex;
+
+mod edit;
 
 pub const BINARY: &str = "글자로 된 파일이 아닙니다. 이 파일을 만든 프로그램으로 열어 주세요.";
 /// 이보다 크면 한쪽 끝의 PART만 읽는다. 화면은 잘린 것을 알리고 다른 쪽 끝을 볼 수 있게 한다.
@@ -18,10 +19,21 @@ const ROWS: usize = if cfg!(test) { 300 } else { 700_000 };
 /// shortcut: 이보다 긴 파일은 마지막 256바이트만 본다. 앞쪽을 같은 길이로 고치면서 뒤에 덧붙이는 큰 파일이 있으면 늘린다.
 const JOINT: u64 = 32 << 20;
 
+const CUT: &str = "파일이 커서 한쪽 끝만 보여 주고 있습니다. 이런 파일은 고칠 수 없습니다.";
+const PRETTY: &str = "정리한 모양에서는 고칠 수 없습니다. 원문으로 바꾼 뒤에 고쳐 주세요.";
+const DEEP: &str = "너무 깊이 겹쳐 있어 정리해서 보여줄 수 없습니다.";
+
 pub struct Text {
     path: PathBuf,
     enc: &'static Encoding,
-    seen: Mutex<Seen>,
+    seen: Seen,
+    /// 읽기 바로 전의 때와 크기
+    stamp: Option<(u64, u64)>,
+    /// 지금 보이는 모양을 고칠 수 없는 까닭
+    view: Option<&'static str>,
+    body: Option<edit::Body>,
+    /// 저장하지 못한 것을 되살린 것이다.
+    lost: bool,
 }
 
 /// 여기까지 읽었다: 파일 안의 위치와, 그 앞부분([from, at))의 해시
@@ -45,6 +57,7 @@ fn hash(b: &[u8]) -> u64 {
 
 /// ask: { encoding, part: "tail", pretty }
 pub fn open(p: &Path, known: bool, ask: &Value) -> Res<(Text, Value)> {
+    let stamp = crate::stamp(p);
     let mut f = File::open(p).map_err(crate::why)?;
     let size = f.metadata().map_err(crate::why)?.len();
     let mut head = Vec::new();
@@ -83,7 +96,7 @@ pub fn open(p: &Path, known: bool, ask: &Value) -> Res<(Text, Value)> {
     let (s, bad) = enc.decode_with_bom_removal(part);
     let (mut s, mut shown) = (tidy(&s), cut.then_some([from + a as u64, at]));
     if ask["pretty"] == true {
-        s = pretty(&s).ok_or("너무 깊이 겹쳐 있어 정리해서 보여줄 수 없습니다.")?;
+        s = pretty(&s).ok_or(DEEP)?;
         // 줄이 크게 늘므로 다시 재고, 넘치면 줄의 경계에서 자른다.
         let all = s.len() as u64;
         if let Some(n) = if tail { room(s.as_bytes().iter().rev()) } else { room(s.as_bytes().iter()) } {
@@ -93,18 +106,19 @@ pub fn open(p: &Path, known: bool, ask: &Value) -> Res<(Text, Value)> {
             shown = Some(if tail { [at as u64, all] } else { [0, at as u64] });
         }
     }
-    let seen = Mutex::new(seen(&bytes, from, at));
+    let (seen, view) = (seen(&bytes, from, at), if shown.is_some() { Some(CUT) } else { (ask["pretty"] == true).then_some(PRETTY) });
     let v = json!({
         "type": "text", "text": s, "encoding": enc.name(), "bad": bad, "size": size,
         "cut": shown, "info": [["인코딩", enc.name()]],
     });
-    Ok((Text { path: p.into(), enc, seen }, v))
+    Ok((Text { path: p.into(), enc, seen, stamp, view, body: None, lost: false }, v))
 }
 
 impl Text {
     /// 뒤에 덧붙은 글. 앞부분이 달라졌거나 너무 많이 늘었으면 None이고, 화면은 처음부터 다시 읽는다.
-    pub fn more(&self) -> Res<Option<String>> {
-        let mut was = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+    pub fn more(&mut self) -> Res<Option<String>> {
+        if self.body.is_some() { return Ok(None) }
+        let (was, stamp) = (&mut self.seen, crate::stamp(&self.path));
         let mut f = File::open(&self.path).map_err(crate::why)?;
         let mut b = Vec::new();
         f.seek(SeekFrom::Start(was.from)).map_err(crate::why)?;
@@ -119,6 +133,7 @@ impl Text {
         // 앞서 \r까지만 읽었으면 그것으로 이미 줄을 바꿨다.
         let s = if n > 0 && b[n - 1] == b'\r' && new.first() == Some(&b'\n') { s[1..].to_string() } else { s };
         *was = seen(&b, was.from, was.at + new.len() as u64);
+        self.stamp = stamp;
         Ok(Some(s))
     }
 
@@ -131,6 +146,23 @@ impl Text {
         let dir = self.path.parent()?.canonicalize().ok()?;
         dir.join(rel).canonicalize().ok().filter(|p| p.starts_with(&dir) && p.is_file())
     }
+}
+
+/// 파일에 적을 바이트. 적을 수 없는 글자가 있으면 그 글자다.
+pub fn encode(enc: &'static Encoding, bom: bool, text: &str) -> Result<Vec<u8>, char> {
+    let mark = if bom { "\u{feff}" } else { "" };
+    let wide = |f: fn(u16) -> [u8; 2]| mark.encode_utf16().chain(text.encode_utf16()).flat_map(f).collect();
+    if enc == UTF_16LE {
+        return Ok(wide(u16::to_le_bytes));
+    }
+    if enc == UTF_16BE {
+        return Ok(wide(u16::to_be_bytes));
+    }
+    let (b, _, bad) = enc.encode(text);
+    if bad {
+        return Err(text.chars().find(|c| enc.encode(c.encode_utf8(&mut [0; 4])).2).unwrap_or('?'));
+    }
+    Ok([mark.as_bytes(), &b].concat())
 }
 
 /// 화면에 실을 수 있는 줄을 다 채우는 자리. 넘치지 않으면 None. 긴 줄은 100바이트마다 한 줄로 친다.
@@ -354,7 +386,7 @@ mod tests {
             let (_, v) = open(&p, true, &json!({ "encoding": enc })).unwrap();
             let s = v["text"].as_str().unwrap();
             assert!(v["cut"][0] == 0 && s.starts_with("0번째 줄\n1번째") && s.ends_with("줄\n"), "{s}");
-            let (t, v) = open(&p, true, &json!({ "encoding": enc, "part": "tail" })).unwrap();
+            let (mut t, v) = open(&p, true, &json!({ "encoding": enc, "part": "tail" })).unwrap();
             let s = v["text"].as_str().unwrap();
             assert!(v["cut"][0].as_u64() > Some(0) && s.ends_with("\n599번째 줄\n") && s.lines().all(|l| l.ends_with("번째 줄")), "{s}");
             // 쓰다 만 글자는 다 쓰인 뒤에 읽는다.

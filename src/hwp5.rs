@@ -102,7 +102,7 @@ fn show(id: u32, media: Media, seats: bool) -> Res<(Media, Value, bool)> {
     }
     let (packed, locked) = (flags & 1 != 0, flags & 4 != 0);
     let info = media.new.get("DocInfo").map(|b| b.to_vec()).or_else(|| ole.read("DocInfo").map(|b| if packed { inflate(&b, MAX_TEXT).0 } else { b })).ok_or("문서의 글자·문단 모양을 읽을 수 없습니다. 파일이 손상되었을 수 있습니다.")?;
-    let mut r = Reader { media, pics: vec![], doc: Doc { id, ..Doc::default() }, sec: Section::default(), packed, seat: None, named: vec![] };
+    let mut r = Reader { media, pics: vec![], doc: Doc { id, ..Doc::default() }, sec: Section::default(), packed, seat: None, named: vec![], memos: vec![] };
     let start = r.info(&records(&info).0);
 
     let folder = if locked { "ViewText" } else { "BodyText" };
@@ -137,6 +137,8 @@ fn show(id: u32, media: Media, seats: bool) -> Res<(Media, Value, bool)> {
     }
     let mut v = hwp::view(&r.doc)?;
     if seats && !locked { v["styles"] = json!(r.named) }
+    // 메모는 보기만 한다.
+    for m in v.pointer_mut("/review/memos").and_then(Value::as_array_mut).into_iter().flatten() { m["id"].take(); }
     v["info"] = json!(r.media.ole.read("\u{5}HwpSummaryInformation").map(|b| summary(&b)).unwrap_or_default());
     Ok((r.media, v, whole))
 }
@@ -363,6 +365,8 @@ struct Reader {
     pics: Vec<(String, String)>,
     doc: Doc,
     sec: Section,
+    /// 끝나지 않은 필드들. 메모면 그 번호
+    memos: Vec<Option<String>>,
     packed: bool,
     /// 읽고 있는 구역의 첫 문단 번호
     seat: Option<u32>,
@@ -569,7 +573,7 @@ impl Reader {
                     match u {
                         9 => p.runs.push((chr, Item::Tab)),
                         10 => p.runs.push((chr, Item::Br)),
-                        4 => p.runs.push((chr, Item::Close)),
+                        4 => p.runs.push((chr, self.memos.pop().flatten().map_or(Item::Close, Item::Said))),
                         1..=3 | 11 | 12 | 14..=18 | 21..=23 => {
                             if let Some((c, kids)) = ctrls.next() {
                                 self.ctrl(c, kids, chr, &mut p.runs);
@@ -593,9 +597,9 @@ impl Reader {
             self.ctrl(c, kids, p.end, &mut p.runs);
         }
         // 메모의 내용은 구역 끝에 모여 있다.
-        for (i, _) in kids.iter().enumerate().filter(|(_, k)| k.tag == MEMO) {
+        for (i, k) in kids.iter().enumerate().filter(|(_, k)| k.tag == MEMO) {
             let paras = self.lists(&kids[i + 1..]).into_iter().next().map(|l| l.1).unwrap_or_default();
-            p.runs.push((p.end, Item::Note(Box::new(Note { kind: 2, num: Num::default(), paras }))));
+            p.runs.push((p.end, Item::Memo(Box::new(Memo { id: Cur(k.data).u32().to_string(), paras, ..Memo::default() }))));
         }
         p.at.resize(p.runs.len(), [off, 0]);
         p.link();
@@ -652,7 +656,7 @@ impl Reader {
                 let mut c = Cur(d.data.get(10..).unwrap_or(&[]));
                 Item::Mark(c.string())
             }
-            b"tcmt" => Item::Note(Box::new(Note { kind: 2, num: Num::default(), paras: self.all(kids) })),
+            b"tcmt" => Item::Memo(Box::new(Memo { paras: self.all(kids), ..Memo::default() })),
             b"tdut" => Item::Ruby(c.string(), c.string()),
             b"tcps" => Item::Over(c.string(), c.u8()),
             b"tbl " | b"gso " | b"eqed" | b"form" => {
@@ -677,6 +681,15 @@ impl Reader {
             [b'%', ..] => {
                 c.get::<5>();
                 let to = c.string();
+                // 명령은 `MEMO/모양/번호/때의 아래/때의 위/쓴 이/…`다.
+                let part: Vec<&str> = to.split('/').collect();
+                let memo = part.get(2).filter(|_| &id == b"%%me").map(|n| n.to_string());
+                self.memos.push(memo.clone());
+                if let Some(id) = memo {
+                    let n = |i: usize| part.get(i).and_then(|v| v.parse::<u32>().ok()).unwrap_or(0) as u64;
+                    let when = Some(date(n(3) | n(4) << 32)).filter(|d| !d.is_empty());
+                    return out.push((chr, Item::Memo(Box::new(Memo { id, who: part.get(5).unwrap_or(&"").to_string(), when, open: true, paras: vec![] }))));
+                }
                 Item::Open(if &id == b"%hlk" { hwp::address(&to) } else { None })
             }
             _ => return,
@@ -1036,12 +1049,14 @@ mod tests {
         e.finish().unwrap()
     }
 
-    fn load(flags: u32, part: &str, body: Vec<u8>) -> Res<String> {
+    fn load(flags: u32, part: &str, body: Vec<u8>) -> Res<String> { whole(flags, part, body).map(|v| v["sections"][0]["html"].as_str().unwrap().to_string()) }
+
+    fn whole(flags: u32, part: &str, body: Vec<u8>) -> Res<Value> {
         let mut head = fields(256, &[(0, SIGN)]);
         head[36..40].copy_from_slice(&flags.to_le_bytes());
         let info = if flags & 1 != 0 { deflate(&info()) } else { info() };
         let file = crate::ole::tests::build(&[("FileHeader", head), ("DocInfo", info), (part, body)]);
-        open(5, Ole::open(file).unwrap(), false).map(|(_, v)| v["sections"][0]["html"].as_str().unwrap().to_string())
+        open(5, Ole::open(file).unwrap(), false).map(|v| v.1)
     }
 
     #[test]
@@ -1052,6 +1067,25 @@ mod tests {
         // 12pt, 굵게, 줄 간격 160%. 음수 높이는 없는 것으로 친다.
         assert!(html.contains("font-size:16.00px;font-weight:700") && html.contains("'궁서'") && html.contains("line-height:1.6") && !html.contains("20000"), "{html}");
         assert_eq!(load(0, "BodyText/Section0", body()).unwrap(), html);
+    }
+
+    #[test]
+    fn memos_are_shown() {
+        let slot = |n: u16| [n, 0, 0, 0, 0, 0, 0, n].iter().flat_map(|u| u.to_le_bytes()).collect::<Vec<_>>();
+        // 한국 시간으로 2024-01-02 12:04
+        let (t, to) = (133_486_382_400_000_000u64, "MEMO/65535/7/");
+        let to = format!("{to}{}/{}/김검토/\\;;", t as u32, t >> 32);
+        let field = [b"em%%".to_vec(), vec![0; 5], (to.encode_utf16().count() as u16).to_le_bytes().to_vec(), wide(&to)].concat();
+        let body = [
+            para(0, 0, &[wide("앞"), slot(3), wide("붙은 글"), slot(4), wide("뒤")].concat()), rec(CTRL, 1, &field),
+            para(0, 0, &wide("끝")), rec(MEMO, 1, &7u32.to_le_bytes()), rec(LIST, 1, &fields(8, &[(0, &[1])])), para(1, 0, &wide("고쳐 주세요")),
+        ].concat();
+        let v = whole(0, "BodyText/Section0", body).unwrap();
+        let m = &v["review"]["memos"];
+        assert_eq!((m.as_array().map(Vec::len), &v["review"]["people"][0], &m[0]["text"], &m[0]["id"]), (Some(1), &json!("김검토"), &json!("고쳐 주세요"), &Value::Null), "{v}");
+        assert!(m[0]["at"].as_str().is_some_and(|d| d.starts_with("2024-01-02 12:04")), "{v}");
+        let html = v["sections"][0]["html"].as_str().unwrap();
+        assert!(html.contains("붙은 글") && !html.contains("고쳐 주세요"), "{html}");
     }
 
     #[test]

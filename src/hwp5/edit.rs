@@ -2,7 +2,8 @@
 
 use super::body::{self, Kin};
 use super::{head, inflate, records, show, Media};
-use crate::hwpx::{Hwpx, HEADER, SEC};
+use crate::clip::drawn;
+use crate::hwpx::{alone, Hwpx, HEADER, SEC};
 use crate::ooxml::{esc, Package, Res};
 use crate::raw::ODD;
 use serde_json::Value;
@@ -38,6 +39,12 @@ fn deflate(b: &[u8]) -> Res<Vec<u8>> {
     e.write_all(b).and_then(|()| e.finish()).map_err(|e| format!("저장하지 못했습니다: {e}"))
 }
 
+/// 새 그림: (이름, 넣어 둔 곳)
+fn added(pkg: &Package) -> Res<Vec<(String, String)>> {
+    let list = pkg.xml(LIST).ok_or(ODD)?;
+    Ok(list.at("manifest").into_iter().flat_map(|m| m.cs("item")).filter(|i| i.a("id").is_some_and(|i| i.starts_with("image"))).filter_map(|i| Some((i.a("id")?.into(), i.a("href")?.into()))).collect())
+}
+
 impl Hwp {
     pub(super) fn new(id: u32, media: Media, whole: bool) -> Hwp {
         let file = media.ole.read("FileHeader").unwrap_or_default();
@@ -61,7 +68,9 @@ impl Hwp {
         pkg.parts.insert("version.xml".into(), "<HCFVersion xmlVersion=\"1.0\"/>".into());
         if no.is_none() { pkg.parts.insert(HEADER.into(), head::xml(&info)); }
         let seen = pkg.parts.iter().map(|(k, t)| (k.clone(), [mark(t); 2])).collect();
-        Hwp { id, media, inner: Hwpx::new(pkg), no, packed, ver, info, pics: (ids.len(), used), seen, memos: HashMap::new() }
+        let mut inner = Hwpx::new(pkg);
+        inner.kind = "hwp";
+        Hwp { id, media, inner, no, packed, ver, info, pics: (ids.len(), used), seen, memos: HashMap::new() }
     }
 
     pub fn read(&self, path: &str) -> Option<Vec<u8>> { self.media.read(path) }
@@ -74,9 +83,13 @@ impl Hwp {
 
     pub fn edit(&mut self, ask: &Value) -> Res<Value> {
         if let Some(no) = self.no { return Err(no.into()) }
+        // 메모의 내용과 첫 쪽 설정은 XML로 풀어 두지 않았다.
+        if ask["memo"].is_object() || ask["first"].is_boolean() { return Err(body::NEWER.into()) }
         let id = |v: &Value| v[0].as_u64().map(|i| (i >> SEC) as usize);
         let mut secs: Vec<usize> = match (id(&ask["at"][0]), id(&ask["at"][1])) { (Some(a), Some(b)) => (a.min(b)..=a.max(b)).take(1 << 12).collect(), _ => vec![] };
         secs.extend(ask["swap"].as_array().into_iter().flatten().filter_map(id));
+        // 머리말과 쪽 번호는 구역을 모두 살펴본다.
+        if ask["band"].is_object() || ask["number"].is_string() { secs.extend(0..self.inner.sections()) }
         for s in secs { self.unfold(s).map_err(|e| e.replace("Office", "한글"))? }
         let mut inner = std::mem::replace(&mut self.inner, Hwpx::new(Package::empty(0)));
         let mut new = None;
@@ -85,6 +98,22 @@ impl Hwp {
         let v = done.map_err(|e| e.replace("Office", "한글"))?;
         if let Some((seen, files)) = new { self.seen.extend(seen); self.take(files) }
         Ok(v)
+    }
+
+    /// 고른 것을 떠 둔다.
+    pub fn copy(&mut self, ask: &Value) -> Res<Value> {
+        if let Some(no) = self.no { return Err(no.into()) }
+        let sec = |i: usize| ask["at"][i][0].as_u64().map_or(0, |n| (n >> SEC) as usize);
+        for s in sec(0).min(sec(1))..=sec(0).max(sec(1)).min(self.inner.sections()) { self.unfold(s)? }
+        let mut c = self.inner.clip(ask)?;
+        // 모습은 이 조각만 든 문서를 그려서 읽는다.
+        let mut only = self.media.clone();
+        let kin = self.kin(&added(&self.inner.pkg)?);
+        for i in 0..self.inner.sections() { only.new.insert(format!("BodyText/Section{i}"), body::bytes(&alone(&c, i == 0), &kin)?.into()); }
+        if let Ok((m, v, _)) = show(self.id, only, true) {
+            c.blocks = v["sections"].as_array().into_iter().flatten().flat_map(|s| drawn(s["html"].as_str().unwrap_or(""), &|f| m.read(f))).collect();
+        }
+        Ok(c.keep())
     }
 
     pub fn turn(&mut self, again: bool) -> Res<Value> {
@@ -135,9 +164,7 @@ impl Hwp {
     #[allow(clippy::type_complexity)]
     fn fold(&self, pkg: &Package) -> Res<(Vec<(String, [u64; 2])>, Vec<(String, Option<Arc<[u8]>>)>)> {
         let (mut seen, mut files) = (vec![], vec![]);
-        let list = pkg.xml(LIST).ok_or(ODD)?;
-        // 새 그림: (이름, 넣어 둔 곳)
-        let new: Vec<(String, String)> = list.at("manifest").into_iter().flat_map(|m| m.cs("item")).filter(|i| i.a("id").is_some_and(|i| i.starts_with("image"))).filter_map(|i| Some((i.a("id")?.into(), i.a("href")?.into()))).collect();
+        let new = added(pkg)?;
         if new.len() > (0xffff - self.pics.1) as usize { return Err("그림이 너무 많습니다.".into()) }
         let pics: Vec<(u16, String)> = new.iter().enumerate().map(|(i, n)| (self.pics.1 + i as u16 + 1, n.1.rsplit('.').next().unwrap_or("").into())).collect();
         let kin = self.kin(&new);
@@ -146,7 +173,7 @@ impl Hwp {
             let now = mark(t);
             if now == was[1] { continue }
             // 메모의 내용은 구역 끝에 따로 있어, 표시만 없애거나 늘리면 짝이 맞지 않는다.
-            if self.memos.get(part).is_some_and(|n| *n != memos(t)) { return Err("메모가 달린 글은 지우거나 나눌 수 없습니다.".into()) }
+            if self.memos.get(part).is_some_and(|n| *n != memos(t)) { return Err("메모가 달린 글은 지우거나 나누거나 복사해 넣을 수 없습니다.".into()) }
             seen.push((part.clone(), [was[0], now]));
             let Some(n) = part.strip_prefix("Contents/section").and_then(|p| p.strip_suffix(".xml")) else { continue };
             files.push((format!("BodyText/Section{n}"), if now == was[0] { None } else { Some(body::bytes(t, &kin)?.into()) }));

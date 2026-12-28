@@ -292,6 +292,8 @@ impl Book {
                 tables.extend(tb.c("autoFilter").and_then(filter));
             }
         }
+        let pivots: Vec<El> = rels.values().filter(|r| r.kind == "pivotTable").filter_map(|r| self.pkg.xml(&r.target)).collect();
+        pivots.iter().for_each(|p| self.pivot_style(p, &mut cells));
         if !cells.is_sorted_by_key(|c| (c.r, c.c)) {
             cells.sort_by_key(|c| (c.r, c.c));
         }
@@ -340,6 +342,7 @@ impl Book {
             "grid": view.is_none_or(|v| !matches!(v.a("showGridLines"), Some("0" | "false"))) && x.name != "chartsheet",
             "maxR": max_r, "maxC": max_c,
             "hidden": hidden.iter().map(|h| (h.0, h.1.unwrap_or(def_h))).collect::<Vec<_>>(), "tables": tables,
+            "pivots": pivots.iter().filter_map(edit::pivot::zone).collect::<Vec<_>>(),
             "picks": edit::lists(&x).into_iter().flat_map(|l| l.0).collect::<Vec<_>>(),
             "page": {
                 "wide": setup.and_then(|p| p.a("orientation")) == Some("landscape"),
@@ -626,6 +629,31 @@ impl Book {
                 if !css.is_empty() {
                     cell.css().insert_str(0, &css);
                 }
+            }
+        }
+    }
+
+    /// 피벗 테이블의 옅은 모양. 칸에는 적혀 있지 않다.
+    // shortcut: 옅은 모양(Light)만 비슷하게 그린다. 다른 모양은 presetTableStyles의 색을 옮겨야 한다.
+    fn pivot_style(&self, p: &El, cells: &mut Vec<Cell>) {
+        let Some(n) = p.c("pivotTableStyleInfo").and_then(|i| i.a("name")?.strip_prefix("PivotStyleLight")?.parse::<usize>().ok()) else { return };
+        let Some((g, rows)) = edit::pivot::looks(p) else { return };
+        if rows.len() as u64 * (g[3] - g[1] + 1) as u64 > 500_000 || self.pkg.size.full(0) { return }
+        let key = match (n.max(1) - 1) % 7 { 0 => "dk1".to_string(), k => format!("accent{k}") };
+        let Some(base) = self.theme.scheme(&key) else { return };
+        let (pale, line) = (base.tint(0.8).css(), base.tint(0.4).css());
+        let mut at: HashMap<(u32, u32), usize> = cells.iter().enumerate().map(|(i, c)| ((c.r, c.c), i)).collect();
+        for (r, [bold, fill, under, over]) in (g[0]..).zip(rows).filter(|r| r.1.contains(&true)) {
+            for c in g[1]..=g[3] {
+                let cell = *at.entry((r, c)).or_insert_with(|| { cells.push(Cell { r, c, ..Cell::default() }); cells.len() - 1 });
+                let cell = &mut cells[cell];
+                let mut css = String::new();
+                if bold { css += "font-weight:700;" }
+                if fill && !self.styles.filled.get(cell.s as usize).copied().unwrap_or(false) { let _ = write!(css, "background:{pale};"); }
+                if under { let _ = write!(css, "border-bottom:1px solid {line};"); }
+                if over { let _ = write!(css, "border-top:1px solid {line};"); }
+                self.pkg.size.add(css.len());
+                cell.css().insert_str(0, &css);
             }
         }
     }
@@ -1040,7 +1068,7 @@ fn color(c: &El, theme: &Theme) -> Option<Rgba> {
     Some(base.tint(c.num("tint").unwrap_or(0.0)))
 }
 
-fn indexed(i: usize) -> Option<Rgba> {
+pub fn indexed(i: usize) -> Option<Rgba> {
     const P: [&str; 56] = [
         "000000", "FFFFFF", "FF0000", "00FF00", "0000FF", "FFFF00", "FF00FF", "00FFFF", "800000", "008000", "000080", "808000", "800080",
         "008080", "C0C0C0", "808080", "9999FF", "993366", "FFFFCC", "CCFFFF", "660066", "FF8080", "0066CC", "CCCCFF", "000080", "FF00FF",
