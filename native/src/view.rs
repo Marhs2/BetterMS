@@ -6,6 +6,7 @@ mod edit;
 mod extra;
 mod figure;
 mod hunt;
+mod motion;
 mod notes;
 mod player;
 mod read;

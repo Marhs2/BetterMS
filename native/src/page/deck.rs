@@ -212,7 +212,7 @@ impl Maker {
                 if let Some(n) = k.a("data-i").and_then(|n| n.parse().ok()) {
                     let paras = self.doc.spots[spots..].iter().map(|s| s.para);
                     let paras = paras.clone().min().zip(paras.max()).map(|(a, b)| [a, b]);
-                    self.doc.frames.push(Frame { page: self.doc.pages.len(), n, at: [g("left"), g("top"), w, h], turn, ask: unescape(k.a("data-ask").unwrap_or("")).into(), text: text..self.doc.text.len() as u32, solid: k.tags().any(|c| !c.is("tx")), photo: paras.is_none() && k.tags().any(|c| c.raw.contains("<image")), paras, kind: k.a("data-kind").unwrap_or("").into() });
+                    self.doc.frames.push(Frame { page: self.doc.pages.len(), n, at: [g("left"), g("top"), w, h], turn, ask: unescape(k.a("data-ask").unwrap_or("")).into(), text: text..self.doc.text.len() as u32, solid: k.tags().any(|c| !c.is("tx")), photo: paras.is_none() && k.tags().any(|c| c.raw.contains("<image")), paras, kind: k.a("data-kind").unwrap_or("").into(), who: unescape(id.unwrap_or("")).into() });
                 }
                 if id.is_some() { d.boxes.pop(); }
                 d.who = held;

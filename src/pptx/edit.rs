@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 pub use shape::KINDS;
 
 mod grid;
+mod motion;
 mod notes;
 mod shape;
 mod slides;

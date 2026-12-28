@@ -230,6 +230,7 @@ impl View {
                 r.child(b.dye("pour", "도형 채우기", div().h(px(17.0)).child(b.pic("pour")).into_any_element(), None, false, cx)).child(b.dye("edge", "도형 선 색", div().h(px(17.0)).child(b.pic("pen")).into_any_element(), None, true, cx))
                     .child(b.one("wide", "도형 선 굵기").child(b.pic("wide")).on_click(cx.listener(|s, e: &gpui::ClickEvent, _, cx| s.drop_list(e.position(), s.wide_list(&cx.entity()), cx))))
                     .child(b.one("align", "도형 정렬: 앞뒤, 줄 맞추기, 돌리기, 묶기").child(b.pic("align")).on_click(cx.listener(|s, e: &gpui::ClickEvent, _, cx| s.drop_list(e.position(), s.arrange_list(&cx.entity()), cx))))
+                    .child(b.one("motion", "화면 전환과 애니메이션").child(b.pic("motion")).on_click(cx.listener(|s, e: &gpui::ClickEvent, _, cx| s.drop_list(e.position(), s.motion_list(&cx.entity()), cx))))
             } else {
                 r.child(b.tool("그림 넣기", "그림 넣기", b.pic("photo"))).child(b.grid(cx)).when(p.cell > 0 && self.writing(), |r| r
                     .child(b.tool("칸 합치기", "칸 합치기", b.pic("merge")))

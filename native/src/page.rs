@@ -103,6 +103,8 @@ pub struct Frame {
     pub photo: bool,
     /// 파일에 적힌 종류: `sp`, `grpSp`, `graphicFrame` 따위
     pub kind: String,
+    /// 애니메이션이 가리키는 번호. 움직이지 않으면 비었다.
+    pub who: String,
 }
 
 /// 글자처럼 놓인 그림

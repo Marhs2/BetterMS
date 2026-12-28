@@ -119,6 +119,7 @@ pub(super) fn still(root: &mut Node, gone: &[String]) {
             _ => aims(n, gone),
         }
     }
+    super::motion::drop(root, gone);
     let Some(i) = root.kids.iter().position(|k| k.name() == "timing") else { return };
     let t = &mut root.kids[i];
     if let Some(b) = t.c_mut("bldLst") {
@@ -222,6 +223,8 @@ impl Deck {
             },
             "paint" => for i in &pick { each(&mut floor.kids[all[*i]], &mut |n| paint(n, ask, &a)) },
             "turn" | "flip" | "group" | "ungroup" => after = super::turn::go(&mut s, &pick, ask)?,
+            "anim" => super::motion::add(&mut s, &pick, ask)?,
+            "still" => super::motion::off(&mut s, &pick)?,
             "del" => {
                 let mut gone = vec![];
                 for i in pick.iter().rev() { ids(&floor.kids.remove(all[*i]), &mut gone) }

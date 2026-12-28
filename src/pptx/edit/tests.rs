@@ -205,3 +205,63 @@ fn shapes_turn_and_groups_keep_their_places() {
     assert!(d.edit(&json!({ "shapes": { "slide": 1, "do": "ungroup", "pick": [0] } })).is_err());
     assert_eq!(html(&d)[1], now);
 }
+
+#[test]
+fn transitions_and_animations_join_what_is_there() {
+    let see = |d: &Deck, n: usize| super::super::open(&d.pkg.snap(), true).unwrap()["slides"][n].clone();
+    // 단계마다 [도형, 하는 일, 모양, 기다림]
+    let steps = |d: &Deck, n: usize| -> Vec<Vec<String>> { see(d, n)["steps"].as_array().into_iter().flatten().map(|s| s.as_array().unwrap().iter().map(|f| format!("{}{}{}{}", f["s"].as_str().unwrap(), f["do"].as_str().unwrap(), f["fx"].as_str().unwrap(), f["at"])).collect()).collect() };
+    let raw = |d: &Deck, n: usize| d.pkg.text(&d.paths().unwrap()[n]).unwrap();
+    let mut d = sample();
+    let n = d.paths().unwrap().len();
+    let was: Vec<String> = (0..n).map(|i| raw(&d, i)).collect();
+    // 전환: 모든 슬라이드에 한 번에 넣고 한 번에 되돌린다. 차례대로 있던 움직임은 그대로다.
+    let old: Vec<_> = (0..n).map(|i| steps(&d, i)).collect();
+    d.edit(&json!({ "slides": { "do": "trans", "at": 0, "way": "wipe", "all": true } })).unwrap();
+    assert!((0..n).all(|i| see(&d, i)["trans"] == "wipe-l" && steps(&d, i) == old[i]));
+    d.edit(&json!({ "slides": { "do": "trans", "at": 1, "way": "push" } })).unwrap();
+    assert_eq!([0, 1].map(|i| see(&d, i)["trans"].clone()), ["wipe-l", "push-u"]);
+    d.edit(&json!({ "slides": { "do": "trans", "at": 0, "way": "", "all": true } })).unwrap();
+    assert_eq!((see(&d, 1)["trans"].clone(), d.edit(&json!({ "slides": { "do": "trans", "at": 0, "way": "?" } })).is_err()), (Value::Null, true));
+    for _ in 0..3 { d.turn(false).unwrap(); }
+    assert_eq!((0..n).map(|i| raw(&d, i)).collect::<Vec<_>>(), was);
+    // 두 벌로 적은 전환은 하나로 바꾸되 넘어가는 때와 소리를 지킨다.
+    let mut s = shape::Sheet::read("<p:sld xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\"><p:cSld/><mc:AlternateContent><mc:Choice><p:transition advTm=\"3000\"><p14:vortex/><p:sndAc><p:endSnd/></p:sndAc></p:transition></mc:Choice><mc:Fallback><p:transition><p:fade/></p:transition></mc:Fallback></mc:AlternateContent><p:timing/></p:sld>").unwrap();
+    motion::trans(&mut s, "fade").unwrap();
+    assert!(s.text().ends_with("<p:cSld/><p:transition spd=\"med\" advTm=\"3000\"><p:fade/><p:sndAc><p:endSnd/></p:sndAc></p:transition><p:timing/></p:sld>"), "{}", s.text());
+
+    // 애니메이션
+    let ask = |d: &mut Deck, slide: usize, pick: Value, fx: &str, when: &str| d.edit(&json!({ "shapes": { "slide": slide, "pick": pick, "do": "anim", "fx": fx, "when": when } })).map(|_| ());
+    let busy = (0..n).find(|i| old[*i].len() > 1).unwrap();
+    let calm = (0..n).find(|i| old[*i].is_empty() && !was[*i].contains("timing") && was[*i].matches("<p:sp>").count() > 1).unwrap();
+    let id = |d: &Deck, slide: usize, n: usize| { let mut s = shape::Sheet::read(&raw(d, slide)).unwrap(); let f = s.floor().unwrap(); let i = shape::spots(f)[n]; f.kids[i].kids.iter().find_map(|k| k.c("cNvPr")?.a("id")).unwrap() };
+    let (a, b) = (id(&d, calm, 0), id(&d, calm, 1));
+    ask(&mut d, calm, json!([0]), "in-fly", "click").unwrap();
+    ask(&mut d, calm, json!([1]), "in-fade", "after").unwrap();
+    ask(&mut d, calm, json!([0]), "em-pulse", "with").unwrap();
+    ask(&mut d, calm, json!([0]), "em-grow", "after").unwrap();
+    ask(&mut d, calm, json!([0, 1]), "out-wipe", "click").unwrap();
+    let all = vec![vec![format!("{a}infly0.0"), format!("{b}infade500.0"), format!("{a}em500.0"), format!("{a}emgrow1000.0")], vec![format!("{a}outwipe0.0"), format!("{b}outwipe0.0")]];
+    assert_eq!((steps(&d, calm), see(&d, calm)["auto"].clone()), (all, Value::Null));
+    let ids: Vec<String> = { let mut l = vec![]; let t = tree(&raw(&d, calm)).unwrap(); fn go(n: &Node, l: &mut Vec<String>) { if n.name() == "cTn" { l.push(n.a("id").unwrap()) } n.kids.iter().for_each(|k| go(k, l)) } t.iter().for_each(|k| go(k, &mut l)); l };
+    assert_eq!(ids.iter().collect::<std::collections::HashSet<_>>().len(), ids.len());
+    // 있던 차례에 덧붙고, 있던 것은 한 글자도 바뀌지 않는다.
+    ask(&mut d, busy, json!([0]), "out-appear", "click").unwrap();
+    let now = steps(&d, busy);
+    assert_eq!((&now[..old[busy].len()], now.len()), (&old[busy][..], old[busy].len() + 1));
+    let list = |t: &str| t[t.find("<p:timing").unwrap()..t.rfind("</p:childTnLst></p:cTn></p:seq>").unwrap()].to_string();
+    assert!(raw(&d, busy).contains(&list(&was[busy])));
+    if let Ok(to) = std::env::var("KEEP") { std::fs::write(format!("{to}/anim.pptx"), d.bytes().unwrap()).unwrap() }
+    // 빼면 다음 것이 누르기를 이어받고, 다 빼면 처음과 같다.
+    let off = |d: &mut Deck, slide: usize, pick: Value| d.edit(&json!({ "shapes": { "slide": slide, "pick": pick, "do": "still" } })).unwrap();
+    d.turn(false).unwrap();
+    assert_eq!(raw(&d, busy), was[busy]);
+    off(&mut d, calm, json!([0]));
+    assert_eq!((steps(&d, calm), see(&d, calm)["auto"].clone()), (vec![vec![format!("{b}infade0.0")], vec![format!("{b}outwipe0.0")]], Value::Null));
+    off(&mut d, calm, json!([1]));
+    assert_eq!(raw(&d, calm), was[calm]);
+    // 첫 움직임이 누르기를 기다리지 않으면 슬라이드가 나올 때 시작한다.
+    ask(&mut d, calm, json!([1]), "in-appear", "with").unwrap();
+    assert_eq!((steps(&d, calm).len(), see(&d, calm)["auto"].clone()), (1, json!(true)));
+    assert!(ask(&mut d, calm, json!([1]), "?", "click").is_err());
+}

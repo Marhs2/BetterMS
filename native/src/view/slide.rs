@@ -279,7 +279,7 @@ impl View {
         self.edit.near = false;
         self.write("/api/edit", json!({ "shapes": ask, "join": join }), cx)
     }
-    fn slides(&mut self, ask: Value, cx: &mut Context<Self>) { self.stop_pen(cx); self.write("/api/edit", json!({ "slides": ask }), cx); }
+    pub(super) fn slides(&mut self, ask: Value, cx: &mut Context<Self>) { self.stop_pen(cx); self.write("/api/edit", json!({ "slides": ask }), cx); }
     /// 엔진이 고친 도형과 슬라이드를 알려 왔다.
     pub(super) fn landed_shapes(&mut self, at: &Value, cx: &mut Context<Self>) {
         self.leave_caret(cx);
@@ -409,6 +409,8 @@ impl View {
         l.extend(self.shape_list(me));
         l.extend(self.shape_commands(me));
         l.extend(self.slide_list(me, self.here_slide(d)));
+        l.extend(self.trans_commands(me, self.here_slide(d)));
+        l.extend(self.move_commands(me));
         l
     }
     pub(super) fn shape_list(&self, me: &Entity<View>) -> Vec<Cmd> { SHAPES.map(|(n, k)| Cmd::new(format!("{n} 넣기"), "", act(me, move |s, _, cx| s.add_shape(k, cx))).of("넣기")).into() }
@@ -435,6 +437,7 @@ impl View {
         if !self.is_deck() { return vec![] }
         let mut l = vec![Cmd::new("새 슬라이드", "", act(me, move |s, _, cx| s.slides(json!({ "do": "add", "at": at }), cx)))];
         l.extend(self.slide_list(me, at));
+        l.push(Cmd::new("화면 전환 고르기", "", act(me, move |s, w, cx| s.drop_list(w.mouse_position(), s.trans_commands(&cx.entity(), at), cx))));
         l.push(Cmd::line());
         l
     }
@@ -453,8 +456,8 @@ impl View {
         if held { l.extend(pick(&["복제"])); l.push(Cmd::line());
             l.extend(pick(&["도형 삭제", "맨 앞으로", "맨 뒤로"]));
             l.extend(pick(&["도형 묶기", "도형 묶음 풀기"]).into_iter().filter(|c| !c.off));
-            let at = self.area.origin + point(px((p[0] + self.head()[0]) as f32), px((p[1] + self.head()[1]) as f32));
-            l.push(Cmd::new("줄 맞추기와 돌리기", "", act(&me, move |s, _, cx| s.drop_list(at, s.arrange_list(&cx.entity()), cx))));
+            l.push(Cmd::new("줄 맞추기와 돌리기", "", act(&me, |s, w, cx| s.drop_list(w.mouse_position(), s.arrange_list(&cx.entity()), cx))));
+            l.push(Cmd::new("애니메이션 넣기", "", act(&me, |s, w, cx| s.drop_list(w.mouse_position(), s.move_commands(&cx.entity()), cx))));
         }
         if on || held { l.push(Cmd::line()); l.extend(self.link_menu(&all)) }
         if on && self.shaped().cell > 0 { l.push(Cmd::line()); l.extend(self.table_commands(&me)) }
@@ -499,6 +502,12 @@ impl View {
             if single { knobs.extend((0..8).filter(|k| shown(&f.at, *k, z)).map(|k| on(to(turn, [KNOBS[k][0] * at[2], KNOBS[k][1] * at[3]])))) }
             // 옮기거나 크기를 바꾸는 동안에는 돌리는 손잡이를 감춘다.
             if single && !writing && pull.is_none_or(|m| m.knob == Some(SPIN)) { spin = handle(f, turn, at, o[1], z).map(|p| p.map(on)) }
+            let turns = self.turns_of(d, f);
+            if !turns.is_empty() && !writing && pull.is_none() {
+                let ([x, _, _, y], said) = (hull(f.turn, f.at), turns.iter().map(|n| if *n == 0 { "자동".into() } else { n.to_string() }).collect::<Vec<String>>().join(", "));
+                let [x, y] = on([x, y]);
+                l.push(div().absolute().left(px(x)).top(px(y + 8.0)).px(px(7.0)).py(px(2.0)).rounded(px(6.0)).bg(rgba(t.ink)).text_color(rgba(t.surface)).text_size(px(12.0)).whitespace_nowrap().child(format!("애니메이션 {said}")).into_any_element())
+            }
             if let Some([[x, y], _]) = spin.filter(|_| pull.is_some()) { l.push(div().absolute().left(px(x + 14.0)).top(px(y - 12.0)).px(px(7.0)).py(px(2.0)).rounded(px(6.0)).bg(rgba(t.ink)).text_color(rgba(t.surface)).text_size(px(12.0)).child(format!("{:.0}°", angle(turn).rem_euclid(360.0).round() % 360.0)).into_any_element()) }
         }
         let lines: Vec<_> = pull.iter().flat_map(|m| &m.lines).copied().collect();
@@ -695,6 +704,46 @@ mod tests {
     }
 
     #[gpui::test]
+    fn transitions_and_moves(cx: &mut TestAppContext) {
+        let (v, path, cx) = open("motion", "발표.pptx", cx);
+        show(&v, 2, cx);
+        let me = v.clone();
+        let run = |name: &str, cx: &mut VisualTestContext| {
+            let c = v.read_with(cx, |v, _| v.slide_commands(&me).into_iter().find(|c| *c.name == *name).unwrap());
+            assert!(!c.off, "{name}");
+            cx.update(|w, cx| (c.run.unwrap())(w, cx));
+            cx.run_until_parked();
+        };
+        let trans = |cx: &mut VisualTestContext| doc(&v, cx).talk.iter().map(|t| t.trans.clone()).collect::<Vec<_>>();
+        let had = trans(cx);
+        run("전환: 닦아내기", cx);
+        assert_eq!((trans(cx)[2].as_str(), &trans(cx)[1]), ("wipe-l", &had[1]));
+        run("이 전환을 모든 슬라이드에", cx);
+        assert!(trans(cx).iter().all(|t| t == "wipe-l"));
+        // 애니메이션을 넣으면 발표에서 그 차례에 나온다.
+        let d = doc(&v, cx);
+        let f = d.frames.iter().find(|f| f.page == 2 && f.solid && f.at[3] > 50.0).unwrap();
+        click(&v, 2, [f.at[0] + f.at[2] / 2.0, f.at[1] + f.at[3] * 0.85], Modifiers::default(), cx);
+        let turns = |cx: &mut VisualTestContext| { let d = doc(&v, cx); let f = d.frames.iter().find(|g| g.page == 2 && g.n == f.n).unwrap(); v.read_with(cx, |v, _| v.turns_of(&d, f)) };
+        v.update_in(cx, |v, _, cx| for (fx, when) in [("in-fly", "click"), ("em-grow", "after"), ("out-fade", "click")] { v.when_laid(move |v, cx| v.animate(fx, when, cx), cx) });
+        cx.run_until_parked();
+        assert_eq!((turns(cx), picked(&v, cx).1), (vec![1, 2], vec![f.n]));
+        let d = doc(&v, cx);
+        let t = &d.talk[2];
+        let who = d.pages[2].slices.iter().map(|s| s.who).find(|w| t.pieces.get((*w as usize).wrapping_sub(1)).is_some_and(|p| p.boxes == [doc(&v, cx).frames.iter().find(|g| g.page == 2 && g.n == f.n).unwrap().who.clone()])).unwrap();
+        assert_eq!([0, 1, 2].map(|n| { let o = t.pose(who, n, None); (o.ink, o.big) }), [(0.0, 1.0), (1.0, 1.5), (0.0, 1.5)]);
+        v.update_in(cx, |v, w, cx| v.save(None, w, cx));
+        cx.run_until_parked();
+        let (again, cx) = cx.add_window_view(|w, cx| View::new(path, None, false, w, cx));
+        cx.run_until_parked();
+        assert_eq!((doc(&again, cx).talk[2].steps.clone(), doc(&again, cx).talk[0].trans.as_str()), (t.steps.clone(), "wipe-l"));
+        run("애니메이션 없애기", cx);
+        assert!(turns(cx).is_empty() && doc(&v, cx).talk[2].steps.is_empty());
+        for _ in 0..6 { v.update_in(cx, |v, _, cx| v.undo_word(false, cx)); cx.run_until_parked() }
+        assert_eq!((trans(cx), doc(&v, cx).talk[2].steps.len()), (had, 0));
+    }
+
+    #[gpui::test]
     fn slides_and_boxes(cx: &mut TestAppContext) {
         let (v, _, cx) = open("slides", "발표연습.pptx", cx);
         let n = doc(&v, cx).pages.len();
@@ -765,7 +814,7 @@ mod tests {
     /// 쪽을 다시 놓기를 기다리며 한 것과, 기다렸다가 한 것이 같아야 한다.
     #[gpui::test]
     fn quick_decks(cx: &mut TestAppContext) {
-        let list = ["left", "right", "backspace", "enter", "a", "b", "c", "up", "down", "home", "end", "shift-right", "ctrl-z", "ctrl-y", "tab", "ctrl-b", "escape", "ctrl-d", "delete", "ctrl-a", "ctrl-m", "ctrl-e", "f2", "ctrl-g", "ctrl-shift-g", "arrange", "arrange", "click", "click", "click", "shift-click"];
+        let list = ["left", "right", "backspace", "enter", "a", "b", "c", "up", "down", "home", "end", "shift-right", "ctrl-z", "ctrl-y", "tab", "ctrl-b", "escape", "ctrl-d", "delete", "ctrl-a", "ctrl-m", "ctrl-e", "f2", "ctrl-g", "ctrl-shift-g", "arrange", "arrange", "move", "move", "click", "click", "click", "shift-click"];
         let mut seed: u64 = std::env::var("SEED").map_or(7, |s| s.parse().unwrap());
         let mut roll = |n: usize| { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (seed >> 33) as usize % n };
         for (round, f) in ["발표.pptx", "발표연습.pptx"].into_iter().enumerate() {
@@ -791,10 +840,14 @@ mod tests {
                             cx.update(|w, cx| { w.dispatch_event(gpui::PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Left, position: q, modifiers: m, click_count: 1, first_mouse: false }), cx); });
                             v.update_in(cx, |v, _, _| v.book.press = None);
                             cx.update(|w, cx| { w.dispatch_event(gpui::PlatformInput::MouseUp(gpui::MouseUpEvent { button: MouseButton::Left, position: q, modifiers: m, click_count: 1 }), cx); });
+                        } else if *k == "move" {
+                            let p = *p;
+                            let (fx, when) = (["in-fly", "out-fade", "em-grow"][(p[0] * 100.0) as usize % 3], ["click", "with", "after"][(p[1] * 100.0) as usize % 3]);
+                            v.update_in(cx, |v, _, cx| if !v.edit.picked.l.is_empty() && !v.writing() { v.when_laid(move |v, cx| if p[1] > 0.8 { v.shapes(json!({ "do": "still" }), cx); } else { v.animate(fx, when, cx) }, cx) });
                         } else if *k == "arrange" {
                             // 메뉴에서 고르는 것은 고른 도형이 있을 때만 켜져 있다.
                             let i = (p[0] * 100.0) as usize;
-                            v.update_in(cx, |v, w, cx| { let l: Vec<_> = v.arrange_commands(&cx.entity()).into_iter().filter(|c| !c.off).collect(); if let Some(f) = l.get(i % l.len().max(1)).and_then(|c| c.run.clone()) { w.defer(cx, move |w, cx| f(w, cx)) } });
+                            v.update_in(cx, |v, w, cx| { let l: Vec<_> = v.arrange_commands(&cx.entity()).into_iter().chain(v.trans_commands(&cx.entity(), 0)).filter(|c| !c.off).collect(); if let Some(f) = l.get(i % l.len().max(1)).and_then(|c| c.run.clone()) { w.defer(cx, move |w, cx| f(w, cx)) } });
                         } else {
                             let k = if MAC { k.replace("ctrl", "cmd") } else { k.to_string() };
                             let k = gpui::Keystroke::parse(k.leak()).unwrap();
