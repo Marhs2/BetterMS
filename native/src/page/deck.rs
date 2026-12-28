@@ -212,7 +212,7 @@ impl Maker {
                 if let Some(n) = k.a("data-i").and_then(|n| n.parse().ok()) {
                     let paras = self.doc.spots[spots..].iter().map(|s| s.para);
                     let paras = paras.clone().min().zip(paras.max()).map(|(a, b)| [a, b]);
-                    self.doc.frames.push(Frame { page: self.doc.pages.len(), n, at: [g("left"), g("top"), w, h], turn, ask: unescape(k.a("data-ask").unwrap_or("")).into(), text: text..self.doc.text.len() as u32, solid: k.tags().any(|c| !c.is("tx")), photo: paras.is_none() && k.tags().any(|c| c.raw.contains("<image")), paras });
+                    self.doc.frames.push(Frame { page: self.doc.pages.len(), n, at: [g("left"), g("top"), w, h], turn, ask: unescape(k.a("data-ask").unwrap_or("")).into(), text: text..self.doc.text.len() as u32, solid: k.tags().any(|c| !c.is("tx")), photo: paras.is_none() && k.tags().any(|c| c.raw.contains("<image")), paras, kind: k.a("data-kind").unwrap_or("").into() });
                 }
                 if id.is_some() { d.boxes.pop(); }
                 d.who = held;
@@ -259,6 +259,8 @@ impl Maker {
         let (bw, bh, pad) = (w - g("left") - g("right"), h - g("top") - g("bottom"), t.four("padding"));
         let m = mul(mul(mul(m, moved(g("left"), g("top"))), spin(t.get("transform"), bw, bh)), moved(pad[3], pad[0]));
         let (bw, bh) = ((bw - pad[1] - pad[3]).max(0.0), (bh - pad[0] - pad[2]).max(0.0));
+        // 묶음을 뒤집어도 글은 거울에 비친 것처럼 되지 않는다.
+        let m = if m[0] * m[3] < m[1] * m[2] { mul(m, [-1.0, 0.0, 0.0, 1.0, bw, 0.0]) } else { m };
         // 세로쓰기는 가로로 놓은 뒤 통째로 돌린다.
         let mode = t.get("writing-mode").unwrap_or("");
         let (m, w, h) = if mode.starts_with("vertical") || mode == "sideways-rl" { (mul(m, [0.0, 1.0, -1.0, 0.0, bw, 0.0]), bh, bw) } else if mode.starts_with("sideways") { (mul(m, [0.0, -1.0, 1.0, 0.0, 0.0, bh]), bh, bw) } else { (m, bw, bh) };

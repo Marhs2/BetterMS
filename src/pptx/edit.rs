@@ -15,6 +15,7 @@ mod shape;
 mod slides;
 #[cfg(test)]
 mod tests;
+mod turn;
 
 type Pos = (usize, u32);
 

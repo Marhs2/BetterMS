@@ -101,6 +101,8 @@ pub struct Frame {
     pub solid: bool,
     /// 그림이라 비율을 지키며 키운다.
     pub photo: bool,
+    /// 파일에 적힌 종류: `sp`, `grpSp`, `graphicFrame` 따위
+    pub kind: String,
 }
 
 /// 글자처럼 놓인 그림

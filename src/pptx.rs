@@ -111,6 +111,7 @@ fn seat(x: &mut El, no: usize, layout: Option<&El>) {
                 _ => "내용을 입력하세요",
             });
             k.attrs.push(("data-i".into(), i.to_string()));
+            k.attrs.push(("data-kind".into(), k.name.clone()));
             k.attrs.extend(what.map(|w| ("data-ask".into(), w.into())));
         }
     }

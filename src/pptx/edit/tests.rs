@@ -128,3 +128,80 @@ fn notes_change_and_are_made_when_missing() {
     d.turn(false).unwrap();
     assert!(!d.past.dirty() && !Package::open(3, d.bytes().unwrap()).unwrap().list().iter().any(|n| n.contains("notes")));
 }
+
+/// 도형마다 가운데와 크기, 각도, 뒤집힌 것을 묶음까지 풀어 헤아린 값: 네 모서리의 자리
+fn corners(d: &Deck, n: usize) -> Vec<Vec<[i64; 2]>> {
+    type M = [f64; 6];
+    let mul = |a: M, b: M| -> M { [a[0] * b[0] + a[2] * b[1], a[1] * b[0] + a[3] * b[1], a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3], a[0] * b[4] + a[2] * b[5] + a[4], a[1] * b[4] + a[3] * b[5] + a[5]] };
+    let (h, mut out, mut open) = (html(d).swap_remove(n), vec![], vec![[1.0, 0.0, 0.0, 1.0, 0.0, 0.0]]);
+    for t in h.split('<').skip(1) {
+        if t.starts_with("/div") { open.pop(); }
+        if !t.starts_with("div") { continue }
+        let mut m = *open.last().unwrap();
+        let num = |k: &str| t.split(['"', ';']).find_map(|p| p.strip_prefix(k)?.strip_suffix("px")?.parse::<f64>().ok()).unwrap_or(0.0);
+        if t.starts_with("div class=\"sp\"") {
+            let (w, h) = (num("width:"), num("height:"));
+            m = mul(m, [1.0, 0.0, 0.0, 1.0, num("left:") + w / 2.0, num("top:") + h / 2.0]);
+            let css = t.split("transform:").nth(1).and_then(|c| c.split([';', '"']).next()).unwrap_or("");
+            if let Some(a) = css.split("rotate(").nth(1).and_then(|a| a.split("deg").next()?.parse::<f64>().ok()) { let (s, c) = a.to_radians().sin_cos(); m = mul(m, [c, s, -s, c, 0.0, 0.0]) }
+            if let Some((x, y)) = css.split("scale(").nth(1).and_then(|a| a.split(')').next()?.split_once(',')) { m = mul(m, [x.parse().unwrap(), 0.0, 0.0, y.parse().unwrap(), 0.0, 0.0]) }
+            // 도형 자체를 뒤집은 것은 그림에만 적힌다. 자리는 네 모서리의 모임으로 견준다.
+            let mut l = [[-w, -h], [w, -h], [w, h], [-w, h]].map(|[x, y]| [m[0] * x / 2.0 + m[2] * y / 2.0 + m[4], m[1] * x / 2.0 + m[3] * y / 2.0 + m[5]].map(|v| v.round() as i64)).to_vec();
+            l.sort();
+            out.push(l);
+            m = mul(m, [1.0, 0.0, 0.0, 1.0, -w / 2.0, -h / 2.0]);
+        }
+        open.push(m);
+    }
+    out
+}
+
+#[test]
+fn shapes_turn_and_groups_keep_their_places() {
+    let shape = |id: usize, x: &str, rot: &str| format!("<p:sp><p:nvSpPr><p:cNvPr id=\"{id}\" name=\"\"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm {rot}>{x}</a:xfrm><a:prstGeom prst=\"rtTriangle\"/><a:grpFill/></p:spPr></p:sp>");
+    let area = |x: i64, y: i64, w: i64, h: i64| format!("<a:off x=\"{}\" y=\"{}\"/><a:ext cx=\"{}\" cy=\"{}\"/>", x * 9525, y * 9525, w * 9525, h * 9525);
+    let group = |id: usize, own: &str, inner: String| format!("<p:grpSp><p:nvGrpSpPr><p:cNvPr id=\"{id}\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm {own}>{}<a:chOff x=\"95250\" y=\"95250\"/><a:chExt cx=\"1905000\" cy=\"952500\"/></a:xfrm><a:solidFill><a:srgbClr val=\"FF0000\"/></a:solidFill></p:grpSpPr>{inner}</p:grpSp>", area(100 * id as i64, 60, 300, 90));
+    let kids = |n: usize| [shape(n, &area(10, 10, 80, 30), ""), shape(n + 1, &area(120, 20, 60, 20), "rot=\"5400000\""), shape(n + 2, &area(60, 60, 40, 30), "rot=\"1800000\" flipH=\"1\"")].concat();
+    for own in ["", "rot=\"1800000\"", "flipH=\"1\"", "rot=\"2700000\" flipV=\"1\"", "rot=\"5400000\" flipH=\"1\" flipV=\"1\""] {
+        let mut d = sample();
+        let path = d.page(0).unwrap();
+        let mut s = shape::Sheet::read(&d.pkg.parts[&path]).unwrap();
+        let floor = s.floor().unwrap();
+        floor.kids.retain(|k| !KINDS.contains(&k.name()));
+        // 묶음 속의 묶음도 있다.
+        floor.kids.push(node(&group(2, own, kids(11) + &group(3, "rot=\"600000\"", kids(21)))));
+        d.pkg.parts.insert(path.clone(), s.text());
+        let bare = |d: &Deck| { let mut l = corners(d, 0); l.sort(); l };
+        let was = bare(&d);
+        assert_eq!(was.len(), 8);
+        let ask = |d: &mut Deck, v: Value| d.edit(&json!({ "shapes": v })).map(|v| v["at"]["shapes"].clone());
+        assert_eq!(ask(&mut d, json!({ "slide": 0, "do": "ungroup", "pick": [0] })).unwrap(), json!([0, 1, 2, 3]));
+        // 푼 묶음의 상자만 없어지고 나머지는 1화소 안에서 제자리다.
+        let near = |a: &[Vec<[i64; 2]>], b: &[Vec<[i64; 2]>]| b.iter().all(|q| a.iter().any(|p| p.iter().zip(q).all(|(p, q)| (p[0] - q[0]).abs() <= 1 && (p[1] - q[1]).abs() <= 1) || { let mut left = q.clone(); p.iter().all(|p| left.iter().position(|q| (p[0] - q[0]).abs() <= 1 && (p[1] - q[1]).abs() <= 1).map(|i| left.remove(i)).is_some()) }));
+        let now = bare(&d);
+        assert!(now.len() == 7 && near(&was, &now), "{own}\n{was:?}\n{now:?}");
+        assert_eq!(d.pkg.parts[&path].matches("grpFill").count(), 3);
+        assert_eq!(ask(&mut d, json!({ "slide": 0, "do": "group", "pick": [3, 0, 1] })).unwrap(), json!([1]));
+        let again = bare(&d);
+        assert!(again.len() == 8 && near(&again, &now), "{own}\n{now:?}\n{again:?}");
+        for _ in 0..2 { d.turn(false).unwrap(); }
+        assert_eq!(bare(&d), was);
+        // 네 번 돌리거나 두 번 뒤집으면 처음과 같다.
+        let raw = d.pkg.parts[&path].clone();
+        for by in [90, 90, 90, 90] { ask(&mut d, json!({ "slide": 0, "do": "turn", "pick": [0], "by": by })).unwrap(); }
+        for way in ["h", "v", "h", "v"] { ask(&mut d, json!({ "slide": 0, "do": "flip", "pick": [0], "way": way })).unwrap(); }
+        assert_eq!(near(&bare(&d), &was) && near(&was, &bare(&d)), true);
+        if own.is_empty() { assert_eq!(d.pkg.parts[&path].replace("<a:xfrm>", "<a:xfrm >"), raw) }
+    }
+    // 레이아웃에서 자리를 물려받은 제목은 보이는 자리에서 돌고, 묶지는 못한다.
+    let b = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/samples/발표.pptx")).unwrap();
+    let mut d = Deck::new(Package::open(1, b).unwrap(), false);
+    let was = html(&d)[1].clone();
+    d.edit(&json!({ "shapes": { "slide": 1, "do": "turn", "pick": [0], "by": 14.996, "boxes": [[10, 20, 300, 40]] } })).unwrap();
+    let now = html(&d)[1].clone();
+    assert!(now.contains("rotate(15.000deg)") && now != was, "{now}");
+    let no = d.edit(&json!({ "shapes": { "slide": 1, "do": "group", "pick": [0, 1] } })).unwrap_err();
+    assert!(no.contains("묶을 수 없습니다"), "{no}");
+    assert!(d.edit(&json!({ "shapes": { "slide": 1, "do": "ungroup", "pick": [0] } })).is_err());
+    assert_eq!(html(&d)[1], now);
+}

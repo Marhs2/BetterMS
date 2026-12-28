@@ -74,6 +74,9 @@ pub fn xfrm(x: &El) -> Option<Xf> {
     })
 }
 
+/// 옆으로 누운 도형은 묶음이 늘어날 때 폭과 높이가 뒤바뀌어 늘어난다.
+pub fn lying(deg: f64) -> bool { (45.0..135.0).contains(&deg.rem_euclid(180.0)) }
+
 /// 그룹 안쪽 좌표계 → 바깥 좌표계.
 #[derive(Clone, Copy)]
 struct Tf {
@@ -110,7 +113,11 @@ fn node(dc: &Dc, el: &El, tf: Tf, grp: Option<&El>, fixed: Option<(f64, f64)>) -
     }
     let place = |x: Option<Xf>| match (fixed, x) {
         (Some((w, h)), x) => Some(Xf { x: 0.0, y: 0.0, w, h, ..x.unwrap_or_default() }),
-        (None, x) => x.map(|x| Xf { x: (x.x - tf.ox) * tf.sx, y: (x.y - tf.oy) * tf.sy, w: x.w * tf.sx, h: x.h * tf.sy, ..x }),
+        (None, x) => x.map(|x| {
+            let (sx, sy) = if lying(x.rot) { (tf.sy, tf.sx) } else { (tf.sx, tf.sy) };
+            let (w, h) = (x.w * sx, x.h * sy);
+            Xf { x: (x.x + x.w / 2.0 - tf.ox) * tf.sx - w / 2.0, y: (x.y + x.h / 2.0 - tf.oy) * tf.sy - h / 2.0, w, h, ..x }
+        }),
     };
     match el.name.as_str() {
         "sp" | "wsp" | "pic" | "cxnSp" => {
@@ -168,7 +175,7 @@ fn graphic(dc: &Dc, el: &El, x: Xf) -> String {
 }
 
 fn marks(el: &El) -> String {
-    ["data-s", "data-i", "data-ask"].map(|n| mark(el, n)).concat()
+    ["data-s", "data-i", "data-kind", "data-ask"].map(|n| mark(el, n)).concat()
 }
 /// 슬라이드 해석기가 움직이는 도형·문단에 달아 둔 표시를 HTML 속성으로 옮긴다.
 fn mark(el: &El, name: &str) -> String {
