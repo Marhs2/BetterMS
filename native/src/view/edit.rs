@@ -92,6 +92,8 @@ pub struct Edit {
     pub(super) repic: Option<std::sync::Arc<crate::page::Doc>>,
     pub(super) sent: String,
     pub(super) grid: Option<tools::Grid>,
+    /// 텍스트: 읽기 모양에서 돌아오면 놓을 커서
+    pub(super) spot: Option<[crate::page::Pos; 2]>,
     /// 슬라이드: 고른 도형, 끌고 있는 도형, 복사한 도형, 쪽을 다시 놓으면 넣은 글상자에 커서를 놓을지, 화살표로 옮기던 중인지, Shift를 눌렀는지
     pub(super) picked: slide::Picked,
     pub(super) pull: Option<slide::Pull>,
@@ -110,7 +112,7 @@ impl Edit {
     pub(super) fn new(focus: &FocusHandle, cx: &mut Context<View>) -> Edit {
         let pen = cx.new(|cx| { let mut f = Field::new(cx); (f.focus, f.guest, f.quiet) = (focus.clone(), true, true); f });
         let watch = cx.observe(&pen, |s: &mut View, _, cx| s.penned(cx));
-        Edit { photo: None, pen, _watch: watch, at: None, jobs: VecDeque::new(), task: Task::ready(()), busy: false, left: 0, real: false, steps: [0; 2], clip: None, early: vec![], stale: false, turn: 0, moving: false, moved: vec![], land: None, warned: false, clash: None, later: None, tag: None, dye: None, kept: 0, caret: None, held: VecDeque::new(), lay: Task::ready(()), shapes: Default::default(), laying: false, loose: false, follow: false, repic: None, sent: String::new(), grid: None, picked: Default::default(), pull: None, clip_at: None, enter: false, near: false, shift: false, fig: None, haul: None }
+        Edit { photo: None, pen, _watch: watch, at: None, jobs: VecDeque::new(), task: Task::ready(()), busy: false, left: 0, real: false, steps: [0; 2], clip: None, early: vec![], stale: false, turn: 0, moving: false, moved: vec![], land: None, warned: false, clash: None, later: None, tag: None, dye: None, kept: 0, caret: None, held: VecDeque::new(), lay: Task::ready(()), shapes: Default::default(), laying: false, loose: false, follow: false, repic: None, sent: String::new(), grid: None, spot: None, picked: Default::default(), pull: None, clip_at: None, enter: false, near: false, shift: false, fig: None, haul: None }
     }
 }
 
@@ -172,7 +174,7 @@ fn papers() -> std::path::PathBuf {
 
 impl View {
     fn penned(&mut self, cx: &mut Context<Self>) {
-        if self.is_word() { return self.typed(cx) }
+        if self.is_word() || self.is_text() { return self.typed(cx) }
         if self.edit.at.is_none() && !self.edit.pen.read(cx).text.is_empty() { self.start(true, false, cx) }
         cx.notify();
     }
@@ -436,9 +438,20 @@ impl View {
         self.flush(window, cx);
         if self.fresh() { return self.save_as(then, window, cx) }
         if !self.unsaved(cx) { return match then { Some(f) => window.defer(cx, move |w, cx| f(w, cx)), None => cx.emit(note("바뀐 것이 없습니다")) } }
+        if let Some((old, new)) = self.dated() {
+            let go = act(&cx.entity(), move |s, w, cx| s.save_as(then.clone(), w, cx));
+            return cx.emit(Say::Sure("새 형식으로 저장합니다".into(), format!("옛 형식(.{old})으로는 저장하지 않습니다. 새 형식(.{new}) 파일을 따로 만들고 원래 파일은 그대로 둡니다."), vec![Cmd::new("저장할 곳 고르기", "", go)]));
+        }
         self.store(self.path.clone(), false, false, then, window, cx);
     }
     fn store(&mut self, path: String, force: bool, utf8: bool, then: Option<Act>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.edit.real && !self.read.ink.warned && self.pages.as_ref().is_some_and(|d| d.signed) {
+            let (me, a, b) = (cx.entity(), then.clone(), then);
+            return cx.emit(Say::Sure("전자 서명이 있는 PDF입니다".into(), "메모와 표시를 넣어 저장하면, 서명한 뒤에 바뀐 문서라고 나오거나 서명이 맞지 않는다고 나올 수 있습니다. 서명한 원본은 따로 남겨 두는 것이 좋습니다.".into(), vec![
+                Cmd::new("다른 이름으로 저장", "", act(&me, move |s, w, cx| { s.read.ink.warned = true; s.save_as(a.clone(), w, cx) })),
+                Cmd::new("그대로 저장", "", act(&me, move |s, w, cx| { s.read.ink.warned = true; s.store(path.clone(), force, utf8, b.clone(), w, cx) })),
+            ]));
+        }
         self.edit.jobs.push_back(Job::Save { path, force, utf8, then });
         self.work(window, cx);
     }
@@ -447,15 +460,19 @@ impl View {
         self.stop_pen(cx);
         if self.sighted() && !self.settled() { let then = std::cell::Cell::new(then); return self.later(cx, move |s, w, cx| s.save_as(then.take(), w, cx)) }
         self.flush(window, cx);
-        let old = Path::new(&self.path).to_path_buf();
+        let mut old = Path::new(&self.path).to_path_buf();
+        // 옛 형식은 이름만 새것으로 바꿔 권한다.
+        if let Some((_, new)) = self.dated() { old.set_extension(new); }
         let dir = if self.fresh() { papers() } else { old.parent().unwrap_or(Path::new("")).into() };
-        let ask = cx.prompt_for_new_path(&dir, Some(&self.name));
+        let ask = cx.prompt_for_new_path(&dir, old.file_name().and_then(|n| n.to_str()));
         cx.spawn_in(window, async move |me, cx| {
             let Ok(Ok(Some(mut p))) = ask.await else { return };
             let _ = me.update_in(cx, |s, w, cx| {
                 // 형식은 바꾸지 않으므로 확장자도 그대로여야 엑셀이 연다.
                 let ext = |p: &Path| p.extension().map(|e| e.to_string_lossy().to_lowercase());
-                if ext(&p) != ext(&old) {
+                let own = s.is_text() && ext(&p).is_some_and(|e| betterms::EXTENSIONS.contains(&e.as_str()) && betterms::kind(&e) == "text");
+                if ext(&p) != ext(&old) && !own {
+                    if s.dated().is_some_and(|d| Some(d.0) == ext(&p)) { p.set_extension(""); }
                     p = format!("{}.{}", p.to_string_lossy(), ext(&old).unwrap_or_default()).into();
                     if p.exists() { return cx.emit(note(format!("같은 이름의 파일이 있어 저장하지 않았습니다: {}", p.file_name().unwrap_or_default().to_string_lossy()))) }
                 }
@@ -468,7 +485,7 @@ impl View {
 
     /// 밀린 일을 뒤에서 차례로 하고, 다 하면 시트를 다시 읽는다.
     pub(super) fn work(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.edit.busy || self.meta.is_none() && !self.is_word() { return }
+        if self.edit.busy || self.meta.is_none() && !self.is_word() && !self.is_text() && !self.is_pdf() { return }
         self.edit.busy = true;
         self.edit.task = cx.spawn_in(window, async move |me, cx| {
             loop {
@@ -566,11 +583,15 @@ impl View {
             }
             (Job::Save { path, utf8, then, .. }, Ok(v)) => {
                 // 고른 인코딩으로 다시 읽으면 글자가 깨진다.
-                if utf8 { self.book.read[0].clear(); self.edit.stale = true }
+                if utf8 && self.is_text() { self.pad_utf8() } else if utf8 { self.book.read[0].clear(); self.edit.stale = true }
                 // Word는 저장하는 동안에도 고칠 수 있다.
                 (self.edit.real, self.edit.clash, self.lost) = (self.edit.turn != self.edit.kept, None, false);
                 self.about.stamp = serde_json::from_value(v["stamp"].clone()).unwrap_or(None);
+                let kind = |p: &str| Path::new(p).extension().map(|e| e.to_ascii_lowercase());
+                let other = kind(&path) != kind(&self.path);
                 if path != self.path { (self.name, self.kind) = name_of(&path); self.path = path; cx.emit(Say::Ready) }
+                // 텍스트는 확장자에 따라 보는 모양이 다르다.
+                if other && self.is_text() { let a = Ask { raw: true, ..self.ask.clone() }; self.flip(a, None, cx) }
                 cx.emit(Say::Note(Note::new("edit", format!("저장했습니다: {}", self.name))));
                 if let Some(f) = then { window.defer(cx, move |w, cx| f(w, cx)) }
             }

@@ -165,6 +165,15 @@ impl Deck {
                 root.open = if ask["on"] == true { with_attr(&root.open, "show", "0") } else { without_attr(&root.open, "show") };
                 self.pkg.parts.insert(path, p.text());
             }
+            "trans" => {
+                let paths: Vec<String> = if ask["all"] == true { list.iter().map(|l| l.2.clone()).collect() } else { vec![here.ok_or(ODD)?.2] };
+                for path in paths {
+                    self.hold(&path)?;
+                    let mut p = Sheet::read(&self.pkg.parts[&path])?;
+                    super::motion::trans(&mut p, ask["way"].as_str().unwrap_or(""))?;
+                    self.pkg.parts.insert(path, p.text());
+                }
+            }
             _ => return Err("알 수 없는 고치기입니다.".into()),
         }
         self.pkg.parts.insert(main, s.text());

@@ -693,7 +693,7 @@ impl View {
         let top = head.then(|| s.table_at(r, at[1]).map(|t| s.tables[t].at).or_else(|| s.region(r, at[1])).map(|t| t[0])).flatten().filter(|h| s.shown(*h).is_some_and(|i| i < at[0]));
         let text = s.copy(at, top);
         self.clip(&text, head);
-        crate::os::copy(text, s.html(at, top), cx);
+        crate::os::copy(text, s.html(at, top), None, cx);
         let rows = at[2].min(s.used[0].max(at[0])) - at[0] + 1 + top.is_some() as u32;
         let cols = (at[1]..=at[3].min(s.used[1].max(at[1]))).filter(|c| s.cols.size(*c) > 0.0).count();
         let said = if s.single(at) && top.is_none() { "복사했습니다".into() } else { format!("{}행 {}열을 복사했습니다", number(rows as f64), number(cols as f64)) };
@@ -784,7 +784,7 @@ impl View {
         if had { self.focus.focus(window, cx); cx.notify() }
         // 쪽을 다시 놓기를 기다리는 글이 있으면 그것부터 적고 그만둔다.
         if !had && self.edit.stale && (self.writing() || self.is_deck()) { self.hold(word::Held::Esc, cx); return true }
-        had || self.leave_fig(cx) || self.leave_caret(cx) || self.drop_picks(cx)
+        had || self.leave_fig(cx) || self.leave_caret(cx) || self.drop_picks(cx) || self.drop_ink(cx)
     }
     /// 필터 상자에서 Enter: 찾은 값만 남기고 닫는다.
     pub(super) fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {

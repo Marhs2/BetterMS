@@ -156,7 +156,7 @@ pub fn crop(c: [f64; 4], full: Option<(f64, f64)>, bytes: impl FnOnce() -> Optio
 }
 
 /// 그림 파일의 머리에서 읽은 가로·세로 픽셀 수.
-fn dims(b: &[u8]) -> Option<(f64, f64)> {
+pub fn dims(b: &[u8]) -> Option<(f64, f64)> {
     let be = |i: usize| b.get(i..i + 2).map(|v| u16::from_be_bytes([v[0], v[1]]) as f64);
     let le = |i: usize| b.get(i..i + 2).map(|v| u16::from_le_bytes([v[0], v[1]]) as f64);
     let v = if b.starts_with(b"\x89PNG") {

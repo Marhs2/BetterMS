@@ -78,7 +78,7 @@ impl Doc {
     }
 
     /// 쪽의 왼쪽 위가 놓이는 화면 자리
-    fn corner(&self, p: &Page, s: Sight, wide: f64) -> [f64; 2] {
+    pub(crate) fn corner(&self, p: &Page, s: Sight, wide: f64) -> [f64; 2] {
         let h = p.h as f64 * s.zoom;
         [(wide * s.zoom).max(s.room[0]) / 2.0 + p.x as f64 * s.zoom - s.scroll[0], if self.photo.is_some() { (h.max(s.room[1]) - h) / 2.0 } else { p.y as f64 * s.zoom } - s.scroll[1]]
     }
@@ -123,13 +123,35 @@ impl Doc {
         g.zip(next).filter(|(g, _)| (a..e).contains(&(l.text.start + g.at as u32))).map(|(g, n)| [g.x, n]).reduce(|p, q| [p[0].min(q[0]), p[1].max(q[1])]).unwrap_or_default()
     }
 
+    /// 글의 `a`부터 `e` 앞까지가 덮는 줄마다의 자리: 쪽, 쪽 안의 [왼쪽, 위, 오른쪽, 아래]
+    pub fn bands(&self, a: u32, e: u32) -> Vec<(usize, [f32; 4])> {
+        self.pages.iter().enumerate().flat_map(|(i, p)| p.slices.iter().filter(|s| s.body).map(move |s| (i, s))).flat_map(|(i, s)| self.lines(s).filter(|l| l.text.start < e && l.text.end > a).map(move |l| {
+            let ([x, r], y) = (self.reach(s, l, a, e), s.y + l.y - s.zero());
+            (i, [s.x + l.x + x, y, s.x + l.x + r, y + l.h])
+        })).filter(|(_, r)| r[2] - r[0] > 0.1).collect()
+    }
+
+    /// 쪽의 `quads` 안에 놓인 글
+    pub fn covered(&self, page: usize, quads: &[[f32; 4]]) -> String {
+        let l = self.pages[page].slices.iter().filter(|s| s.body).flat_map(|s| self.lines(s).flat_map(move |l| quads.iter().filter_map(move |q| {
+            let (y, x) = (s.y + l.y - s.zero() + l.h / 2.0, s.x + l.x);
+            if y < q[1] || y > q[3] { return None }
+            let g = self.glyphs(s, l);
+            let next = g.clone().skip(1).map(|g| g.x).chain([l.w]);
+            let at = g.zip(next).filter(|(g, n)| (q[0]..q[2]).contains(&(x + (g.x + n) / 2.0))).map(|(g, _)| l.text.start as usize + g.at as usize);
+            let (a, b) = at.fold((usize::MAX, 0), |(a, b), i| (a.min(i), b.max(i)));
+            Some(self.text.get(a..)?.get(..b - a + self.text.get(b..)?.chars().next()?.len_utf8())?.trim())
+        })));
+        l.filter(|t| !t.is_empty()).take(20).collect::<Vec<_>>().join(" ")
+    }
+
     /// 화면 자리에서 가장 가까운 글자의 앞
     pub fn hit(&self, s: Sight, p: [f64; 2]) -> Option<u32> { self.aim(s, p).map(|a| a.0) }
     /// `hit`과, 그 자리가 이어지는 줄의 끝인지. 줄의 끝과 다음 줄의 처음은 글에서는 같은 자리다.
     pub fn aim(&self, s: Sight, p: [f64; 2]) -> Option<(u32, bool)> { self.aim_in(s, p, &(0..u32::MAX)) }
     /// `on` 안의 글에서만 찾는다.
     pub fn aim_in(&self, s: Sight, p: [f64; 2], on: &Range<u32>) -> Option<(u32, bool)> {
-        if let Some(t) = &self.plain { return Some((t.hit(&self.text, s, p), false)) }
+        if let Some(t) = &self.plain { return Some(t.hit(&self.text, s, p)) }
         let y = ((p[1] + s.scroll[1]) / s.zoom) as f32;
         let away = |v: f32, a: f32, b: f32| (a - v).max(v - b).max(0.0);
         let row = self.row(self.pages.partition_point(|p| p.y - GAP / 2.0 <= y).max(1) - 1);
@@ -163,9 +185,13 @@ impl Doc {
         end
     }
     /// 커서가 놓인 줄의 글
-    pub fn row_text(&self, at: u32, tail: bool) -> Option<Range<u32>> { self.row_at(at, tail).map(|r| r.2.text.clone()) }
+    pub fn row_text(&self, at: u32, tail: bool) -> Option<Range<u32>> {
+        if let Some(t) = &self.plain { let (r, i) = (t.rows(), t.row(at, tail)); return Some(r.at(i)..if i + 1 < r.count() { r.at(i + 1) } else { self.text.len() as u32 }) }
+        self.row_at(at, tail).map(|r| r.2.text.clone())
+    }
     /// 커서가 놓이는 화면 자리: 왼쪽, 위, 아래
     pub fn caret(&self, s: Sight, at: u32, tail: bool) -> Option<[f64; 3]> {
+        if let Some(t) = &self.plain { return Some(t.caret(&self.text, s, at, tail)) }
         let (p, c, l) = self.row_at(at, tail)?;
         let g: Vec<_> = self.glyphs(c, l).collect();
         let end = |i: usize| g.get(i + 1).map_or(l.w, |g| g.x);
@@ -247,6 +273,7 @@ impl Doc {
     }
 
     pub fn copy(&self, a: u32, b: u32) -> String {
+        if self.plain.is_some() { return self.text[a as usize..b as usize].into() }
         let one = |r: Range<u32>| self.text[r.start as usize..r.end as usize].replace('\u{fffc}', "");
         let Some(l) = self.block([a, b]) else { return one(a..b) };
         let (mut o, mut row) = (String::new(), None);

@@ -37,7 +37,10 @@ enum Tool { No, Dot, Pen, Rub }
 struct Stroke { p: Vec<[f32; 2]>, color: u32 }
 
 /// 넘어가는 중인 앞 슬라이드
-struct Turn { from: usize, n: Option<usize>, /** 새 슬라이드가 들어오는 쪽. 없으면 겹쳐 바꾼다. */ way: Option<[f32; 2]>, at: Instant }
+struct Turn { from: usize, n: Option<usize>, /** 새 슬라이드가 들어오는 쪽. 없으면 겹쳐 바꾼다. */ way: Option<[f32; 2]>, how: How, /** 덮은 것을 도로 걷는다. */ back: bool, at: Instant }
+/// 옛 슬라이드를 밀어내는지, 그 위에 덮는지, 닦아 내는지
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum How { Push, Over, Wipe }
 impl Turn { fn long(&self) -> f32 { if self.way.is_some() { 420.0 } else { 220.0 } } }
 
 /// 발표가 끝났다.
@@ -219,8 +222,9 @@ impl Show {
         let now = Instant::now();
         // 문서에 전환이 없으면 짧게 겹쳐 바꾼다. 뒤로 갈 때는 온 길을 되밟는다.
         let kind = match by { 0 => "", 1.. => self.doc.talk[i].trans.as_str(), _ => self.doc.talk[old].trans.as_str() };
-        let way = kind.strip_prefix("push-").map(|d| match d { "r" => [-1.0, 0.0], "u" => [0.0, 1.0], "d" => [0.0, -1.0], _ => [1.0, 0.0] }.map(|n: f32| if by < 0 { -n } else { n }));
-        self.turn = (i != old && kind != "cut" && !self.calm).then_some(Turn { from: old, n, way, at: now });
+        let how = if kind.starts_with("over") { How::Over } else if kind.starts_with("wipe") { How::Wipe } else { How::Push };
+        let way = kind.split_once('-').map(|d| match d.1 { "r" => [-1.0, 0.0], "u" => [0.0, 1.0], "d" => [0.0, -1.0], _ => [1.0, 0.0] }.map(|n: f32| if by < 0 && how == How::Push { -n } else { n }));
+        self.turn = (i != old && kind != "cut" && !self.calm).then_some(Turn { from: old, n, way, how, back: by < 0, at: now });
         self.run = (by >= 0 && self.n == 1 && self.floor(cx) == 1 && !self.calm).then_some((now, if self.turn.is_some() { 250.0 } else { 0.0 }));
         if by >= 0 && !done && self.n == 1 { self.cue(cx) }
         cx.notify();
@@ -539,6 +543,16 @@ impl Render for Show {
                 let k = ease(ms(t.at) / t.long());
                 match t.way {
                     None => vec![one(t.from, t.n, None, 0.0, 0.0), one(self.at, n, run, 0.0, 0.0).opacity(k)],
+                    Some([x, y]) if t.how != How::Push => {
+                        // 되돌아갈 때는 위의 것이 온 쪽으로 물러난다.
+                        let (low, top, k) = if t.back { ((self.at, n, run), (t.from, t.n, None), 1.0 - k) } else { ((t.from, t.n, None), (self.at, n, run), k) };
+                        let (dx, dy) = (x * (1.0 - k), y * (1.0 - k));
+                        let top = if t.how == How::Over { one(top.0, top.1, top.2, dx, dy) } else {
+                            // 가리개만 움직이고 그 안의 슬라이드는 제자리에 있다.
+                            abs(div(), [dx * now[2], dy * now[3], now[2], now[3]]).overflow_hidden().child(one(top.0, top.1, top.2, -dx, -dy))
+                        };
+                        vec![one(low.0, low.1, low.2, 0.0, 0.0), top]
+                    }
                     Some([x, y]) => vec![one(t.from, t.n, None, -x * k, -y * k), one(self.at, n, run, x * (1.0 - k), y * (1.0 - k))],
                 }
             }
@@ -754,6 +768,10 @@ mod tests {
             assert_eq!((s.at, s.was, s.turn.as_ref().map(|t| t.way)), (1, 0, Some(None)));
             s.go(2, 1, false, cx);
             assert_eq!(s.turn.as_ref().and_then(|t| t.way), Some([1.0, 0.0]));
+            // 덮거나 닦은 것은 되돌아갈 때 온 쪽으로 물러난다.
+            Arc::get_mut(&mut s.doc).unwrap().talk[2].trans = "wipe-l".into();
+            s.go(0, -1, true, cx);
+            assert_eq!(s.turn.as_ref().map(|t| (t.way, t.how, t.back)), Some((Some([1.0, 0.0]), How::Wipe, true)));
         });
     }
 

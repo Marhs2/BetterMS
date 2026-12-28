@@ -78,6 +78,11 @@ pub fn seated(x: &mut El, n: &mut u32) {
     x.kids.iter_mut().for_each(|k| seated(k, n));
 }
 
+/// 문단 `p`의 `a..b`를 통째로 차지하는 필드의 `data-o`. 끝을 만나면 고쳐 적으므로 길이가 늘 같다.
+fn whole(p: u32, a: u32, b: u32) -> String {
+    format!("{p},{a:05},{:05}", b - a)
+}
+
 /// 조각(run)의 아래 것이 차지하는 자리 수. 글은 글자마다 하나, 나머지는 통째로 하나다. `edit`의 `size`와 같아야 한다.
 fn atoms(k: &El) -> u32 {
     match k.name.as_str() {
@@ -169,7 +174,7 @@ pub fn open(pkg: &Package, seats: bool) -> Res<Value> {
         let sect = sect.unwrap_or(&empty);
         let html = doc.blocks(&body.kids[start..=i], at);
         start = i + 1;
-        section(&doc, sect, html, &rels, &mut inherited, &mut sections);
+        section(&doc, sect, html, &rels, seats, &mut inherited, &mut sections);
         pkg.size.check()?;
     }
     if sections.is_empty() {
@@ -196,6 +201,9 @@ pub fn open(pkg: &Package, seats: bool) -> Res<Value> {
     let r = doc.review.take();
     if !r.changes.is_empty() || !memos.is_empty() {
         o["review"] = json!({ "people": r.people, "changes": r.changes, "memos": memos });
+    }
+    if settings.c("trackRevisions").is_some_and(El::on) {
+        o["track"] = json!(true);
     }
     Ok(o)
 }
@@ -229,7 +237,7 @@ fn memos(x: &El, ext: &El, r: &mut Review) -> Vec<Value> {
                 }
                 plain(p, &mut text);
             }
-            let mut v = json!({ "who": r.person(c.a("author").unwrap_or("")), "at": c.a("date"), "text": text });
+            let mut v = json!({ "id": c.a("id"), "who": r.person(c.a("author").unwrap_or("")), "at": c.a("date"), "text": text });
             match at.filter(|_| replies) {
                 Some(at) => out[at]["replies"].as_array_mut().unwrap().push(v),
                 None => {
@@ -259,7 +267,7 @@ fn plain(e: &El, o: &mut String) {
     }
 }
 
-fn section(doc: &Doc, sect: &El, html: String, rels: &Rels, inherited: &mut HashMap<String, String>, out: &mut Vec<Value>) {
+fn section(doc: &Doc, sect: &El, html: String, rels: &Rels, seats: bool, inherited: &mut HashMap<String, String>, out: &mut Vec<Value>) {
     let tw = |path: &str, a: &str, d: f64| sect.c(path).and_then(|e| e.num(a)).unwrap_or(d) * TWIP;
     let (w, h) = (tw("pgSz", "w", 11906.0).clamp(100.0, 6000.0), tw("pgSz", "h", 16838.0).clamp(100.0, 6000.0));
     let side = |a: &str, d: f64| tw("pgMar", a, d).abs();
@@ -281,7 +289,8 @@ fn section(doc: &Doc, sect: &El, html: String, rels: &Rels, inherited: &mut Hash
         }
         let Some(rel) = r.a("r:id").and_then(|i| rels.get(i)) else { continue };
         let part_rels = doc.pkg.rels(&rel.target);
-        let body = doc.pkg.xml(&rel.target).map(|x| doc.blocks(&x.kids, At { rels: &part_rels, ppr: &[], rpr: &[] })).unwrap_or_default();
+        let base = edit::page::band_base(rels, &rel.target).filter(|_| seats);
+        let body = doc.pkg.xml(&rel.target).map(|mut x| { if let Some(mut n) = base { seated(&mut x, &mut n) } x }).map(|x| doc.blocks(&x.kids, At { rels: &part_rels, ppr: &[], rpr: &[] })).unwrap_or_default();
         inherited.insert(format!("{}-{}", &r.name[..6], r.a("type").unwrap_or("default")), body);
     }
     // 이어지는 구역은 새 쪽을 만들지 않고 앞 구역에 붙인다.
@@ -295,9 +304,12 @@ fn section(doc: &Doc, sect: &El, html: String, rels: &Rels, inherited: &mut Hash
     // 머리글과 쪽 번호 목록은 구역마다 다시 적는다.
     doc.pkg.size.add(hf.values().map(|h| h.len()).sum::<usize>() + (8 << 10));
     let page = sect.c("pgNumType");
+    let edge = ["top", "bottom", "left", "right"].map(|k| side(k, 1440.0));
     out.push(json!({
         "w": w, "h": h, "mt": mt, "mb": mb, "ml": ml, "mr": mr,
         "hd": side("header", 720.0), "ft": side("footer", 720.0),
+        // 파일에 적힌 여백: 위, 아래, 왼쪽, 오른쪽
+        "edge": edge,
         "titlePg": sect.c("titlePg").is_some_and(El::on),
         "start": page.and_then(|p| p.num("start")),
         "nums": page.and_then(|p| p.a("fmt")).filter(|f| *f != "decimal").map(page_numbers),
@@ -514,6 +526,7 @@ impl<'a> Doc<'a> {
         if let Some((key, levels, l)) = level {
             if !info.is_empty() {
                 let _ = write!(info, " data-l=\"{}\"", if l.val("numFmt") == Some("bullet") { "bullet" } else { "number" });
+                if lvl > 0 { let _ = write!(info, " data-lv=\"{lvl}\""); }
             }
             body += &self.marker(key, levels, l, lvl, mark_pr, &rp, hang, gone);
         }
@@ -761,19 +774,34 @@ impl<'a> Doc<'a> {
                 break;
             }
             let from = t.len();
+            let mut own = None;
             // 필드 명령(instrText)은 숨기고 결과만 보여준다.
             match k.name.as_str() {
                 "fldChar" => match k.a("fldCharType") {
-                    Some("begin") => fld.stack.push((String::new(), false)),
+                    Some("begin") => fld.stack.push((String::new(), false, seat.map(|s| (s.0, n, n)))),
                     Some("separate") => {
-                        if let Some((instr, _)) = fld.stack.pop() {
+                        if let Some((instr, _, from)) = fld.stack.pop() {
                             t += &fld.span(&instr);
-                            fld.stack.push((instr, true));
+                            own = from.filter(|f| field_kind(&instr).is_some() && seat.is_some_and(|s| s.0 == f.0)).map(|f| whole(f.0, f.1, n + 1));
+                            fld.stack.push((instr, true, from.map(|f| (f.0, f.1, n))));
                         }
                     }
                     Some("end") => {
-                        if let Some((instr, false)) = fld.stack.pop() {
-                            t += &fld.span(&instr);
+                        if let Some((instr, shown, from)) = fld.stack.pop() {
+                            if !shown {
+                                t += &fld.span(&instr);
+                            }
+                            // 우리가 채우는 필드는 처음부터 끝까지가 한 자리다. 그 앞뒤에 쓴 글이 필드 안으로 들어가지 않는다.
+                            if let Some((p, a, b)) = from.filter(|f| field_kind(&instr).is_some() && seat.is_some_and(|s| s.0 == f.0)) {
+                                let whole = whole(p, a, n + 1);
+                                if !shown {
+                                    own = Some(whole);
+                                } else if let Some(c) = cuts.iter_mut().rev().find(|c| c.1 == self::whole(p, a, b + 1)) {
+                                    c.1 = whole;
+                                } else if let Some(i) = o.rfind(&self::whole(p, a, b + 1)).filter(|_| n - a < 99999) {
+                                    o.replace_range(i..i + whole.len(), &whole);
+                                }
+                            }
                         }
                     }
                     _ => {}
@@ -844,7 +872,7 @@ impl<'a> Doc<'a> {
                 };
                 if t.len() > from {
                     if !even {
-                        cuts.push((from, format!("{p},{n},{has}")));
+                        cuts.push((from, own.unwrap_or_else(|| format!("{p},{n},{has}"))));
                     } else if next != Some(n) {
                         cuts.push((from, format!("{p},{n}")));
                     }
@@ -1242,8 +1270,8 @@ impl<'a> Doc<'a> {
 
 #[derive(Default)]
 struct Field {
-    /// (명령, 결과가 시작됐는지)
-    stack: Vec<(String, bool)>,
+    /// (명령, 결과가 시작됐는지, (문단, 필드가 시작된 자리, 결과가 시작된 자리))
+    stack: Vec<(String, bool, Option<(u32, u32, u32)>)>,
     /// 이미 링크 안이라 필드로 링크를 또 만들지 않는다. <a> 안의 <a>는 브라우저가 끊어 버린다.
     linked: bool,
 }
@@ -1253,7 +1281,7 @@ impl Field {
         if self.linked {
             return None;
         }
-        self.stack.iter().rev().filter(|f| f.1).find_map(|(instr, _)| {
+        self.stack.iter().rev().filter(|f| f.1).find_map(|(instr, ..)| {
             // 따옴표 안의 빈칸은 나누지 않는다.
             let mut words: Vec<&str> = vec![];
             for (i, part) in instr.split('"').enumerate() {
@@ -1274,14 +1302,14 @@ impl Field {
     /// 스택에서 뺀 필드의 자리. 다른 필드의 명령 안이면 보이지 않고, 그 명령에 이름만 적는다: `= {PAGE} - 1`
     fn span(&mut self, instr: &str) -> String {
         let hidden = self.hidden();
-        if let Some((outer, false)) = self.stack.last_mut().filter(|_| field_kind(instr).is_some()) {
+        if let Some((outer, false, _)) = self.stack.last_mut().filter(|_| field_kind(instr).is_some()) {
             *outer += instr.split_whitespace().next().unwrap_or("");
         }
         if hidden { String::new() } else { field_span(instr).unwrap_or_default() }
     }
     /// 명령 부분이거나, 쪽 번호처럼 우리가 직접 채우는 필드의 옛 결과.
     fn hidden(&self) -> bool {
-        self.stack.iter().any(|(i, shown)| !shown || field_kind(i).is_some())
+        self.stack.iter().any(|(i, shown, _)| !shown || field_kind(i).is_some())
     }
 }
 
