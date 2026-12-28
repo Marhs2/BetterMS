@@ -52,7 +52,7 @@ Mac에서는 Ctrl 대신 ⌘를 누릅니다.
 
 ## 빌드
 
-[Rust](https://rustup.rs)가 필요합니다.
+코드는 `native` 브랜치에 있습니다. [Rust](https://rustup.rs)가 필요합니다.
 
 Mac에서는 앱과 dmg가 `native/target/mac/`에 생깁니다.
 
@@ -67,4 +67,4 @@ cd native
 cargo build --release
 ```
 
-보기 전용인 이전 Windows 버전(WebView2)은 [Bun](https://bun.sh)도 설치하고 `bunx --bun @tauri-apps/cli@2 build`로 빌드합니다.
+보기 전용인 이전 Windows 버전(WebView2)은 `main` 브랜치에서 [Bun](https://bun.sh)도 설치하고 `bunx --bun @tauri-apps/cli@2 build`로 빌드합니다.
