@@ -36,6 +36,8 @@ jobs:
           NODE_PATH="$RUNNER_TEMP/node_modules" node tests/ui/run.js
 
   build:
+    # native 브랜치는 이 앱을 내지 않는다. 같이 쓰는 엔진은 위의 test가 본다.
+    if: github.ref != 'refs/heads/native'
     runs-on: windows-latest
     timeout-minutes: 40
     steps:

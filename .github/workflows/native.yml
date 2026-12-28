@@ -1,4 +1,4 @@
-# WebView2 없는 시제품(native/)을 Windows에서 빌드하고 지금 앱과 견준다.
+# WebView2 없는 시제품(native/)을 Windows에서 빌드하고 예전 앱과 견준다.
 # 웹에서 native-v0.1.0 꼴의 태그로 릴리즈를 만들면, 확인을 통과한 실행 파일을 거기에 붙인다.
 name: Native prototype
 
@@ -23,15 +23,6 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-      # 견줄 상대인 지금 앱은 Windows 작업이 남긴 캐시로 짧게 빌드한다.
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-      - uses: actions/cache/restore@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            target
-          key: windows-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
-          restore-keys: windows-
       - uses: actions/cache/restore@v4
         id: cache
         with:
@@ -74,10 +65,6 @@ jobs:
       - name: 설치와 제거 확인
         shell: pwsh
         run: python native/setup.py (Get-Item native/target/release/BetterMS-native_*_x64-setup.exe).FullName
-      - run: bunx --bun @tauri-apps/cli@2 build --no-bundle
-      - name: 지금 앱과 견주기
-        run: |
-          python native/bench.py target/release/betterms.exe native/target/release/betterms-native.exe
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -86,6 +73,32 @@ jobs:
             native/target/release/betterms-native.exe
             native/target/release/BetterMS-native_*_x64-setup.exe
             shots/*
+
+  # 예전 앱과 견주기. 이미 릴리즈한 예전 앱을 받아 쓰고, 릴리즈는 이것을 기다리지 않는다.
+  bench:
+    if: "!startsWith(github.ref, 'refs/tags/')"
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: BetterMS-native
+          path: out
+      - shell: pwsh
+        run: |
+          python -m pip install -q psutil pillow pypdf
+          gh release download v0.2.0 -p "*portable.zip" -O old.zip
+          Expand-Archive old.zip old
+          python native/bench.py (Get-ChildItem old -Recurse -Filter betterms.exe).FullName (Get-ChildItem out -Recurse -Filter betterms-native.exe).FullName
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: BetterMS-bench
+          path: shots/*
 
   release:
     if: startsWith(github.ref, 'refs/tags/native-v')
