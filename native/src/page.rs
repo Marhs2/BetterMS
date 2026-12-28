@@ -174,6 +174,8 @@ pub struct Doc {
     pub frames: Vec<Frame>,
     /// 고칠 수 있는 슬라이드의 레이아웃 이름들
     pub layouts: Option<Vec<String>>,
+    /// 고를 수 있는 문단 스타일. 한글 문서는 저마다 다르다.
+    pub styles: Vec<String>,
     /// 엔진이 열어 둔 문서. 고칠 때마다 새로 놓은 것들이 함께 쥔다.
     pub open: Option<Arc<crate::sheet::Open>>,
 }
@@ -579,18 +581,18 @@ impl Maker {
             else if t.is("sn") { let s = self.numbers.section.clone(); self.shape(&s, &i, p, false) }
             else { self.gather(&t.kids, &i, p) }
             self.tie(t, from);
-            if let Some(o) = t.a("data-o") { self.seat(o, from, t.name == "br", &i) }
+            if let Some(o) = t.a("data-o") { self.seat(o, from, t.name == "br", t.a("data-z").and_then(|z| z.parse().ok()), &i) }
         }
     }
 
     /// `from`부터 지금까지의 글을 고칠 수 있는 자리로 적어 둔다. 빈 문단의 줄 바꿈은 글이 아니다.
-    fn seat(&mut self, o: &str, from: usize, empty: bool, i: &Ink) {
+    fn seat(&mut self, o: &str, from: usize, empty: bool, own: Option<f32>, i: &Ink) {
         let mut n = o.split(',').map(|n| n.parse::<u32>().ok());
         let (Some(Some(para)), Some(Some(off)), solid) = (n.next(), n.next(), n.next().flatten()) else { return };
         let up = -i.drop.partial_cmp(&0.0).map_or(0, |o| o as i8);
         // 첨자는 엔진이 0.65배로 줄여 적는다.
-        let size = i.size * 0.75 / if up == 0 { 1.0 } else { 0.65 };
-        let w = Wear { font: i.family.split(',').next().unwrap_or("").trim_matches(['\'', '"']).into(), size: (size * 2.0).round() / 2.0, bold: i.bold, italic: i.italic, under: i.under, strike: i.strike, color: i.color, back: i.back, up };
+        let size = own.unwrap_or(i.size * 0.75 / if up == 0 { 1.0 } else { 0.65 });
+        let w = Wear { font: i.family.split(',').map(|f| f.trim().trim_matches(['\'', '"'])).find(|f| *f != "hwp").unwrap_or("").into(), size: (size * 2.0).round() / 2.0, bold: i.bold, italic: i.italic, under: i.under, strike: i.strike, color: i.color, back: i.back, up };
         let k = self.doc.wears.iter().rposition(|k| *k == w).unwrap_or_else(|| { self.doc.wears.push(w); self.doc.wears.len() - 1 });
         self.doc.seats.push(Seat { text: from as u32..if empty { from } else { self.doc.text.len() } as u32, at: [para, off], solid, wear: k as u32 });
     }
@@ -1533,7 +1535,7 @@ struct Section {
 }
 
 #[derive(Deserialize)]
-struct Reply { id: u64, #[serde(default)] kind: String, sections: Vec<Section>, #[serde(default)] review: Option<Review> }
+struct Reply { id: u64, #[serde(default)] kind: String, sections: Vec<Section>, #[serde(default)] review: Option<Review>, #[serde(default)] styles: Vec<String> }
 
 impl Maker {
     /// 띠를 쪽의 (x, y)에 놓고, 떠 있는 그림도 종이에 맞춰 놓는다.
@@ -1635,6 +1637,7 @@ impl Maker {
             for c in said.chain(0..v.memos.len() as u32) { if (c as usize) < v.memos.len() && !self.doc.order.contains(&c) { self.doc.order.push(c) } }
         }
         self.doc.review = r.review;
+        self.doc.styles = r.styles;
         let mut nth = 0;
         if self.way.read {
             let [w, x, y] = READ;

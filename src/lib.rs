@@ -40,8 +40,8 @@ pub fn entry(raw: &str, plain: bool) -> Cow<'_, str> {
 }
 
 enum Doc {
-    Pack(Package),
     Word(Box<RwLock<docx::Word>>),
+    Hwpx(Box<RwLock<hwpx::Hwpx>>),
     Deck(Box<RwLock<pptx::Deck>>),
     Book(Box<RwLock<xlsx::Book>>),
     Hwp(hwp5::Media),
@@ -128,15 +128,16 @@ pub fn handle(path: &str, body: &[u8]) -> Reply {
     match path {
         "/api/open" => api(body, |v| open(&v).map(|v| v.to_string())),
         "/api/sheet" => api(body, sheet),
-        "/api/edit" => api(body, |v| on_doc(&v, |b| b.edit(&v), |t| t.edit(&v), |w| w.edit(&v), |d| if v["take"].is_object() { d.take(&v["take"]) } else { d.edit(&v) })),
-        "/api/undo" => api(body, |v| on_doc(&v, |b| b.turn(v["again"] == true), |t| t.turn(v["again"] == true), |w| w.turn(v["again"] == true), |d| d.turn(v["again"] == true))),
+        "/api/edit" => api(body, |v| on_doc(&v, |b| b.edit(&v), |t| t.edit(&v), |w| w.edit(&v), |d| if v["take"].is_object() { d.take(&v["take"]) } else { d.edit(&v) }, |h| h.edit(&v))),
+        "/api/undo" => api(body, |v| on_doc(&v, |b| b.turn(v["again"] == true), |t| t.turn(v["again"] == true), |w| w.turn(v["again"] == true), |d| d.turn(v["again"] == true), |h| h.turn(v["again"] == true))),
         "/api/pages" => api(body, pages),
         "/api/save" => api(body, |v| {
             let book = |b: &mut xlsx::Book| { let o = save(&v, || b.bytes().map(Ok))?; if !o["stamp"].is_null() { b.saved() } Ok(o) };
             let table = |t: &mut xlsx::Table| { let o = save(&v, || t.bytes(v["utf8"] == true))?; if !o["stamp"].is_null() { t.saved(Path::new(v["path"].as_str().unwrap_or(""))) } Ok(o) };
             let word = |w: &mut docx::Word| { let o = save(&v, || w.bytes().map(Ok))?; if !o["stamp"].is_null() { w.saved() } Ok(o) };
             let deck = |d: &mut pptx::Deck| { let o = save(&v, || d.bytes().map(Ok))?; if !o["stamp"].is_null() { d.saved() } Ok(o) };
-            on_doc(&v, book, table, word, deck)
+            let hwpx = |h: &mut hwpx::Hwpx| { let o = save(&v, || h.bytes().map(Ok))?; if !o["stamp"].is_null() { h.saved() } Ok(o) };
+            on_doc(&v, book, table, word, deck, hwpx)
         }),
         "/api/more" => api(body, |v| match store().docs.get(&(v["id"].as_u64().unwrap_or(0) as u32)).cloned().as_deref() {
             Some(Doc::Text(t)) => t.more().map(|s| json!(s).to_string()),
@@ -209,10 +210,10 @@ fn media(path: &str) -> Option<Reply> {
             let mime = image_mime(&ext_of(&p))?;
             Some(Reply { csp: CSP_MEDIA, ..reply(mime, std::fs::read(p).ok()?) })
         }
-        Doc::Pack(p) => part_of(part, |f| p.read(f)),
         Doc::Word(w) => part_of(part, |f| read(w).pkg.read(f)),
         Doc::Deck(d) => part_of(part, |f| read(d).pkg.read(f)),
         Doc::Book(b) => part_of(part, |f| read(b).pkg.read(f)),
+        Doc::Hwpx(h) => part_of(part, |f| read(h).pkg.read(f)),
         Doc::Hwp(m) => part_of(part, |f| m.read(f)),
         Doc::Table(_) => None,
     }
@@ -270,13 +271,15 @@ fn read<T>(b: &RwLock<T>) -> RwLockReadGuard<'_, T> {
 }
 
 /// 고칠 수 있는 문서에 일을 시킨다.
-fn on_doc(v: &Value, book: impl FnOnce(&mut xlsx::Book) -> Res<Value>, table: impl FnOnce(&mut xlsx::Table) -> Res<Value>, word: impl FnOnce(&mut docx::Word) -> Res<Value>, deck: impl FnOnce(&mut pptx::Deck) -> Res<Value>) -> Res<String> {
+fn on_doc(v: &Value, book: impl FnOnce(&mut xlsx::Book) -> Res<Value>, table: impl FnOnce(&mut xlsx::Table) -> Res<Value>, word: impl FnOnce(&mut docx::Word) -> Res<Value>, deck: impl FnOnce(&mut pptx::Deck) -> Res<Value>, hwpx: impl FnOnce(&mut hwpx::Hwpx) -> Res<Value>) -> Res<String> {
     let doc = store().docs.get(&(v["id"].as_u64().unwrap_or(0) as u32)).cloned().ok_or("이미 닫힌 문서입니다.")?;
     match &*doc {
         Doc::Book(b) => book(&mut b.write().unwrap_or_else(|e| e.into_inner())),
         Doc::Table(t) => table(&mut t.lock().unwrap_or_else(|e| e.into_inner())),
         Doc::Word(w) => word(&mut w.write().unwrap_or_else(|e| e.into_inner())),
         Doc::Deck(d) => deck(&mut d.write().unwrap_or_else(|e| e.into_inner())),
+        Doc::Hwpx(h) => hwpx(&mut h.write().unwrap_or_else(|e| e.into_inner())),
+        Doc::Hwp(_) => Err("옛 형식(.hwp)은 읽기만 할 수 있습니다. 한글에서 .hwpx로 저장하면 고칠 수 있습니다.".into()),
         _ => Err("아직 고칠 수 없는 형식입니다.".into()),
     }
     .map(|v| v.to_string())
@@ -333,6 +336,7 @@ fn pages(v: Value) -> Res<String> {
     let doc = store().docs.get(&(v["id"].as_u64().unwrap_or(0) as u32)).cloned().ok_or("이미 닫힌 문서입니다.")?;
     let (mut o, kind) = match &*doc {
         Doc::Word(w) => { let now = read(w).pkg.snap(); (docx::open(&now, true)?, "docx") }
+        Doc::Hwpx(h) => { let now = read(h).pkg.snap(); (hwpx::open(&now, true)?, "hwp") }
         Doc::Deck(d) => {
             let now = read(d).pkg.snap();
             let mut o = pptx::open(&now, true)?;
@@ -392,9 +396,9 @@ fn open(v: &Value) -> Res<Value> {
         _ => load(id, std::fs::read(p).map_err(why)?, &ext, v)?,
     };
     match &doc {
-        Doc::Pack(p) => o["info"] = json!(info(p)),
         Doc::Book(b) => o["info"] = json!(info(&read(b).pkg)),
         Doc::Word(w) => o["info"] = json!(info(&read(w).pkg)),
+        Doc::Hwpx(h) => o["info"] = json!(info(&read(h).pkg)),
         Doc::Deck(d) => o["info"] = json!(info(&read(d).pkg)),
         _ => {}
     }
@@ -491,8 +495,8 @@ fn load(id: u32, bytes: Vec<u8>, ext: &str, ask: &Value) -> Res<(Doc, Value)> {
                 return Err("한글 97 이전 형식으로 저장된 문서입니다. 한글에서 새 형식으로 다시 저장해 주세요.".into());
             }
             let p = Package::open(id, bytes)?;
-            let v = hwpx::open(&p)?;
-            (Doc::Pack(p), v)
+            let v = hwpx::open(&p, ask["seats"] == true)?;
+            (Doc::Hwpx(Box::new(RwLock::new(hwpx::Hwpx::new(p)))), v)
         }
         _ => return Err(format!(".{ext} 파일은 지원하지 않습니다.")),
     })

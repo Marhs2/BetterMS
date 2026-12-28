@@ -198,6 +198,9 @@ pub struct Para {
     pub end: u32,
     /// 한글이 저장해 둔 줄마다의 세로 자리(쪽 본문의 위 끝부터).
     pub lines: Vec<i32>,
+    /// 고칠 수 있게 열었을 때의 문단 번호와, `runs`마다의 [시작하는 자리, 차지하는 자리 수]
+    pub seat: Option<u32>,
+    pub at: Vec<[u32; 2]>,
 }
 
 impl Para {
@@ -443,6 +446,8 @@ pub struct Render<'a> {
     counts: RefCell<HashMap<(bool, u32), [i64; 10]>>,
     notes: RefCell<Vec<(u8, String)>>,
     heads: Cell<u32>,
+    /// 각주나 메모를 적는 동안에는 글의 자리를 적지 않는다.
+    mute: Cell<bool>,
     plain: (Char, ParaPr),
     size: Size,
 }
@@ -451,7 +456,7 @@ pub struct Render<'a> {
 pub fn view(doc: &Doc) -> Res<Value> {
     let r = Render {
         doc, css: RefCell::default(), geo: Cell::default(), tab: Cell::new(0.0), outline: Cell::new(0), counts: RefCell::default(),
-        notes: RefCell::default(), heads: Cell::new(0), plain: Default::default(), size: Size::default(),
+        notes: RefCell::default(), heads: Cell::new(0), mute: Cell::new(false), plain: Default::default(), size: Size::default(),
     };
     let mut out: Vec<Value> = vec![];
     let mut hold = Hold::default();
@@ -728,7 +733,8 @@ impl<'a> Render<'a> {
         if open {
             o += "</div>";
         }
-        (o, low.map(|_| at + 1))
+        // 고친 문단에는 한글이 저장한 줄이 없어 쪽 수를 믿을 수 없다.
+        (o, low.filter(|_| paras.iter().all(|p| p.seat.is_none() || !p.lines.is_empty())).map(|_| at + 1))
     }
 
     /// 한글이 저장해 둔 줄의 자리로 보아 앞 문단과 다른 쪽에서 시작하는지. `low`는 앞 문단의 마지막 줄.
@@ -949,18 +955,29 @@ impl<'a> Render<'a> {
             body += m;
         }
         let bare = body.len();
+        let seat = p.seat.filter(|_| self.seated(cx));
         self.inline(p, pr, cx, &mut body);
+        let own = seat.is_none_or(|s| body[bare..].contains(&format!(" data-o=\"{s},")));
         if body[bare..].contains("class=\"ts") {
             let _ = write!(css, "\" data-tabs=\"{}\" data-left=\"{left:.1}", self.stops(pr, left, rest, cx.w));
         }
-        if body.len() == bare {
-            body += "<br>";
+        if body.len() == bare || !own {
+            // 빈 문단에 쓸 글의 서식도 알 수 있게 한다.
+            body += &seat.map_or("<br>".into(), |s| format!("<span style=\"{}\"><br data-o=\"{s},0\"></span>", self.run_css(p.end, 0)));
         } else if px(self.chr(p.end).size) > big + 0.1 && matches!(pr.line, (0, _)) {
             // 문단 끝 표시의 크기도 마지막 줄의 높이에 든다.
             let _ = write!(body, "<i style=\"font-size:{:.2}px\"></i>", px(self.chr(p.end).size));
         }
         self.size.add(css.len() + body.len());
-        let _ = write!(o, "<div class=\"p\"{} style=\"{css}\">{body}</div>", head.unwrap_or_default());
+        let info = seat.map_or(String::new(), |_| {
+            let list = match pr.head { 3 => " data-l=\"bullet\"", 1 | 2 => " data-l=\"number\"", _ => "" };
+            format!(" data-s=\"{}\"{list}", esc(self.doc.styles.get(&p.style).map_or("", |s| &s.0)))
+        });
+        let _ = write!(o, "<div class=\"p\"{}{info} style=\"{css}\">{body}</div>", head.unwrap_or_default());
+    }
+
+    fn seated(&self, cx: Cx) -> bool {
+        cx.band.is_none() && !self.mute.get()
     }
 
     /// 탭 위치 목록. 정한 자리 뒤로는 기본 간격으로 이어진다.
@@ -1027,9 +1044,21 @@ impl<'a> Render<'a> {
     fn inline(&self, p: &Para, pr: &ParaPr, cx: Cx, o: &mut String) {
         let mut links: Vec<bool> = vec![];
         let (mut pen, mut del, from) = (None, false, o.len());
-        for (id, item) in &p.runs {
+        let seat = p.seat.filter(|_| self.seated(cx));
+        for (n, (id, item)) in p.runs.iter().enumerate() {
             if self.size.full(o.len() - from) {
                 break;
+            }
+            let at = seat.and_then(|s| p.at.get(n).filter(|a| a[1] > 0).map(|a| (s, *a)));
+            // 글이 아닌 것은 통째로 자리를 차지한다.
+            let whole = at.filter(|(_, a)| match item {
+                Item::Text(t) => t.chars().count() != a[1] as usize,
+                Item::Obj(b) => b.inline,
+                Item::Open(_) | Item::Close => false,
+                _ => true,
+            });
+            if let Some((s, [off, n])) = whole {
+                let _ = write!(o, "<span data-o=\"{s},{off},{n}\">");
             }
             match item {
                 Item::Text(t) => {
@@ -1037,7 +1066,7 @@ impl<'a> Render<'a> {
                         let _ = write!(o, "<mark style=\"background:{};color:inherit\">", hex(c));
                     }
                     *o += if del { "<s>" } else { "" };
-                    self.text(*id, t, o);
+                    self.text(*id, t, at.filter(|_| whole.is_none()).map(|(s, a)| (s, a[0])), o);
                     *o += if del { "</s>" } else { "" };
                     *o += if pen.is_some() { "</mark>" } else { "" };
                 }
@@ -1094,6 +1123,7 @@ impl<'a> Render<'a> {
                 }
                 _ => {}
             }
+            *o += if whole.is_some() { "</span>" } else { "" };
         }
         for _ in links.iter().filter(|l| **l) {
             *o += "</a>";
@@ -1122,7 +1152,9 @@ impl<'a> Render<'a> {
         // 각주 본문은 대개 제 번호로 시작한다. 없을 때만 붙인다.
         let own = n.paras.iter().flat_map(|p| &p.runs).any(|r| matches!(&r.1, Item::Num(k) if matches!(k.kind, 1 | 2)));
         let g = self.geo.get();
+        let was = self.mute.replace(true);
         let html = self.blocks(&n.paras, Cx { w: g.w - g.ml - g.mr, deep: 1, boxed: true, band: None });
+        self.mute.set(was);
         let label = if own { String::new() } else { format!("<sup style=\"white-space:nowrap\">{label}</sup>") };
         self.notes.borrow_mut()[at].1 = format!("<div class=\"note\" id=\"n{}-{at}\">{label}<div>{html}</div></div>", self.doc.id);
     }
@@ -1130,18 +1162,23 @@ impl<'a> Render<'a> {
     // ───────────── 글자 ─────────────
 
     /// 언어마다 글꼴이나 장평이 다르면 글자를 언어별로 나눠 담는다.
-    fn text(&self, id: u32, t: &str, o: &mut String) {
+    fn text(&self, id: u32, t: &str, seat: Option<(u32, u32)>, o: &mut String) {
         let c = self.chr(id);
         let name = |k: usize| self.doc.fonts[k].get(&c.font[k]).map(String::as_str);
         let key = |k: usize| (name(k), c.ratio[k], c.gap[k], c.rel[k], c.up[k], k == 1 && (c.ratio[k], c.gap[k]) != (100.0, 0.0));
         let slot = |k: usize| if k == 1 && self.latin(c).is_some() { 0 } else { k };
         let same = |a: usize, b: usize| a == b || key(a) == key(b);
         let (mut from, mut now, was) = (0, None, o.len());
+        // 장평이나 상대 크기 때문에 화면의 크기가 글자 크기와 다르면 따로 알린다.
+        let size = |k: usize| if c.ratio[k] < 90.0 || c.rel[k] != 100.0 { format!(" data-z=\"{}\"", c.size / 100.0) } else { String::new() };
+        let mut off = seat.map_or(0, |s| s.1);
         let mut put = |s: &str, k: usize| {
             if self.size.full(o.len() - was) {
                 return;
             }
-            let _ = write!(o, "<span style=\"{}\">{}</span>", self.run_css(id, k), esc(&glyphs(s)));
+            let info = seat.map_or(String::new(), |(p, _)| format!(" data-o=\"{p},{off}\"{}", size(k)));
+            off += s.chars().count() as u32;
+            let _ = write!(o, "<span{info} style=\"{}\">{}</span>", self.run_css(id, k), esc(&glyphs(s)));
         };
         if (1..7).all(|k| same(0, slot(k))) {
             return put(t, 0);

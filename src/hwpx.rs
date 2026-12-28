@@ -8,6 +8,9 @@ use serde_json::Value;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
+mod edit;
+pub use edit::Hwpx;
+
 const DEPTH: usize = 400;
 const LANGS: [&str; 7] = ["hangul", "latin", "hanja", "japanese", "other", "symbol", "user"];
 /// 이름의 순서가 HWP 5.0의 번호다. OWPML의 DASH는 점선, DOT은 파선이다.
@@ -15,10 +18,25 @@ const LINES: &str = "NONE SOLID DOT DASH DASH_DOT DASH_DOT_DOT LONG_DASH CIRCLE 
 const NUMBERS: &str = "DIGIT CIRCLED_DIGIT ROMAN_CAPITAL ROMAN_SMALL LATIN_CAPITAL LATIN_SMALL CIRCLED_LATIN_CAPITAL CIRCLED_LATIN_SMALL \
     HANGUL_SYLLABLE CIRCLED_HANGUL_SYLLABLE HANGUL_JAMO CIRCLED_HANGUL_JAMO HANGUL_PHONETIC IDEOGRAPH CIRCLED_IDEOGRAPH DECAGON_CIRCLE DECAGON_CIRCLE_HANJA";
 
-pub fn open(pkg: &Package) -> Res<Value> {
-    if pkg.text("META-INF/manifest.xml").is_some_and(|m| m.contains("encryption-data")) {
-        return Err(hwp::LOCKED.into());
+/// 고칠 때 쓰는 문단 번호에서 구역이 시작하는 자리
+const SEC: u32 = 20;
+
+/// 글(`t`) 안의 것이 차지하는 자리 수. 글자는 하나씩이다.
+fn wide(name: &str) -> bool {
+    matches!(name, "tab" | "lineBreak" | "nbSpace" | "fwSpace" | "hyphen")
+}
+
+/// `run` 안의 것이 자리 하나를 차지하는지. 머리말이나 단 설정처럼 글 사이에 보이지 않는 것은 자리가 없어, 글을 지워도 남는다.
+fn takes<'a>(name: &str, mut kids: impl Iterator<Item = &'a str>) -> bool {
+    match name {
+        "" | "#" | "secPr" => false,
+        "ctrl" => kids.any(|k| matches!(k, "fieldBegin" | "fieldEnd" | "footNote" | "endNote" | "autoNum" | "hiddenComment")),
+        _ => true,
     }
+}
+
+/// (묶음 안의 파일들, 구역들의 경로)
+fn sections(pkg: &Package) -> (HashMap<String, String>, Vec<String>) {
     let root = pkg.xml("META-INF/container.xml").and_then(|c| c.find("rootfile")?.a("full-path").map(String::from));
     let hpf = root.and_then(|p| pkg.xml(&p)).or_else(|| pkg.xml("Contents/content.hpf")).unwrap_or_default();
     let files: HashMap<String, String> = hpf.at("manifest").iter().flat_map(|m| m.cs("item")).filter_map(|i| Some((i.a("id")?.into(), i.a("href")?.into()))).collect();
@@ -26,13 +44,24 @@ pub fn open(pkg: &Package) -> Res<Value> {
     if parts.is_empty() {
         parts = (0..1000).map(|i| format!("Contents/section{i}.xml")).take_while(|p| pkg.read(p).is_some()).collect();
     }
-    // 옛 판의 여백 값은 두 배로 적혀 있다.
-    let old = pkg.xml("version.xml").and_then(|v| v.num("xmlVersion")).is_some_and(|v| v < 1.4);
-    let head = part(pkg, "Contents/header.xml").and_then(|t| tree(&t)).map_err(|_| "문서의 글자·문단 모양을 읽을 수 없습니다. 파일이 손상되었을 수 있습니다.")?;
+    (files, parts)
+}
+
+/// `seats`이면 글자마다 문서의 어디인지 알 수 있게 `data-o`를 붙인다. 꼴은 `docx::open`과 같다.
+pub fn open(pkg: &Package, seats: bool) -> Res<Value> {
+    if pkg.text("META-INF/manifest.xml").is_some_and(|m| m.contains("encryption-data")) {
+        return Err(hwp::LOCKED.into());
+    }
+    let (files, parts) = sections(pkg);
+    let old = doubled(pkg);
+    let head = part(pkg, HEADER).and_then(|t| tree(&t)).map_err(|_| "문서의 글자·문단 모양을 읽을 수 없습니다. 파일이 손상되었을 수 있습니다.")?;
     let mut r = Reader { pkg, files, doc: Doc { id: pkg.id, ..Doc::default() }, old, sec: RefCell::default(), note: RefCell::new([0; 2]) };
     r.header(&head);
     for (i, p) in parts.iter().enumerate() {
-        let x = part(pkg, p).and_then(|t| tree(&t)).map_err(|e| format!("{}번째 구역을 읽을 수 없습니다. {e}", i + 1))?;
+        let mut x = part(pkg, p).and_then(|t| tree(&t)).map_err(|e| format!("{}번째 구역을 읽을 수 없습니다. {e}", i + 1))?;
+        if seats {
+            crate::docx::seated(&mut x, &mut ((i as u32) << SEC));
+        }
         r.sec.replace(Section::default());
         let paras = r.paras(&x);
         r.doc.sections.push(Section { paras, ..r.sec.take() });
@@ -40,7 +69,19 @@ pub fn open(pkg: &Package) -> Res<Value> {
     if let Some(s) = r.doc.sections.first_mut().filter(|s| s.start.is_none()) {
         s.start = head.c("beginNum").and_then(|b| b.num("page")).map(|n| n as i64).filter(|n| *n > 1);
     }
-    hwp::view(&r.doc)
+    let mut v = hwp::view(&r.doc)?;
+    if seats {
+        let named = head.at("refList/styles").into_iter().flat_map(|l| l.cs("style")).filter(|s| s.a("type") != Some("CHAR")).filter_map(|s| s.a("name"));
+        v["styles"] = named.collect();
+    }
+    Ok(v)
+}
+
+const HEADER: &str = "Contents/header.xml";
+
+/// 옛 판의 여백 값은 두 배로 적혀 있다.
+fn doubled(pkg: &Package) -> bool {
+    pkg.xml("version.xml").and_then(|v| v.num("xmlVersion")).is_some_and(|v| v < 1.4)
 }
 
 /// 문서 정보 창에 보일 값.
@@ -298,7 +339,8 @@ impl Reader<'_> {
     }
 
     fn para(&self, e: &El) -> Para {
-        let mut p = Para { shape: id(e, "paraPrIDRef"), style: id(e, "styleIDRef"), ..Para::default() };
+        let mut p = Para { shape: id(e, "paraPrIDRef"), style: id(e, "styleIDRef"), seat: e.a(crate::docx::SEAT).and_then(|n| n.parse().ok()), ..Para::default() };
+        let mut off = 0;
         p.lines = e.text.split_whitespace().filter_map(|v| v.parse().ok()).collect();
         p.brk = (yes(Some(e), "pageBreak") as u8 * 4) | (yes(Some(e), "columnBreak") as u8 * 8);
         for r in e.cs("run") {
@@ -306,6 +348,20 @@ impl Reader<'_> {
             p.end = chr;
             for k in &r.kids {
                 self.item(k, chr, &mut p.runs);
+                if k.name == "t" {
+                    // `mark`가 버린 것은 자리도 없다.
+                    for m in k.kids.iter().filter(|m| mark(m).is_some()) {
+                        let n = if m.name == "#" { m.text.chars().filter(|c| !matches!(c, '\n' | '\r')).count() as u32 } else { wide(&m.name) as u32 };
+                        p.at.push([off, n]);
+                        off += n;
+                    }
+                    continue;
+                }
+                let n = takes(&k.name, k.kids.iter().map(|k| k.name.as_str())) as u32;
+                // 여럿으로 보이는 것은 첫째가 자리를 맡는다.
+                if p.at.len() < p.runs.len() { p.at.push([off, n]) }
+                p.at.resize(p.runs.len(), [off + n, 0]);
+                off += n;
             }
         }
         p.link();
@@ -659,7 +715,7 @@ mod tests {
 
     fn html(body: &str) -> String {
         let p = pack(&[("Contents/header.xml", HEAD), ("Contents/section0.xml", &format!("<hs:sec>{body}</hs:sec>"))]);
-        open(&p).unwrap()["sections"][0]["html"].as_str().unwrap().into()
+        open(&p, false).unwrap()["sections"][0]["html"].as_str().unwrap().into()
     }
 
     #[test]
@@ -681,9 +737,9 @@ mod tests {
     #[test]
     fn says_what_is_wrong() {
         let p = pack(&[("META-INF/manifest.xml", "<m><encryption-data/></m>")]);
-        assert!(open(&p).unwrap_err().contains("암호"));
-        assert!(open(&pack(&[("a", "b")])).is_err());
+        assert!(open(&p, false).unwrap_err().contains("암호"));
+        assert!(open(&pack(&[("a", "b")]), false).is_err());
         let deep = format!("<hs:sec>{}</hs:sec>", "<hp:p>".repeat(500));
-        assert!(open(&pack(&[("Contents/header.xml", HEAD), ("Contents/section0.xml", &deep)])).unwrap_err().contains("구역"));
+        assert!(open(&pack(&[("Contents/header.xml", HEAD), ("Contents/section0.xml", &deep)]), false).unwrap_err().contains("구역"));
     }
 }

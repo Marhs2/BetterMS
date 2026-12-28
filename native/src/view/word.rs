@@ -514,6 +514,8 @@ impl View {
         let now = self.shaped().style;
         let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b) || a.is_empty() && b.eq_ignore_ascii_case("normal");
         let mut l: Vec<(String, &'static str)> = [("", "Ctrl+Alt+0"), ("Title", ""), ("heading 1", "Ctrl+Alt+1"), ("heading 2", "Ctrl+Alt+2"), ("heading 3", "Ctrl+Alt+3"), ("heading 4", "")].map(|(n, k)| (n.to_string(), k)).into();
+        let own = self.pages.as_ref().map_or(&[][..], |d| &d.styles);
+        if !own.is_empty() { l = own.iter().enumerate().map(|(i, n)| (n.clone(), match n.as_str() { _ if i == 0 => "Ctrl+Alt+0", "개요 1" => "Ctrl+Alt+1", "개요 2" => "Ctrl+Alt+2", "개요 3" => "Ctrl+Alt+3", _ => "" })).collect() }
         for s in self.pages.iter().flat_map(|d| &d.spots) { if l.len() < 20 && !l.iter().any(|k| same(&k.0, &s.style)) { l.push((s.style.clone(), "")) } }
         l.into_iter().map(|(n, key)| { let v = json!({ "style": n }); Cmd::new(style_name(&n), key, act(me, move |s, _, cx| s.shape(v.clone(), cx))).of("스타일").on(same(&n, &now)).off(!self.writing()) }).collect()
     }
