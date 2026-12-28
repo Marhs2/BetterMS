@@ -1,6 +1,7 @@
 //! Word 고치기. 바뀐 문단의 XML만 갈아 끼우고 나머지는 한 글자도 건드리지 않는다. 모르는 내용도 사라지지 않게 하려는 것이다.
 //! 자리는 (문단, 글자)다. 문단은 본문 파트에 나오는 차례이고, 글자가 아닌 것(그림·탭·필드 표시)도 자리 하나를 차지한다.
 
+use std::collections::HashSet;
 use super::field_kind;
 use crate::ooxml::*;
 use crate::parts::{address, is_blue, shown, BLUE, REL};
@@ -20,6 +21,8 @@ pub struct Word {
     /// 고칠 수 없는 까닭
     lock: Option<&'static str>,
     pub past: Past,
+    /// 표의 여러 칸을 골랐을 때 고칠 문단. 없으면 사이의 것을 모두 고친다.
+    only: Option<HashSet<usize>>,
 }
 
 impl Word {
@@ -34,7 +37,7 @@ impl Word {
         } else {
             None
         };
-        Word { pkg, main, paras: None, lock, past: Past::new() }
+        Word { pkg, main, paras: None, lock, past: Past::new(), only: None }
     }
 
     pub fn edit(&mut self, ask: &Value) -> Res<Value> {
@@ -46,6 +49,7 @@ impl Word {
         self.ready()?;
         let at = self.span(&ask["at"])?;
         let was = self.pkg.parts.clone();
+        self.only = ask["only"].as_array().map(|l| l.iter().filter_map(|i| i.as_u64()).map(|i| i as usize).chain([at[0].0, at[1].0]).collect());
         let done = self.act(ask, at).and_then(|after| {
             // 고친 뒤에도 자리를 셀 수 있어야 한다.
             self.paras = Some(places(self.text(), "p")?);
@@ -162,7 +166,7 @@ impl Word {
             return Err("글상자의 안과 밖을 한꺼번에 고칠 수는 없습니다.".into());
         }
         let home = l[a].inside;
-        Ok((a..=b).filter(|i| l[*i].inside == home).collect())
+        Ok((a..=b).filter(|i| l[*i].inside == home && self.only.as_ref().is_none_or(|o| o.contains(i))).collect())
     }
 
     // ───────────── 글 ─────────────
@@ -1030,6 +1034,20 @@ mod tests {
         assert_eq!(grid("col-left", 1), ("a1^ 1 b1/1| 1 d1/e3".into(), 1));
         assert_eq!(grid("col-del", 1), ("a1^/1|/e1".into(), 0));
         assert_eq!(did(&t, json!({ "at": [[0, 0], [4, 0]], "table": { "do": "col-del" } })).0, "<w:p/>");
+        // 합친 칸을 자르지 않게 넓혀 합치고, 다시 나눈다.
+        let over = |from: u32, to: u32, ask: Value| did(&t, json!({ "at": [[from, 0], [to, 0]], "table": ask })).0;
+        let one = over(0, 1, json!({ "do": "merge" }));
+        assert!(one.contains("<w:tc><w:tcPr><w:tcW w:w=\"200\" w:type=\"dxa\"/><w:gridSpan w:val=\"2\"/><w:vMerge w:val=\"restart\"/></w:tcPr>") && one.matches("<w:tc>").count() == 3 && one.contains(">a</w:t></w:r></w:p><w:p><w:r><w:t>b</w:t></w:r></w:p><w:p><w:r><w:t>d</w:t>"), "{one}");
+        let mut w = word(&t);
+        w.edit(&json!({ "at": [[0, 0], [1, 0]], "table": { "do": "merge" } })).unwrap();
+        w.edit(&json!({ "at": [[0, 0], [0, 0]], "table": { "do": "split" } })).unwrap();
+        assert_eq!((body(&w).matches("<w:tc>").count(), body(&w).contains("vMerge")), (5, false));
+        assert!(word(&t).edit(&json!({ "at": [[1, 0], [1, 0]], "table": { "do": "merge" } })).is_err() && word(&t).edit(&json!({ "at": [[1, 0], [1, 0]], "table": { "do": "split" } })).is_err());
+        assert_eq!(over(1, 1, json!({ "do": "fill", "color": "ffee00" })).matches("w:fill=\"FFEE00\"").count(), 1);
+        // 맞닿은 칸의 변도 바뀐다: b의 오른쪽·위·왼쪽·아래와, a의 오른쪽, d의 위
+        let new = over(1, 1, json!({ "do": "edge", "kind": "box" }));
+        assert_eq!((new.matches("w:val=\"single\"").count(), new.matches("<w:right ").count(), new.matches("<w:top ").count()), (6, 2, 2), "{new}");
+        assert_eq!(over(1, 1, json!({ "do": "edge", "kind": "none" })).matches("w:val=\"nil\"").count(), 6);
         let (new, at) = did(P, json!({ "at": [[0, 1], [0, 1]], "table": { "do": "new", "rows": 2, "cols": 3 } }));
         assert_eq!((new.matches("<w:tc>").count(), at), (6, json!([[1, 0], [1, 0]])));
         assert!(new.starts_with("<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>가</w:t></w:r></w:p><w:tbl>") && new.ends_with("다</w:t></w:r></w:p>"), "{new}");

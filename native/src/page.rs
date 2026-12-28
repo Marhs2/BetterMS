@@ -37,7 +37,7 @@ pub struct Line {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-pub enum Kind { Fill, Dots, Solid, Dashed, Dotted, Double }
+pub enum Kind { Fill, Dots, Solid, Dashed, Dotted, Double, /** 표의 칸이 놓인 자리. 그리지 않는다. `color`가 `Doc::cells`의 번호다. */ Cell }
 
 #[derive(Clone, Copy)]
 pub struct Rect { pub x: f32, pub y: f32, pub w: f32, pub h: f32, pub color: u32, pub kind: Kind, /** 글상자 안이라 그림 위에 그린다 */ pub over: bool }
@@ -80,6 +80,9 @@ pub struct Wear { pub font: String, pub size: f32, pub bold: bool, pub italic: b
 /// 고칠 수 있는 문단: 번호, 스타일의 이름, 목록의 종류(`bullet`, `number`), 맞춤, 몇 번째 표의 칸 안인지(밖이면 0)
 #[derive(Clone, PartialEq, Debug)]
 pub struct Spot { pub para: u32, pub style: String, pub list: String, pub align: String, pub cell: u32 }
+
+/// 표의 칸: 어느 표인지, 격자에서의 처음과 끝의 다음, 글에서의 자리
+pub struct Cell { pub table: u32, pub at: [usize; 2], pub end: [usize; 2], pub text: Range<u32> }
 
 /// 슬라이드에 바로 놓인 도형. 묶음은 하나로 친다.
 pub struct Frame {
@@ -181,6 +184,7 @@ pub struct Doc {
     pub seats: Vec<Seat>,
     pub wears: Vec<Wear>,
     pub spots: Vec<Spot>,
+    pub cells: Vec<Cell>,
     /// 도형을 놓인 차례대로
     pub frames: Vec<Frame>,
     /// 고칠 수 있는 슬라이드의 레이아웃 이름들
@@ -1212,9 +1216,10 @@ impl Maker {
             if k.name == "tr" { rows.push(k) } else if k.name != "colgroup" && k.name != "caption" { rows.extend(k.tags().filter(|r| r.name == "tr")); if k.name == "thead" { heads = rows.len() } }
         }
         // 칸마다 격자에서의 자리를 정한다.
-        struct Cell<'b, 'a> { t: &'b Tag<'a>, r: usize, c: usize, rs: usize, cs: usize, line: [Option<(f32, Kind, u32)>; 4] }
+        struct Td<'b, 'a> { t: &'b Tag<'a>, r: usize, c: usize, rs: usize, cs: usize, line: [Option<(f32, Kind, u32)>; 4] }
         let mut taken: Vec<usize> = vec![0; cols.len()];
-        let mut cells: Vec<Cell> = vec![];
+        let mut cells: Vec<Td> = vec![];
+        let table = self.cells;
         for (r, tr) in rows.iter().enumerate() {
             let mut c = 0;
             for td in tr.tags().filter(|k| k.name == "td") {
@@ -1223,7 +1228,7 @@ impl Maker {
                 let (cs, rs) = (n("colspan").min(1000), n("rowspan").min(rows.len() - r));
                 if c + cs > cols.len() { cols.resize(c + cs, 0.0); taken.resize(c + cs, 0) }
                 taken[c..c + cs].fill(r + rs);
-                cells.push(Cell { t: td, r, c, rs, cs, line: SIDES.map(|s| td.get(s).and_then(edge)) });
+                cells.push(Td { t: td, r, c, rs, cs, line: SIDES.map(|s| td.get(s).and_then(edge)) });
                 c += cs;
             }
         }
@@ -1247,7 +1252,7 @@ impl Maker {
         let mut ys = vec![self.f.y];
         let (floats, top) = (std::mem::take(&mut self.f.floats), self.f.y);
         // 여러 줄에 걸쳐 아직 끝나지 않은 칸: (칸, 처음 표시, 끝 표시, 필요한 높이, 바탕)
-        let mut open: Vec<(usize, Mark, Mark, f32, Option<(usize, bool)>)> = vec![];
+        let mut open: Vec<(usize, Mark, Mark, f32, Option<(usize, bool)>, usize)> = vec![];
         let mut next = 0;
         for (r, tr) in rows.iter().enumerate() {
             let (y, from) = (ys[r], self.doc.text.len());
@@ -1264,6 +1269,11 @@ impl Maker {
                     self.f.c.rects.push(Rect { x: cx, y, w: cw, h: 0.0, color, kind: Kind::Fill, over: self.f.over });
                     (self.f.c.rects.len() - 1, false)
                 }) };
+                let slot = self.f.c.rects.len();
+                self.f.c.rects.push(Rect { x: cx, y, w: cw, h: 0.0, color: self.cells, kind: Kind::Cell, over: self.f.over });
+                let own = self.doc.text.len() as u32;
+                self.doc.cells.push(Cell { table, at: [c.r, c.c], end: [c.r + c.rs, c.c + c.cs], text: own..own });
+                let me = self.cells as usize;
                 let mark = self.f.mark();
                 (self.f.y, self.f.gap) = (y + b[0] + pad[0], 0.0);
                 self.deep += 1;
@@ -1276,8 +1286,9 @@ impl Maker {
                 self.f.floats.clear();
                 let need = self.f.y + self.f.gap + pad[2] + b[2] - y;
                 if self.doc.text.ends_with('\n') { self.doc.text.pop(); }
+                self.doc.cells[me].text.end = self.doc.text.len() as u32;
                 self.doc.text.push('\t');
-                open.push((next, mark, self.f.mark(), need, back));
+                open.push((next, mark, self.f.mark(), need, back, slot));
                 next += 1;
             }
             if self.doc.text.ends_with('\t') { self.doc.text.pop(); }
@@ -1289,10 +1300,11 @@ impl Maker {
                 self.f.c.rects.push(Rect { x: xs[0], y, w: xs.last().unwrap() - xs[0], h, color: whose(tr) & !0xff | 0x1f, kind: Kind::Fill, over: self.f.over });
             }
             // 이 줄에서 끝나는 칸을 마무리한다.
-            open.retain(|&(i, a, b, need, back)| {
+            open.retain(|&(i, a, b, need, back, slot)| {
                 let c = &cells[i];
                 if c.r + c.rs != r + 1 { return true }
                 let tall = y + h - ys[c.r];
+                self.f.c.rects[slot].h = tall;
                 match back {
                     Some((k, false)) => self.f.c.rects[k].h = tall,
                     Some((k, true)) => {
@@ -1614,6 +1626,7 @@ impl Maker {
         // 머리글의 글은 본문을 찾을 때 끼지 않는다.
         let old = (self.doc.pins.len(), self.bits.len());
         let side = std::mem::take(&mut self.doc.side);
+        let cells = self.doc.cells.len();
         let text = std::mem::replace(&mut self.doc.text, side);
         let mut n = parse(html);
         settle(&mut n, false, self.way.marks);
@@ -1623,6 +1636,7 @@ impl Maker {
         // 본문 끝의 여백은 쪽을 넘기지 않지만, 머리글의 여백은 본문을 민다.
         f.y += f.gap;
         self.doc.side = std::mem::replace(&mut self.doc.text, text);
+        for c in &mut self.doc.cells[cells..] { c.text = u32::MAX..u32::MAX }
         f
     }
 
@@ -1637,6 +1651,7 @@ impl Maker {
             self.bits.truncate(old.4);
             self.doc.seats.truncate(old.5);
             self.doc.spots.truncate(old.6);
+            for c in &mut self.doc.cells { if c.text.start >= old.0 as u32 { c.text = u32::MAX..u32::MAX } }
             let mut f = self.flow(n, w / z);
             if z != 1.0 { f.zoom(z) }
             let p = paginate(&mut f, height);

@@ -6,8 +6,10 @@ use crate::page::{Goal, Pin, Pos};
 use gpui::{anchored, deferred};
 use serde_json::{json, Value};
 
-/// 색 고르는 판: 글자색인지 채우기인지, 도형의 것인지, 뜬 자리
-pub(super) struct Dye(bool, bool, Point<Pixels>);
+/// 색 고르는 판: 글자색(선 색)인지 채우기인지, 무엇의 것인지, 뜬 자리
+pub(super) struct Dye(bool, Dip, Point<Pixels>);
+#[derive(Clone, Copy, PartialEq)]
+enum Dip { Text, Shape, Cell }
 /// 새 표의 크기를 고르는 판: 뜬 자리와 가리키는 [행, 열]
 pub(super) struct Grid(Point<Pixels>, [u32; 2]);
 
@@ -76,6 +78,13 @@ impl View {
         if on && full { cx.emit(note("합친 칸에는 맨 처음 값만 남습니다. Ctrl+Z로 되돌릴 수 있습니다")) }
     }
     fn joined(&self) -> bool { self.sheet.as_ref().is_some_and(|s| { let (r, c) = s.base(self.sel[0], self.sel[1]); s.joint(r, c).is_some() }) }
+
+    /// 표의 칸에 칠할 색을 고르게 한다.
+    pub(super) fn dye_cells(&mut self, cx: &mut Context<Self>) { self.edit.dye = Some(Dye(false, Dip::Cell, self.middle_top())); cx.notify() }
+    pub(super) fn rim_list(&self, me: &Entity<View>) -> Vec<Cmd> {
+        [("모든 테두리", "all"), ("바깥쪽 테두리", "box"), ("굵은 바깥쪽 테두리", "thick"), ("위쪽 테두리", "top"), ("아래쪽 테두리", "bottom"), ("테두리 없음", "none")]
+            .map(|(n, k)| Cmd::new(n, "", act(me, move |s, _, cx| s.table(json!({ "do": "edge", "kind": k }), cx)))).into()
+    }
 
     // ── 링크 ──
 
@@ -221,7 +230,12 @@ impl View {
                 r.child(b.dye("pour", "도형 채우기", div().h(px(17.0)).child(b.pic("pour")).into_any_element(), None, false, cx)).child(b.dye("edge", "도형 선 색", div().h(px(17.0)).child(b.pic("pen")).into_any_element(), None, true, cx))
                     .child(b.one("wide", "도형 선 굵기").child(b.pic("wide")).on_click(cx.listener(|s, e: &gpui::ClickEvent, _, cx| s.drop_list(e.position(), s.wide_list(&cx.entity()), cx))))
                     .child(b.tool("맨 앞으로", "맨 앞으로", b.pic("front"))).child(b.tool("맨 뒤로", "맨 뒤로", b.pic("back")))
-            } else { r.child(b.tool("그림 넣기", "그림 넣기", b.pic("photo"))).child(b.grid(cx)) })
+            } else {
+                r.child(b.tool("그림 넣기", "그림 넣기", b.pic("photo"))).child(b.grid(cx)).when(p.cell > 0 && self.writing(), |r| r
+                    .child(b.tool("칸 합치기", "칸 합치기", b.pic("merge")))
+                    .child(b.dye("cell", "칸 배경색", div().h(px(17.0)).child(b.pic("pour")).into_any_element(), None, false, cx))
+                    .child(b.one("rims", "칸 테두리").child(b.pic("rims")).on_click(cx.listener(|s, e: &gpui::ClickEvent, _, cx| s.drop_list(e.position(), s.rim_list(&cx.entity()), cx)))))
+            })
             .child(b.link(cx))
             .child(b.tool("서식 지우기", "서식 지우기 (Ctrl+Space)", b.pic("rub")))
     }
@@ -263,12 +277,13 @@ impl View {
     /// 색 고르는 판
     pub(super) fn dye_box(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let (Dye(ink, shape, at), t) = (self.edit.dye.as_ref()?, self.theme());
-        let (ink, shape) = (*ink, *shape);
-        let word = self.is_word() && !shape;
-        let now = if shape { None } else if word { let w = self.wears(); Some(if ink { w.color } else { w.back }) } else { let l = self.worn(); if ink { l.fg } else { l.bg } };
+        let (ink, cell, shape) = (*ink, *shape == Dip::Cell, *shape == Dip::Shape);
+        let word = self.is_word() && !shape && !cell;
+        let now = if shape || cell { None } else if word { let w = self.wears(); Some(if ink { w.color } else { w.back }) } else { let l = self.worn(); if ink { l.fg } else { l.bg } };
         let wear = move |s: &mut View, c: Option<u32>, w: &mut Window, cx: &mut Context<View>| {
             let hex = c.map_or(String::new(), |c| format!("{c:06X}"));
             s.edit.dye = None;
+            if cell { s.table(json!({ "do": "fill", "color": hex }), cx); return s.focus.focus(w, cx) }
             if shape { s.dye_shapes(ink, hex, cx); return s.focus.focus(w, cx) }
             let mark = c.and_then(|c| MARKS.iter().find(|m| m.1 == c)).map_or("", |m| m.0);
             s.style_text(if ink { json!({ "font": { "color": hex } }) } else { json!({ "fill": hex }) }, if ink { json!({ "color": hex }) } else { json!({ "mark": mark }) }, w, cx)
@@ -317,7 +332,7 @@ impl Bar<'_> {
     /// 색 단추는 지금 색을 밑에 깔아 보인다.
     fn dye(&self, id: &'static str, say: &'static str, face: gpui::AnyElement, now: Option<u32>, ink: bool, cx: &mut Context<View>) -> Stateful<Div> {
         self.one(id, say).child(div().flex().flex_col().items_center().gap(px(1.0)).child(face).child(div().w(px(16.0)).h(px(3.5)).rounded(px(1.0)).map(|d| match now { Some(c) => d.bg(rgba(c)), None => d.border_1().border_color(rgba(self.t.ink2)) })))
-            .on_click(cx.listener(move |s, e: &gpui::ClickEvent, _, cx| { s.edit.dye = Some(Dye(ink, matches!(id, "pour" | "edge"), e.position())); cx.notify() }))
+            .on_click(cx.listener(move |s, e: &gpui::ClickEvent, _, cx| { s.edit.dye = Some(Dye(ink, match id { "pour" | "edge" => Dip::Shape, "cell" => Dip::Cell, _ => Dip::Text }, e.position())); cx.notify() }))
     }
     /// 글꼴, 크기, 굵게·기울임꼴·밑줄·취소선
     fn faces(&self, root: Stateful<Div>, font: String, size: f32, on: [bool; 4], cx: &mut Context<View>) -> Stateful<Div> {

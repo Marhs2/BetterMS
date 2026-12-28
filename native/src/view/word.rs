@@ -339,7 +339,8 @@ impl View {
     pub(super) fn write(&mut self, path: &str, mut body: Value, cx: &mut Context<Self>) -> bool {
         let Some(id) = self.pages.as_ref().map(|d| d.id).filter(|_| self.can_write()) else { return false };
         body["id"] = json!(id);
-        let kept = self.edit.caret.is_none() && (body["look"].is_object() || body["para"].is_object());
+        let boxed = self.boxed(&mut body);
+        let kept = (boxed || self.edit.caret.is_none()) && (body["look"].is_object() || body["para"].is_object()) || matches!(body["table"]["do"].as_str(), Some("fill" | "edge"));
         let v: Value = match sheet::ask(path, body).and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string())) { Ok(v) => v, Err(e) => { cx.emit(note(e)); return false } };
         self.pin_tab(cx);
         self.edit.real = v["dirty"] == true;
@@ -355,6 +356,19 @@ impl View {
         self.edit.follow = true;
         self.relay(cx);
         self.watch_over(cx);
+        true
+    }
+    /// 표의 여러 칸을 골랐으면 그 칸들만 고치게 한다. 글의 차례로는 고르지 않은 칸도 사이에 든다.
+    fn boxed(&self, body: &mut Value) -> bool {
+        let (Some(d), Some(c)) = (&self.pages, &self.edit.caret) else { return false };
+        if body["table"].is_object() || body["at"] != json!(sorted(c.pick)) { return false }
+        let [Some(a), Some(b)] = sorted(c.pick).map(|p| d.byte(p)) else { return false };
+        let Some(l) = d.block([a.min(b), a.max(b)]) else { return false };
+        let own = |at: u32| l.iter().any(|i| { let t = &d.cells[*i as usize].text; t.start <= at && at <= t.end });
+        let (from, to) = (l.iter().map(|i| d.cells[*i as usize].text.start).min().unwrap_or(a), l.iter().map(|i| d.cells[*i as usize].text.end).max().unwrap_or(b));
+        let [Some(from), Some(to)] = [d.pos(from), d.pos(to)] else { return false };
+        body["at"] = json!([from, to]);
+        body["only"] = json!(d.paras.iter().filter(|p| own(p[1])).map(|p| p[0]).collect::<Vec<_>>());
         true
     }
     /// 고른 것을 `text`로 바꾼다.
@@ -517,7 +531,7 @@ impl View {
             para("들여쓰기", "", json!({ "indent": 1 })), para("내어쓰기", "", json!({ "indent": -1 })),
         ];
         if deck { l.retain(|c| !["쪽 나누기", "그림 넣기"].contains(&&*c.name)); l.extend(self.slide_commands(me)) } else { l.extend(self.styles(me)) }
-        if p.cell > 0 && self.writing() { l.extend(self.table_commands(me)) }
+        if p.cell > 0 && self.writing() { l.extend(self.table_commands(me)); if !deck { l.extend(self.cell_commands(me)) } }
         l.push(Cmd::new("서식 도구 줄", "", Rc::new(|_, cx| crate::prefs::change(cx, |p| p.tools = !p.tools))).of("서식").on(self.tools));
         l.extend(self.link_commands(me).map(|c| { let off = c.off || !on; c.off(off) }));
         for c in &mut l { c.own = !c.key.is_empty() }
@@ -537,6 +551,13 @@ impl View {
     pub(super) fn table_commands(&self, me: &Entity<View>) -> Vec<Cmd> {
         [("위에 행 넣기", "row-above"), ("아래에 행 넣기", "row-below"), ("왼쪽에 열 넣기", "col-left"), ("오른쪽에 열 넣기", "col-right"), ("행 삭제", "row-del"), ("열 삭제", "col-del"), ("표 삭제", "del")].map(|(n, k)| Cmd::new(n, "", act(me, move |s, _, cx| s.table(json!({ "do": k }), cx))).of("표")).into()
     }
+    fn cell_commands(&self, me: &Entity<View>) -> Vec<Cmd> {
+        let mid = self.middle_top();
+        [
+            Cmd::new("칸 합치기", "", act(me, |s, _, cx| s.table(json!({ "do": "merge" }), cx))), Cmd::new("합친 칸 나누기", "", act(me, |s, _, cx| s.table(json!({ "do": "split" }), cx))),
+            Cmd::new("칸 배경색", "", act(me, |s, _, cx| s.dye_cells(cx))), Cmd::new("칸 테두리", "", act(me, move |s, _, cx| s.drop_list(mid, s.rim_list(&cx.entity()), cx))),
+        ].map(|c| c.of("표")).into()
+    }
     /// 오른쪽으로 누르면 뜨는 것
     pub(super) fn word_menu(&mut self, p: [f64; 2], cx: &mut Context<Self>) -> Vec<Cmd> {
         let Some(d) = self.pages.clone() else { return vec![] };
@@ -551,7 +572,7 @@ impl View {
         l.insert(1, Cmd::new("복사", "Ctrl+C", act(&me, |s, _, cx| s.copy_text(cx))).off(self.text[0] == self.text[1]));
         l.push(Cmd::line());
         l.extend(self.link_menu(&all));
-        if self.writing() && self.shaped().cell > 0 { l.push(Cmd::line()); l.extend(self.table_commands(&me)) }
+        if self.writing() && self.shaped().cell > 0 { l.push(Cmd::line()); l.extend(self.table_commands(&me)); l.push(Cmd::line()); l.extend(self.cell_commands(&me)) }
         l
     }
 
@@ -994,6 +1015,27 @@ pub(in crate::view) mod tests {
         assert!(at.iter().all(|n| *n > 0), "{at:?}");
         keys(cx, "shift-tab");
         v.read_with(cx, |v, _| assert!(v.shaped().cell > 0 && v.picked_text()[0] < v.picked_text()[1], "{:?} {:?} {:?}", v.shaped().cell, v.picked_text(), v.edit.caret.as_ref().map(|c| c.pick)));
+        // 끌어 고른 네모 안의 칸만 고르고, 고친다: 나와 라의 열
+        v.update_in(cx, |v, _, cx| { let t = &v.pages.as_ref().unwrap().text; let a = t.find("가\t나\n다\t라").unwrap() as u32; v.text = [a + 4, a + 15]; v.aimed(false, cx) });
+        v.read_with(cx, |v, _| { let [a, b] = v.picked_text(); assert_eq!(v.pages.as_ref().unwrap().copy(a, b), "나\n라") });
+        v.update_in(cx, |v, _, cx| v.dress_text(json!({ "b": true }), cx));
+        cx.run_until_parked();
+        for (t, on) in [("다\t라", false), ("나\n다", true)] {
+            v.update_in(cx, |v, _, cx| { let i = v.pages.as_ref().unwrap().text.find(t).unwrap() as u32; v.text = [i, i + 3]; v.aimed(false, cx) });
+            assert_eq!(v.read_with(cx, |v, _| v.wears().bold), on, "{t}");
+        }
+        // 고른 칸들을 합치고, 색과 테두리를 입힌다.
+        let html = |cx: &mut VisualTestContext| v.read_with(cx, |v, _| v.pages.as_ref().unwrap().text.clone());
+        let was = html(cx);
+        let a = was.find("가\t나").expect("두 칸") as u32;
+        let b = a + 7;
+        v.update_in(cx, |v, _, cx| { v.text = [a, b]; v.aimed(false, cx) });
+        v.update_in(cx, |v, _, cx| v.table(json!({ "do": "edge", "kind": "thick" }), cx));
+        cx.run_until_parked();
+        assert_eq!(v.read_with(cx, |v, _| v.picked_text()), [a, b], "테두리를 바꿔도 고른 칸은 그대로다");
+        v.update_in(cx, |v, _, cx| { v.table(json!({ "do": "merge" }), cx); v.table(json!({ "do": "fill", "color": "FFE07A" }), cx) });
+        cx.run_until_parked();
+        assert!(html(cx).contains("가\n나\n"));
         keys(cx, "escape");
         v.update_in(cx, |v, w, cx| v.escape(w, cx));
         assert!(v.read_with(cx, |v, _| !v.writing()));

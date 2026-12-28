@@ -328,7 +328,7 @@ impl Maker {
     fn drawn(&self, f: &Flow, stand: bool) -> String {
         let mut o = String::new();
         let ink = |c: u32| format!("fill=\"#{:06x}\" fill-opacity=\"{}\"", c >> 8, (c & 255) as f32 / 255.0);
-        for r in &f.c.rects { let _ = write!(o, "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" {}/>", r.x, r.y, r.w, r.h, ink(r.color)); }
+        for r in f.c.rects.iter().filter(|r| r.kind != Kind::Cell) { let _ = write!(o, "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" {}/>", r.x, r.y, r.w, r.h, ink(r.color)); }
         for l in &f.c.lines {
             let text = &self.doc.text[l.text.start as usize..l.text.end as usize];
             for r in &f.c.runs[l.runs.start as usize..l.runs.end as usize] {

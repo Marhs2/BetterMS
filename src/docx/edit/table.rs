@@ -1,4 +1,4 @@
-//! 표: 만들기, 행과 열을 넣고 빼기
+//! 표: 만들기, 행과 열을 넣고 빼기, 칸 합치기와 나누기, 배경색과 테두리
 
 use super::*;
 
@@ -239,6 +239,17 @@ impl Word {
                 goal.1 = a.saturating_sub((b >= all) as usize);
             }
             "del" => return self.drop_table(spot, base),
+            "merge" | "split" | "fill" | "edge" => {
+                let r = whole(&t, &rows, [ri, grid.0, last.0, grid.1]);
+                match what {
+                    "merge" => merge(&mut t, &rows, r)?,
+                    "split" => { let one = whole(&t, &rows, [ri, list[ci].1, ri, list[ci].1 + list[ci].2]); split(&mut t, &rows, one)? }
+                    "fill" => dye(&mut t, &rows, r, hex(ask["color"].as_str())),
+                    _ => edge(&mut t, &rows, r, ask["kind"].as_str().unwrap_or("")),
+                }
+                if what == "merge" || what == "split" { let w = widths(&t); if !w.is_empty() { fit(&mut t, &w) } }
+                goal = (r[0], r[1]);
+            }
             _ => return Err("알 수 없는 고치기입니다.".into()),
         }
         // 커서를 둘 칸의 첫 문단 번호
@@ -308,6 +319,119 @@ impl Word {
         let wide = num(size, "w", 11906.0) - num(mar, "left", 1440.0) - num(mar, "right", 1440.0) - num(mar, "gutter", 0.0);
         let n = num(cols, "num", 1.0).max(1.0);
         Ok([((wide - (n - 1.0) * num(cols, "space", 720.0)) / n).max(1000.0), tall])
+    }
+}
+
+/// 합친 칸을 자르지 않게 넓힌 자리: [첫 줄, 첫 열, 끝 줄, 끝 열의 다음]
+fn whole(t: &Node, rows: &[Vec<usize>], mut g: [usize; 4]) -> [usize; 4] {
+    let hit = |r: usize, a: usize, b: usize| cells(t.at(&rows[r])).into_iter().filter(move |c| c.1 < b && a < c.1 + c.2);
+    let goes = |r: usize, a: usize, b: usize| hit(r, a, b).any(|c| tied(t.at(&rows[r]).at(&c.0)) == Some(false));
+    loop {
+        let was = g;
+        for r in g[0]..=g[2] { for c in hit(r, was[1], was[3]) { (g[1], g[3]) = (g[1].min(c.1), g[3].max(c.1 + c.2)) } }
+        while g[0] > 0 && goes(g[0], g[1], g[3]) { g[0] -= 1 }
+        while g[2] + 1 < rows.len() && goes(g[2] + 1, g[1], g[3]) { g[2] += 1 }
+        if g == was { return g }
+    }
+}
+
+fn tie(c: &mut Node, first: Option<bool>) {
+    let pre = c.pre();
+    let m = first.map(|f| node(&format!("<{pre}vMerge{}/>", if f { format!(" {pre}val=\"restart\"") } else { String::new() })));
+    tcpr(c).set(&TCPR, "vMerge", m);
+}
+
+fn merge(t: &mut Node, rows: &[Vec<usize>], [r0, a, r1, b]: [usize; 4]) -> Res<()> {
+    let (mut all, mut seen) = (vec![], 0);
+    for r in r0..=r1 {
+        let row = t.at(&rows[r]);
+        let l: Vec<_> = cells(row).into_iter().filter(|c| c.1 < b && a < c.1 + c.2).collect();
+        if l.iter().map(|c| c.2).sum::<usize>() != b - a { return Err("줄마다 칸의 수가 달라 합칠 수 없습니다.".into()) }
+        seen += l.iter().filter(|c| tied(row.at(&c.0)) != Some(false)).count();
+        // 빈 문단은 버리고 글이 있는 것만 이어 붙인다.
+        all.extend(l.iter().flat_map(|c| &row.at(&c.0).kids).filter(|k| !k.name().is_empty() && k.name() != "tcPr" && (k.name() != "p" || k.count() > 0)).cloned());
+    }
+    if seen < 2 { return Err("표에서 합칠 칸을 두 개 이상 골라 주세요.".into()) }
+    for r in (r0..=r1).rev() {
+        let row = t.at_mut(&rows[r]);
+        let l: Vec<_> = cells(row).into_iter().filter(|c| c.1 < b && a < c.1 + c.2).collect();
+        let mut one = row.at(&l[0].0).clone();
+        if r > r0 { one = blank(&one) } else if !all.is_empty() {
+            // 칸의 끝은 늘 문단이어야 한다.
+            if all.last().is_some_and(|k| k.name() != "p") { all.extend(blank(&one).kids.pop()) }
+            one.kids.retain(|k| k.name() == "tcPr");
+            one.kids.append(&mut all);
+        }
+        span(&mut one, b - a);
+        tie(&mut one, (r1 > r0).then_some(r == r0));
+        *row.at_mut(&l[0].0) = one;
+        for c in l[1..].iter().rev() {
+            let (i, up) = c.0.split_last().unwrap();
+            row.at_mut(up).kids.remove(*i);
+        }
+    }
+    Ok(())
+}
+
+/// 합친 칸을 다시 나눈다. 글은 첫 칸에 남는다.
+fn split(t: &mut Node, rows: &[Vec<usize>], [r0, a, r1, b]: [usize; 4]) -> Res<()> {
+    if r0 == r1 && b - a < 2 { return Err("합친 칸에 커서를 두고 다시 해 주세요. 표에서 합치지 않은 칸은 나눌 수 없습니다.".into()) }
+    for r in r0..=r1 {
+        let row = t.at_mut(&rows[r]);
+        let Some((c, _, n)) = cells(row).into_iter().find(|c| c.1 == a) else { continue };
+        let one = row.at_mut(&c);
+        span(one, 1);
+        tie(one, None);
+        let new = blank(one);
+        let (i, up) = c.split_last().unwrap();
+        row.at_mut(up).kids.splice(i + 1..i + 1, vec![new; n - 1]);
+    }
+    Ok(())
+}
+
+/// 여섯 자리 색. 아니면 없다.
+fn hex(c: Option<&str>) -> Option<String> { c.filter(|c| c.len() == 6 && c.bytes().all(|b| b.is_ascii_hexdigit())).map(str::to_uppercase) }
+
+fn dye(t: &mut Node, rows: &[Vec<usize>], [r0, a, r1, b]: [usize; 4], color: Option<String>) {
+    for r in &rows[r0..=r1] {
+        let row = t.at_mut(r);
+        for c in cells(row).into_iter().filter(|c| c.1 < b && a < c.1 + c.2) {
+            let one = row.at_mut(&c.0);
+            let pre = one.pre();
+            tcpr(one).set(&TCPR, "shd", Some(node(&format!("<{pre}shd {pre}val=\"clear\" {pre}color=\"auto\" {pre}fill=\"{}\"/>", color.as_deref().unwrap_or("auto")))));
+        }
+    }
+}
+
+/// 고른 칸들의 테두리. 맞닿은 옆 칸의 변도 함께 바꿔야 그대로 보인다.
+fn edge(t: &mut Node, rows: &[Vec<usize>], [r0, a, r1, b]: [usize; 4], kind: &str) {
+    const ORDER: [&str; 10] = ["top", "start", "left", "bottom", "end", "right", "insideH", "insideV", "tl2br", "tr2bl"];
+    for r in r0.saturating_sub(1)..=(r1 + 1).min(rows.len() - 1) {
+        let row = t.at_mut(&rows[r]);
+        for (c, x, n) in cells(row) {
+            let (y, end) = (r, x + n);
+            let (tall, wide) = ((r0..=r1).contains(&y), x < b && a < end);
+            let inside = tall && wide;
+            // 바깥쪽 네 변 가운데 어디에 닿는지: 위, 왼쪽, 아래, 오른쪽
+            let rim = if inside { [y == r0, x == a, y == r1, end == b] } else { [wide && y == r1 + 1, tall && x == b, wide && y + 1 == r0, tall && end == a] };
+            let on = match kind {
+                "all" | "none" => if inside { [true; 4] } else { rim },
+                "box" | "thick" => rim,
+                "top" => if inside { [rim[0], false, false, false] } else { [false, false, rim[2], false] },
+                "bottom" => if inside { [false, false, rim[2], false] } else { [rim[0], false, false, false] },
+                _ => [false; 4],
+            };
+            if on == [false; 4] { continue }
+            let one = row.at_mut(&c);
+            let pre = one.pre();
+            let q = tcpr(one);
+            if q.c("tcBorders").is_none() { q.set(&TCPR, "tcBorders", Some(node(&format!("<{pre}tcBorders></{pre}tcBorders>")))) }
+            let l = q.c_mut("tcBorders").unwrap();
+            for (side, old) in ["top", "left", "bottom", "right"].iter().zip(["", "start", "", "end"]).zip(on).filter(|s| s.1).map(|s| s.0) {
+                l.kids.retain(|k| k.name() != old || old.is_empty());
+                l.set(&ORDER, side, Some(node(&if kind == "none" { format!("<{pre}{side} {pre}val=\"nil\"/>") } else { format!("<{pre}{side} {pre}val=\"single\" {pre}sz=\"{}\" {pre}space=\"0\" {pre}color=\"auto\"/>", if kind == "thick" { 12 } else { 4 }) })));
+            }
+        }
     }
 }
 

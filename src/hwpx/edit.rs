@@ -6,7 +6,7 @@ use crate::ooxml::*;
 use crate::past::Past;
 use crate::raw::{append, clean, hits, letters, node, places, plain, stretch, tag, tree, with_attr, Node, Place, ODD};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 mod look;
 mod table;
@@ -22,12 +22,14 @@ pub struct Hwpx {
     /// 글자·문단 모양의 목록. 고치는 동안에만 펼쳐 둔다.
     head: Option<Head>,
     pub past: Past,
+    /// 표의 여러 칸을 골랐을 때 고칠 문단. 없으면 사이의 것을 모두 고친다.
+    only: Option<HashSet<u32>>,
 }
 
 impl Hwpx {
     pub fn new(pkg: Package) -> Hwpx {
         let parts = sections(&pkg).1;
-        Hwpx { secs: parts.iter().map(|_| None).collect(), parts, pkg, head: None, past: Past::new() }
+        Hwpx { secs: parts.iter().map(|_| None).collect(), parts, pkg, head: None, past: Past::new(), only: None }
     }
 
     pub fn edit(&mut self, ask: &Value) -> Res<Value> {
@@ -35,6 +37,7 @@ impl Hwpx {
         self.pkg.size.reset();
         let at = self.span(&ask["at"])?;
         let was = self.pkg.parts.clone();
+        self.only = ask["only"].as_array().map(|l| l.iter().filter_map(|i| i.as_u64()).map(|i| i as u32).chain([at[0].0, at[1].0]).collect());
         let done = self.loosen(at).and_then(|()| self.act(ask, at)).and_then(|after| {
             // 고친 뒤에도 자리를 셀 수 있어야 한다.
             (at[0].0 >> SEC..=at[1].0 >> SEC).try_for_each(|s| self.count(s as usize))?;
@@ -170,7 +173,7 @@ impl Hwpx {
             return Err("표나 글상자의 안과 밖을 한꺼번에 고칠 수는 없습니다.".into());
         }
         let all = (from.0..=to.0).flat_map(|s| (0..self.list(s).len() as u32).map(move |i| s << SEC | i));
-        Ok(all.filter(|i| (a..=b).contains(i) && home(*i).is_ok_and(|h| h.1 == from.1)).collect())
+        Ok(all.filter(|i| (a..=b).contains(i) && self.only.as_ref().is_none_or(|o| o.contains(i)) && home(*i).is_ok_and(|h| h.1 == from.1)).collect())
     }
 
     /// 한글이 저장해 둔 줄의 자리는 고친 문단부터 맞지 않는다. 지우면 한글이 열 때 다시 놓는다.
@@ -457,7 +460,7 @@ impl Hwpx {
             }
             let own = (n.name() == "p").then(|| { *id += 1; *id - 1 });
             for k in &mut n.kids { go(me, k, id, at, f)? }
-            if let Some(i) = own.filter(|i| (at[0].0..=at[1].0).contains(i)) {
+            if let Some(i) = own.filter(|i| (at[0].0..=at[1].0).contains(i) && me.only.as_ref().is_none_or(|o| o.contains(i))) {
                 let mut p = Para::new(std::mem::take(n));
                 let done = f(me, &mut p, if i == at[0].0 { at[0].1 } else { 0 }, if i == at[1].0 { at[1].1 } else { u32::MAX });
                 *n = p.node();

@@ -246,7 +246,34 @@ impl Doc {
         [a.rfind('\n').map_or(0, |i| i as u32 + 1), at + b.find('\n').unwrap_or(b.len()) as u32]
     }
 
-    pub fn copy(&self, a: u32, b: u32) -> String { self.text[a as usize..b as usize].replace('\u{fffc}', "") }
+    pub fn copy(&self, a: u32, b: u32) -> String {
+        let one = |r: Range<u32>| self.text[r.start as usize..r.end as usize].replace('\u{fffc}', "");
+        let Some(l) = self.block([a, b]) else { return one(a..b) };
+        let (mut o, mut row) = (String::new(), None);
+        for c in l.iter().map(|i| &self.cells[*i as usize]) {
+            if let Some(r) = row { o.push(if r == c.at[0] { '\t' } else { '\n' }) }
+            o += &one(c.text.clone());
+            row = Some(c.at[0]);
+        }
+        o
+    }
+    /// 글의 두 자리가 같은 표의 다른 칸이면, 둘을 품는 네모 안의 칸들. 합친 칸을 자르지 않게 넓힌다.
+    pub fn block(&self, [a, b]: [u32; 2]) -> Option<Vec<u32>> {
+        if a >= b { return None }
+        let find = |at: u32| self.cells.iter().rposition(|c| c.text.start <= at && at <= c.text.end);
+        let (i, k) = (find(a)?, find(b)?);
+        let (from, to) = (&self.cells[i], &self.cells[k]);
+        if i == k || from.table != to.table { return None }
+        let own = || self.cells.iter().enumerate().filter(|c| c.1.table == from.table);
+        let mut r = [0, 1].map(|x| (from.at[x].min(to.at[x]), from.end[x].max(to.end[x])));
+        let over = |c: &crate::page::Cell, r: [(usize, usize); 2]| (0..2).all(|x| c.at[x] < r[x].1 && r[x].0 < c.end[x]);
+        loop {
+            let was = r;
+            for (_, c) in own().filter(|c| over(c.1, was)) { for x in [0, 1] { r[x] = (r[x].0.min(c.at[x]), r[x].1.max(c.end[x])) } }
+            if r == was { break }
+        }
+        Some(own().filter(|c| over(c.1, r)).map(|c| c.0 as u32).collect())
+    }
 
     #[cfg(test)]
     pub fn find(&self, q: &str) -> Vec<(u32, u32)> { crate::find::Finder::new(&crate::find::Need { q: q.into(), ..Default::default() }).map_or(vec![], |f| f.all(&self.text)) }
@@ -350,6 +377,7 @@ pub fn rects(k: &Canvas, s: &Slice, over: bool, [sx, sy]: [f32; 2], z: f32, sf: 
         };
         match r.kind {
             Kind::Fill | Kind::Solid => put([x, y, w, h], r.color),
+            Kind::Cell => {}
             Kind::Dots => bits(1.25 * z, 3.75 * z, &mut put),
             Kind::Dashed => bits(w.min(h) * 3.0, w.min(h) * 2.0, &mut put),
             Kind::Dotted => bits(w.min(h), w.min(h), &mut put),
@@ -410,6 +438,13 @@ pub fn slice(d: &Doc, s: &Slice, [left, top]: [f32; 2], z: f32, t: Theme, (sel, 
         if let Some(s) = shots.get(&(p.src | SHARP)) { put(s.at, s) }
     }
     rects(true, window);
+    let block = d.block(sel).filter(|_| s.body);
+    if let Some(l) = &block {
+        for r in k.rects[s.rects.start as usize..s.rects.end as usize].iter().filter(|r| r.kind == Kind::Cell && l.contains(&r.color)) {
+            let (a, e) = (r.y.max(s.from), (r.y + r.h).min(s.to));
+            if a < e { window.paint_quad(fill(area(sx + r.x * z, sy + a * z, r.w * z, (e - a) * z), rgba(t.accent & !0xff | 0x40))) }
+        }
+    }
     for l in d.lines(s) {
         let (x, y) = (sx + l.x * z, sy + l.y * z);
         if f32::from(b.origin.y) > y + l.h * z || y > f32::from(b.origin.y + b.size.height) { continue }
@@ -421,7 +456,7 @@ pub fn slice(d: &Doc, s: &Slice, [left, top]: [f32; 2], z: f32, t: Theme, (sel, 
             for (r, c) in marks.iter().filter(|m| m.0.start < l.text.end && m.0.end > l.text.start) { band(r.start, r.end, *c) }
             let from = hits.partition_point(|h| h.1 <= l.text.start);
             for (i, h) in hits.iter().enumerate().skip(from).take_while(|h| h.1.0 < l.text.end) { band(h.0, h.1, match (d.pdf.is_some(), i == on) { (true, true) => 0xff8f0073, (true, _) => 0xffd23366, (_, true) if night => 0xb86e00cc, _ if night => 0x7a5a00cc, (_, true) => 0xffa726cc, _ => 0xffe27acc }) }
-            if sel[0] < sel[1] && sel[0] <= l.text.start.max(l.text.end.saturating_sub(1)) && sel[1] > l.text.start { band(sel[0], sel[1], t.accent & !0xff | 0x40) }
+            if block.is_none() && sel[0] < sel[1] && sel[0] <= l.text.start.max(l.text.end.saturating_sub(1)) && sel[1] > l.text.start { band(sel[0], sel[1], t.accent & !0xff | 0x40) }
         }
         let base = snap(y + l.base * z);
         for r in &k.runs[l.runs.start as usize..l.runs.end as usize] {

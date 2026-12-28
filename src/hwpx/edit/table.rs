@@ -1,6 +1,7 @@
-//! 표: 만들기, 행과 열을 넣고 빼기
+//! 표: 만들기, 행과 열을 넣고 빼기, 칸 합치기와 나누기, 배경색과 테두리
 
 use super::*;
+use super::look::prefix;
 
 const MOST: u64 = 63;
 
@@ -19,6 +20,29 @@ fn num(n: Option<&Node>, name: &str) -> Option<f64> {
 const ADDR: [&str; 2] = ["rowAddr", "colAddr"];
 const SPAN: [&str; 2] = ["rowSpan", "colSpan"];
 const SIZE: [&str; 2] = ["height", "width"];
+
+impl Cell {
+    fn end(&self, x: usize) -> usize { self.at[x] + self.span[x] }
+    /// 자리(처음과 끝의 다음)에 닿는지
+    fn over(&self, (a, b): Rect) -> bool { (0..2).all(|x| self.at[x] < b[x] && a[x] < self.end(x)) }
+    fn look(&self) -> String { self.node.a("borderFillIDRef").unwrap_or("0".into()) }
+    fn wear(&mut self, id: &str) { self.node.open = with_attr(&self.node.open, "borderFillIDRef", id) }
+    /// 바꿀 변: 왼쪽, 오른쪽, 위, 아래. 맞닿은 옆 칸의 변도 함께 바꿔야 그대로 보인다.
+    fn rim(&self, (a, b): Rect, kind: &str) -> [bool; 4] {
+        let inside = self.over((a, b));
+        let near = |x: usize| self.at[x] < b[x] && a[x] < self.end(x);
+        let rim = if inside { [self.at[1] == a[1], self.end(1) == b[1], self.at[0] == a[0], self.end(0) == b[0]] }
+            else { [near(0) && self.at[1] == b[1], near(0) && self.end(1) == a[1], near(1) && self.at[0] == b[0], near(1) && self.end(0) == a[0]] };
+        match kind {
+            "all" | "none" => if inside { [true; 4] } else { rim },
+            "box" | "thick" => rim,
+            "top" => [false, false, inside && rim[2], !inside && rim[3]],
+            "bottom" => [false, false, !inside && rim[2], inside && rim[3]],
+            _ => [false; 4],
+        }
+    }
+}
+type Rect = ([usize; 2], [usize; 2]);
 
 struct Grid {
     /// 줄을 뺀 표와, 줄이 있던 자리
@@ -108,6 +132,39 @@ impl Grid {
             (p[x], q[x]) = if fall(to) > fall(from) { (fall(from), fall(to) - 1) } else { (1, 0) };
         });
         if x == 0 { self.rows.drain(a..b.min(self.rows.len())); }
+    }
+    /// 합친 칸을 자르지 않게 넓힌다.
+    fn whole(&self, mut a: [usize; 2], mut b: [usize; 2]) -> Rect {
+        loop {
+            let was = (a, b);
+            for c in self.cells.iter().filter(|c| c.over(was)) { for x in [0, 1] { (a[x], b[x]) = (a[x].min(c.at[x]), b[x].max(c.end(x))) } }
+            if (a, b) == was { return was }
+        }
+    }
+    fn merge(&mut self, r: Rect) -> Res<()> {
+        self.cells.sort_by_key(|c| c.at);
+        let size = [0, 1].map(|x| self.sizes(x)[r.0[x]..r.1[x]].iter().sum::<f64>());
+        let (l, rest): (Vec<Cell>, _) = std::mem::take(&mut self.cells).into_iter().partition(|c| c.over(r));
+        if l.len() < 2 { return Err("표에서 합칠 칸을 두 개 이상 골라 주세요.".into()) }
+        if l.iter().map(|c| c.span[0] * c.span[1]).sum::<usize>() != (r.1[0] - r.0[0]) * (r.1[1] - r.0[1]) { return Err("표의 줄마다 칸의 수가 달라 합칠 수 없습니다.".into()) }
+        let mut one = l[0].clone();
+        // 빈 문단은 버리고 글이 있는 것만 이어 붙인다.
+        let all: Vec<Node> = l.iter().filter_map(|c| c.node.c("subList")).flat_map(|s| &s.kids).filter(|k| k.name() == "p" && Para::new((*k).clone()).size() > 0).cloned().collect();
+        if let Some(s) = one.node.c_mut("subList").filter(|_| !all.is_empty()) { s.kids = all }
+        (one.at, one.span, one.size) = (r.0, [0, 1].map(|x| r.1[x] - r.0[x]), size);
+        self.cells = rest;
+        self.cells.push(one);
+        Ok(())
+    }
+    /// 합친 칸을 다시 나눈다. 글은 첫 칸에 남는다.
+    fn split(&mut self, i: usize) -> Res<()> {
+        let c = self.cells[i].clone();
+        if c.span == [1, 1] { return Err("합친 칸에 커서를 두고 다시 해 주세요. 표에서 합치지 않은 칸은 나눌 수 없습니다.".into()) }
+        let size = [0, 1].map(|x| self.sizes(x));
+        let new = |of: Cell, r: usize, k: usize| Cell { at: [r, k], span: [1, 1], size: [size[0][r], size[1][k]], ..of };
+        for r in c.at[0]..c.end(0) { for k in c.at[1]..c.end(1) { if [r, k] != c.at { self.cells.push(new(blank(&c), r, k)) } } }
+        self.cells[i] = new(c.clone(), c.at[0], c.at[1]);
+        Ok(())
     }
     /// 여러 칸에 걸친 배경의 자리도 함께 옮긴다.
     fn zones(&mut self, f: impl Fn(&mut [usize; 2], &mut [usize; 2])) {
@@ -218,6 +275,21 @@ impl Hwpx {
                 goal[x] = from[x].min(g.count(x) - 1);
             }
             "del" => return self.drop_table(sec, spot),
+            "merge" => { let r = g.whole(from, to); g.merge(r)?; goal = r.0 }
+            "split" => g.split(one)?,
+            "fill" => {
+                let color = ask["color"].as_str().filter(|c| c.len() == 6 && c.bytes().all(|b| b.is_ascii_hexdigit())).map(str::to_uppercase);
+                let r = g.whole(from, to);
+                for c in g.cells.iter_mut().filter(|c| c.over(r)) { c.wear(&self.head()?.dyed(&c.look(), [None; 4], Some(color.as_deref()))?) }
+            }
+            "edge" => {
+                let (kind, r) = (ask["kind"].as_str().unwrap_or(""), g.whole(from, to));
+                let line = match kind { "none" => "type=\"NONE\" width=\"0.1 mm\"", "thick" => "type=\"SOLID\" width=\"0.4 mm\"", _ => "type=\"SOLID\" width=\"0.12 mm\"" };
+                for c in &mut g.cells {
+                    let on = c.rim(r, kind);
+                    if on != [false; 4] { c.wear(&self.head()?.dyed(&c.look(), on.map(|o| o.then_some(line)), None)?) }
+                }
+            }
             _ => return Err("알 수 없는 고치기입니다.".into()),
         }
         let (t, no) = g.node(goal);
@@ -308,6 +380,16 @@ impl Hwpx {
 }
 
 impl Head {
+    /// `base`에서 변(왼쪽, 오른쪽, 위, 아래)과 배경만 바꾼 테두리의 번호. 배경의 안쪽이 None이면 뺀다.
+    fn dyed(&mut self, base: &str, side: [Option<&str>; 4], fill: Option<Option<&str>>) -> Res<String> {
+        let core = prefix(&self.root()?.open.clone(), "/core").unwrap_or("hc:".into());
+        let mut b = match self.find("borderFills", base)? { Some(b) => b, None => { let id = self.solid()?; let mut b = self.find("borderFills", &id)?.ok_or(ODD)?; for k in &mut b.kids { if k.name().ends_with("Border") { k.open = with_attr(&k.open, "type", "NONE") } } b } };
+        let pre = b.pre();
+        const ORDER: [&str; 8] = ["slash", "backSlash", "leftBorder", "rightBorder", "topBorder", "bottomBorder", "diagonal", "fillBrush"];
+        for (n, line) in ORDER[2..6].iter().zip(side) { if let Some(l) = line { b.set(&ORDER, n, Some(node(&format!("<{pre}{n} {l} color=\"#000000\"/>")))) } }
+        if let Some(c) = fill { b.set(&ORDER, "fillBrush", c.map(|c| node(&format!("<{core}fillBrush><{core}winBrush faceColor=\"#{c}\" hatchColor=\"#999999\" alpha=\"0\"/></{core}fillBrush>")))) }
+        self.add("borderFills", b)
+    }
     /// 네 변이 가는 실선인 테두리
     fn solid(&mut self) -> Res<String> {
         let pre = self.style("0").map_or("hh:".into(), |s| s.pre());

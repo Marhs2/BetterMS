@@ -18,7 +18,7 @@ pub(super) struct Head {
 }
 
 /// `xmlns`가 `end`로 끝나는 것의 앞붙이
-fn prefix(root: &str, end: &str) -> Option<String> {
+pub(super) fn prefix(root: &str, end: &str) -> Option<String> {
     let t = tag(root, 0)?;
     t.attrs.split_whitespace().find(|a| a.trim_end_matches(['"', '\'']).ends_with(end)).and_then(|a| Some(format!("{}:", a.strip_prefix("xmlns:")?.split_once('=')?.0)))
 }
@@ -35,7 +35,7 @@ impl Head {
             o
         })
     }
-    fn root(&mut self) -> Res<&mut Node> {
+    pub(super) fn root(&mut self) -> Res<&mut Node> {
         self.all.iter_mut().find(|n| n.name() == "head").ok_or(ODD.into())
     }
     /// `refList`에 든 목록. 없으면 만든다.
@@ -47,7 +47,7 @@ impl Head {
         }
         r.c_mut(name).ok_or(ODD.into())
     }
-    fn find(&mut self, list: &str, id: &str) -> Res<Option<Node>> {
+    pub(super) fn find(&mut self, list: &str, id: &str) -> Res<Option<Node>> {
         Ok(self.list(list)?.kids.iter().find(|k| k.a("id").as_deref() == Some(id)).cloned())
     }
     /// 링크의 색을 입은 글자 모양인지

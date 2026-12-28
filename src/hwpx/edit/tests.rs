@@ -141,6 +141,15 @@ fn rows_and_columns() {
     assert_eq!(grid("row-del", 2, 2), ("a00:1x1:10x100 c01:1x1:10x100 / d10:1x2:10x200".into(), 2, "2x2".into()));
     assert_eq!(grid("col-right", 1, 1), ("a00:2x1:20x67 -01:2x1:20x66 b02:1x1:10x67 / c12:1x1:10x67 / d20:1x3:10x200".into(), 2, "3x3".into()));
     assert_eq!(grid("col-del", 2, 2).0, "a00:2x1:20x100 /  / d20:1x1:10x100");
+    // 합친 칸을 자르지 않게 넓혀 합치고, 다시 나눈다.
+    assert_eq!(grid("merge", 1, 2), ("a00:2x2:20x200 /  / d20:1x2:10x200".into(), 1, "3x2".into()));
+    assert_eq!(grid("split", 1, 1).0, "a00:1x1:10x100 b01:1x1:10x100 / -10:1x1:10x100 c11:1x1:10x100 / d20:1x2:10x200");
+    assert!(hwpx(&t).edit(&json!({ "at": [[2, 0], [2, 0]], "table": { "do": "merge" } })).is_err() && hwpx(&t).edit(&json!({ "at": [[2, 0], [2, 0]], "table": { "do": "split" } })).is_err());
+    let (w, _) = done(&t, &[json!({ "at": [[1, 0], [2, 0]], "table": { "do": "merge" } })]);
+    assert_eq!(body(&w).matches("<hp:p>").count(), 5);
+    let (w, _) = done(&t, &[json!({ "at": [[2, 0], [2, 0]], "table": { "do": "fill", "color": "ffee00" } }), json!({ "at": [[2, 0], [2, 0]], "table": { "do": "edge", "kind": "box" } })]);
+    let v = html(&w);
+    assert!(v.contains("#ffee00") && w.pkg.parts[HEADER].contains("faceColor=\"#FFEE00\"") && w.pkg.parts[HEADER].matches("<hh:borderFill ").count() >= 4, "{v}\n{}", w.pkg.parts[HEADER]);
     let (w, at) = done(&t, &[json!({ "at": [[1, 0], [4, 0]], "table": { "do": "row-del" } })]);
     assert_eq!((body(&w), at), ("<hp:p><hp:run charPrIDRef=\"0\"></hp:run></hp:p>".into(), json!([[0, 0], [0, 0]])));
     let (w, at) = done(P, &[json!({ "at": [[0, 1], [0, 1]], "table": { "do": "new", "rows": 2, "cols": 3 } })]);
@@ -190,7 +199,9 @@ fn random_edits_keep_seats_and_undo() {
             let i = roll(seats.len());
             let j = match roll(12) { 0 => roll(seats.len()), 1..=3 => (i + roll(12)).min(seats.len() - 1), _ => i };
             let at = json!([seats[i], seats[j]]);
-            let ask = match roll(14) {
+            let ask = match roll(16) {
+                14 => json!({ "at": at, "table": { "do": (["merge", "split"][roll(2)]) } }),
+                15 => json!({ "at": at, "table": ([json!({ "do": "fill", "color": "FFEE00" }), json!({ "do": "fill" }), json!({ "do": "edge", "kind": (["all", "box", "none"][roll(3)]) })][roll(3)]) }),
                 12 | 13 => json!({ "at": at, "link": ([json!("a.kr"), json!("http://b.kr/;x"), Value::Null][roll(3)]) }),
                 0..=4 => json!({ "at": at, "text": (["", "글", "a\tb", "가\n나", "\n", "x\u{b}y", "끝\u{c}새 쪽"][roll(7)]) }),
                 5 => json!({ "at": at, "text": "입힌 글", "as": { "b": true, "mark": (["", "yellow"][roll(2)]) } }),
