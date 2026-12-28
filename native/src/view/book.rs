@@ -83,7 +83,7 @@ impl View {
         let b = &mut self.book;
         (b.pop, b.over, b.cursor) = (None, None, None);
         // 찾는 동안에는 떠난 시트의 결과도 목록에 남는다.
-        if let Some(s) = self.sheet.clone().filter(|_| self.find.is_some()) { self.hunt.others.insert(self.tab, s); }
+        if let Some(s) = self.sheet.clone().filter(|_| self.find.is_some() && !self.edit.stale) { self.hunt.others.insert(self.tab, s); }
     }
     /// 시트마다 적어 둔 것의 이름을 바꾼다. 사라진 시트의 것은 버린다.
     pub(super) fn recall_names(&mut self, to: &dyn Fn(&String) -> Option<String>) {

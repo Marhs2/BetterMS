@@ -52,6 +52,13 @@ impl Finder {
         }
     }
     pub fn all(&self, text: &str) -> Vec<(u32, u32)> { let mut o = vec![]; self.each(text, |a, b| { o.push((a, b)); true }); o }
+    /// 찾은 곳을 모두 `new`로 바꾼 글. 찾는 것이 없으면 없다.
+    pub fn swap(&self, text: &str, new: &str) -> Option<String> {
+        let l = self.all(text);
+        let mut o = text.to_string();
+        for (a, b) in l.iter().rev() { o.replace_range(*a as usize..*b as usize, new) }
+        (!l.is_empty()).then_some(o)
+    }
     pub fn first(&self, text: &str) -> Option<(u32, u32)> { let mut o = None; self.each(text, |a, b| { o = Some((a, b)); false }); o }
 }
 
@@ -82,6 +89,12 @@ mod tests {
         assert_eq!(all("각\u{302}x", "x", false, false), ["x"]);
         assert_eq!(all("가İ", "\u{307}", false, false), [""; 0]);
         assert_eq!(all("가\u{200b}", "\u{200b}", false, false), [""; 0]);
+    }
+
+    #[test]
+    fn every_place_is_swapped() {
+        let f = Finder::new(&Need { q: "ab".into(), ..Default::default() }).unwrap();
+        assert_eq!((f.swap("Ab가ab", "ab!"), f.swap("가", "x")), (Some("ab!가ab!".into()), None));
     }
 
     #[test]

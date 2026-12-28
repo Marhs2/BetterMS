@@ -192,6 +192,24 @@ impl Doc {
         self.seats.iter().filter(|s| s.text.start > at).min_by_key(|s| s.text.start).filter(|s| one(at, s.text.start)).map(|s| s.at)
             .or_else(|| self.seats.iter().filter(|s| s.text.end < at).max_by_key(|s| s.text.end).filter(|s| one(s.text.end, at)).map(|s| [s.at[0], s.at[1] + self.seat_len(s)]))
     }
+    /// 글의 도막들이 문단의 어디부터 어디까지인지 [문단, 처음, 끝]. 고칠 수 없는 것이 끼어 있으면 없다.
+    pub fn spans(&self, l: &[(u32, u32)]) -> Vec<Option<[u32; 3]>> {
+        let mut seats: Vec<&Seat> = self.seats.iter().filter(|s| s.solid.is_none() && !s.text.is_empty()).collect();
+        seats.sort_by_key(|s| s.text.start);
+        let far = |s: &Seat, at: u32| [s.at[0], s.at[1] + self.text[s.text.start as usize..at as usize].chars().count() as u32];
+        l.iter().map(|&(a, b)| {
+            let i = seats.partition_point(|s| s.text.end <= a);
+            let (from, mut at) = (far(seats.get(i).filter(|s| s.text.start <= a)?, a), a);
+            // 사이가 비거나 자리가 건너뛰면 보이지 않는 것이 있다.
+            for s in &seats[i..] {
+                let end = far(s, s.text.end.min(b));
+                if s.text.start > at || end[0] != from[0] || end[1] - from[1] != self.text[a as usize..s.text.end.min(b) as usize].chars().count() as u32 { return None }
+                at = s.text.end;
+                if at >= b { return Some([from[0], from[1], end[1]]) }
+            }
+            None
+        }).collect()
+    }
     fn seat_len(&self, s: &Seat) -> u32 { s.solid.unwrap_or_else(|| self.text[s.text.start as usize..s.text.end as usize].chars().count() as u32) }
     /// 문서의 자리가 글의 어디인지. 보이지 않는 자리는 바로 앞의 글 뒤다.
     pub fn byte(&self, [para, off]: Pos) -> Option<u32> {

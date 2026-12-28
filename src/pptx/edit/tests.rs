@@ -52,6 +52,20 @@ fn text_look_and_lines_change_only_their_own_place() {
 }
 
 #[test]
+fn many_slides_change_in_one_step() {
+    let mut d = sample();
+    let was = said_in(&d);
+    let l: Vec<[usize; 3]> = was.iter().enumerate().flat_map(|(n, s)| s.iter().enumerate().filter(|p| p.1.chars().count() > 1).map(move |(i, _)| [n << 16 | i, 0, 1])).collect();
+    assert!(l.len() > 5 && l[l.len() - 1][0] >> 16 > 0);
+    d.edit(&json!({ "at": [[0, 0], [0, 0]], "text": "바꿈", "swap": l })).unwrap();
+    let want: Vec<Vec<String>> = was.iter().map(|s| s.iter().map(|t| if t.chars().count() > 1 { t.replacen(t.chars().next().unwrap(), "바꿈", 1) } else { t.clone() }).collect()).collect();
+    assert_eq!(said_in(&d), want);
+    d.bytes().unwrap();
+    d.turn(false).unwrap();
+    assert_eq!((said_in(&d), d.past.dirty()), (was, false));
+}
+
+#[test]
 fn slides_and_shapes_can_go_and_come_back() {
     let mut d = sample();
     let (was, n) = (said_in(&d), d.paths().unwrap().len());

@@ -16,6 +16,7 @@ pub fn line(name: &'static str, color: u32, w: f32) -> Img {
         "check" => "M3 8.5l3.2 3.2L13 5",
         "find" => "M11 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0zM10 10l4 4",
         "split" => "M2 3h12v10H2zM8 3v10",
+        "swap" => "M3 5.5h9M9.5 3L12 5.5 9.5 8M13 10.5H4M6.5 8L4 10.5 6.5 13",
         "list" => "M2 4h12M5 8h9M5 12h9",
         "pause" => "M5 3v10M11 3v10",
         "sound" => "M2.5 6H5l3.5-3v10L5 10H2.5zM11 6a3 3 0 0 1 0 4M12.7 4a6 6 0 0 1 0 8",

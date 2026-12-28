@@ -4,7 +4,7 @@
 
 use crate::ooxml::*;
 use crate::past::Past;
-use crate::raw::{clean, letters, node, places, tree, with_attr, without_attr, Node, Place, ODD};
+use crate::raw::{clean, hits, letters, node, places, stretch, tree, with_attr, without_attr, Node, Place, ODD};
 use serde_json::{json, Value};
 
 pub use shape::KINDS;
@@ -61,7 +61,7 @@ impl Deck {
         // 읽은 크기는 여는 동안만 센다.
         self.pkg.size.reset();
         let was = self.pkg.parts.clone();
-        let done = if ask["at"].is_array() { self.words(ask) } else if ask["shapes"].is_object() { self.shapes(&ask["shapes"]) } else { self.slides(&ask["slides"]) };
+        let done = if ask["swap"].is_array() { self.swaps(ask) } else if ask["at"].is_array() { self.words(ask) } else if ask["shapes"].is_object() { self.shapes(&ask["shapes"]) } else { self.slides(&ask["slides"]) };
         match done {
             Ok((before, after)) => {
                 self.past.keep(&was, &self.pkg, before, after.clone(), ask["join"] == true);
@@ -104,6 +104,28 @@ impl Deck {
             self.pkg.parts.insert(path.into(), t);
         }
         Ok(())
+    }
+
+    /// 여러 슬라이드의 글을 한꺼번에 바꾼다.
+    fn swaps(&mut self, ask: &Value) -> Res<(Value, Value)> {
+        let text = clean(ask["text"].as_str().unwrap_or("")).replace(['\n', '\u{c}'], " ");
+        let l = hits(&ask["swap"])?;
+        for g in l.chunk_by(|a, b| a[0] >> 16 == b[0] >> 16) {
+            let path = self.page((g[0][0] >> 16) as usize)?;
+            let list = places(&self.pkg.parts[&path], "p")?;
+            let mut t = Text { t: self.pkg.parts.remove(&path).ok_or(ODD)?, list };
+            for [p, a, b] in g {
+                let p = (p & 0xffff) as usize;
+                let (was, old) = (*t.list.get(p).ok_or(ODD)?, t.t.len());
+                t.replace([(p, *a), (p, *b)], &text, &Value::Null)?;
+                let by = t.t.len() as isize - old as isize;
+                stretch(&mut t.list, was, by);
+            }
+            places(&t.t, "p")?;
+            self.pkg.parts.insert(path, t.t);
+        }
+        let [p, a, _] = l[l.len() - 1];
+        Ok((json!([[p, a], [p, a]]), json!([[p, a], [p, a]])))
     }
 
     fn words(&mut self, ask: &Value) -> Res<(Value, Value)> {

@@ -58,6 +58,14 @@ fn typing_goes_into_the_run_it_touches() {
 }
 
 #[test]
+fn many_places_change_in_one_step() {
+    let cell = format!("<hp:p><hp:run><hp:t>가</hp:t><hp:tbl><hp:tr><hp:tc><hp:subList>{P}</hp:subList></hp:tc></hp:tr></hp:tbl></hp:run></hp:p>");
+    let all = format!("{P}{cell}{P}");
+    let (w, at) = done(&all, &[json!({ "at": [[0, 0], [3, 1]], "text": "나비", "swap": [[0, 0, 1], [0, 3, 4], [1, 0, 1], [2, 0, 1], [3, 0, 1]] })]);
+    assert_eq!((body(&w), at), (all.replace("가", "나비").replacen("다", "나비", 1), json!([[0, 0], [0, 0]])));
+}
+
+#[test]
 fn paragraphs_split_and_join() {
     let head = r#"<hp:p paraPrIDRef="1" styleIDRef="1"><hp:run charPrIDRef="1"><hp:secPr/><hp:ctrl><hp:colPr/></hp:ctrl><hp:t>제목</hp:t></hp:run><hp:linesegarray><hp:lineseg vertpos="0"/></hp:linesegarray></hp:p>"#;
     let kept = head.replace("<hp:linesegarray><hp:lineseg vertpos=\"0\"/></hp:linesegarray>", "");

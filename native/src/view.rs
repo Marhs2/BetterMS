@@ -262,6 +262,7 @@ pub fn button(t: Theme, id: impl Into<gpui::ElementId>, label: impl Into<SharedS
 
 impl View {
     /// `back`: 보던 자리
+    #[cfg(test)]
     pub fn new(path: String, back: Option<Place>, dark: bool, window: &mut Window, cx: &mut Context<Self>) -> View { View::with(path, None, back, dark, window, cx) }
     /// `from`: 저장하지 못하고 꺼져 되살리는 내용
     pub fn with(path: String, from: Option<Draft>, back: Option<Place>, dark: bool, window: &mut Window, cx: &mut Context<Self>) -> View {
@@ -910,6 +911,8 @@ impl View {
             "enter" if self.edit.tag.is_some() => self.name_tab(true, window, cx),
             "escape" if self.edit.tag.is_some() => self.untag(window, cx),
             "enter" if self.enter(window, cx) => {}
+            "enter" if self.swap_field(window, cx) => self.exchange(false, window, cx),
+            "tab" if self.other_field(window, cx) => {}
             "enter" if self.find.is_some() => self.go_hit(if e.keystroke.modifiers.shift { -1 } else { 1 }, cx),
             "enter" => match self.fail.as_ref().map(|f| f.lock.is_some()) { Some(true) => self.unlock(window, cx), Some(false) => self.open(window, cx), None => return },
             k @ ("up" | "down") if self.recall(k == "up", window, cx) => {}
@@ -936,6 +939,8 @@ impl View {
         let mut l = vec![
             Cmd::new("인쇄 또는 PDF로 저장", "Ctrl+P", act(me, |s, _, cx| s.print(false, 0, cx))).of("파일").off(!on),
             Cmd::new("찾기", "Ctrl+F", act(me, |s, w, cx| s.open_find(w, cx))).of("이동").off(!on || s.photo().is_some()),
+            // 맥에서 ⌘H는 앱을 숨기는 키다.
+            Cmd::new("찾아 바꾸기", if MAC { "Ctrl+Shift+H" } else { "Ctrl+H" }, act(me, |s, w, cx| s.open_swap(w, cx))).of("편집").off(!s.can_swap()),
             Cmd::new("다음 결과", "F3", act(me, |s, w, cx| if s.find.is_some() { s.go_hit(1, cx) } else { s.open_find(w, cx) })).of("이동").off(!on),
             Cmd::new("이전 결과", "Shift+F3", act(me, |s, w, cx| if s.find.is_some() { s.go_hit(-1, cx) } else { s.open_find(w, cx) })).of("이동").off(!on),
             Cmd::new("확대", "Ctrl+= Ctrl++ Ctrl+Shift+= Ctrl+Shift++", zoom(1.1)).of("보기").off(!on),
@@ -1300,6 +1305,7 @@ impl View {
 impl Render for View {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(i) = self.hunt.go.take() { self.go_tab(i, window, cx) }
+        self.exchange_due(window, cx);
         if self.tick() { window.request_animation_frame() }
         let root = div().id("view").size_full().flex().flex_col()
             .on_key_down(cx.listener(Self::key))

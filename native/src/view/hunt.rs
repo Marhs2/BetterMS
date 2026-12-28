@@ -14,6 +14,8 @@ pub struct Hunt {
     list: bool,
     /// 상자가 결과를 가려 왼쪽으로 비켰다.
     left: bool,
+    /// 찾는 중이라 `got`은 고치기 전의 것일 수 있다. `busy`는 오래 걸려 화면에 알릴 때다.
+    seek: bool,
     busy: bool,
     got: Arc<Got>,
     /// 찾느라 읽어 둔 다른 시트. 상자를 닫으면 버린다.
@@ -23,6 +25,13 @@ pub struct Hunt {
     /// 불러온 앞서 찾은 말의 차례와, 불러오기 전에 적던 말
     past: Option<usize>,
     draft: String,
+    /// 바꿀 말. 바꾸기를 폈을 때만 보인다.
+    new: Option<Entity<Field>>,
+    swap: bool,
+    /// 하나를 바꾼 다음이라, 다시 찾으면 그다음 결과로 간다.
+    step: bool,
+    /// 고친 문서를 다시 읽는 동안 눌러 둔 바꾸기. 참이면 모두 바꾸기
+    due: Option<bool>,
     roll: UniformListScrollHandle,
 }
 
@@ -98,7 +107,7 @@ impl View {
         self.keep_word(cx);
         self.find = None;
         self.forget_hits();
-        self.hunt = Hunt { exact: self.hunt.exact, word: self.hunt.word, list: self.hunt.list, ..Hunt::default() };
+        self.hunt = Hunt { new: self.hunt.new.take(), exact: self.hunt.exact, word: self.hunt.word, list: self.hunt.list, ..Hunt::default() };
         self.focus.focus(window, cx);
         cx.notify();
     }
@@ -126,6 +135,7 @@ impl View {
         let need = Need { q: f.read(cx).text.clone(), exact: self.hunt.exact, word: self.hunt.word };
         if need == self.hunt.asked { return }
         self.hunt.asked = need.clone();
+        self.hunt.seek = true;
         let (sheet, pages, meta, tab, csv) = (self.sheet.clone(), self.pages.clone(), self.meta.clone(), self.tab, self.book.read.clone());
         // 숨은 시트는 보고 있을 때만 찾는다.
         let tabs: Vec<_> = meta.iter().flat_map(|m| m.names.iter().enumerate().filter(|(i, _)| *i == tab || m.hide.get(*i) != Some(&true))).map(|(i, n)| (i, n.clone(), self.hunt.others.get(&i).cloned(), self.kept(n))).collect();
@@ -156,17 +166,19 @@ impl View {
             let mut got = work.await;
             drop(slow);
             let _ = me.update(cx, |s, cx| {
-                s.hunt.busy = false;
+                (s.hunt.busy, s.hunt.seek) = (false, false);
                 s.hunt.others.extend(got.read.drain(..));
                 s.hits = Arc::new(std::mem::take(&mut got.hits));
                 // 지금 보는 곳 다음부터 찾는다.
-                s.hit = if s.pages.is_some() { let here = (s.text[0].min(s.text[1]), 0); s.hits.partition_point(|h| *h < here) } else { let here = [s.tab as u32, s.sel[0], s.sel[1]]; got.cells.partition_point(|h| *h < here) };
+                s.hit = if s.pages.is_some() { let here = (s.text[0].min(s.text[1]), 0); s.hits.partition_point(|h| *h < here) } else { let here = [s.tab as u32, s.sel[0], s.sel[1]]; got.cells.partition_point(|h| *h < here || s.hunt.step && *h == here) };
                 let lost = got.lost;
                 s.hunt.got = Arc::new(got);
                 let n = s.total();
                 if s.hit >= n { s.hit = 0 }
                 if n == 0 && lost > 0 { cx.emit(Say::Note(Note::new("lost", format!("숨거나 걸러진 칸에만 {}개 있습니다", number(lost as f64))).act("모두 보이고 찾기", act(&cx.entity(), |s, _, cx| s.bare(cx))))) }
-                if std::mem::take(&mut s.still) { s.follow_list(); cx.notify() } else { s.go_hit(0, cx) }
+                let (step, still) = (std::mem::take(&mut s.hunt.step), std::mem::take(&mut s.still));
+                if still && !step { s.follow_list(); cx.notify() } else { s.go_hit(0, cx) }
+                if s.hunt.due.is_some() { cx.notify() }
             });
         });
     }
@@ -222,11 +234,98 @@ impl View {
         cx.notify();
     }
 
+    // ── 바꾸기 ──
+
+    pub(super) fn can_swap(&self) -> bool { self.can_edit() || self.is_word() && !self.edit.moving }
+    pub(super) fn open_swap(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_swap() { return }
+        if self.find.is_none() { self.open_find(window, cx) }
+        if self.hunt.new.is_none() { self.hunt.new = Some(cx.new(Field::new)) }
+        self.hunt.swap = true;
+        cx.notify();
+    }
+    pub(super) fn swap_field(&self, window: &Window, cx: &Context<Self>) -> bool { self.find.is_some() && self.hunt.swap && self.hunt.new.as_ref().is_some_and(|f| f.read(cx).focus.is_focused(window)) }
+    /// Tab: 찾을 말과 바꿀 말 사이를 오간다.
+    pub(super) fn other_field(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let (Some(a), Some(b)) = (&self.find, self.hunt.new.as_ref().filter(|_| self.hunt.swap)) else { return false };
+        let to = if self.swap_field(window, cx) { a } else if a.read(cx).focus.is_focused(window) { b } else { return false };
+        to.update(cx, |f, cx| { f.select_all(); cx.notify() });
+        to.read(cx).focus.clone().focus(window, cx);
+        true
+    }
+    /// 지금 결과나(`all`이면 모든 결과를) 바꾼다.
+    pub(super) fn exchange(&mut self, all: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(new), Some(f)) = (self.hunt.new.as_ref().map(|f| f.read(cx).text.clone()), Finder::new(&self.hunt.asked)) else { return };
+        if !self.can_swap() { return }
+        self.commit(window, cx);
+        self.stop_pen(cx);
+        // 앞의 고치기를 다시 읽어야 결과의 자리가 맞는다.
+        if self.unsure() { self.hunt.due = Some(all); return }
+        if self.total() == 0 { return }
+        self.keep_word(cx);
+        let (n, left) = if self.sheet.is_some() { self.swap_cells(all, &new, &f, window, cx) } else { self.swap_text(all, &new, cx) };
+        if !all && n > 0 { self.hunt.step = true }
+        if !all && n == 0 && left > 0 { self.go_hit(1, cx) }
+        let what = if self.sheet.is_some() { "칸" } else { "곳" };
+        let why = if self.sheet.is_some() { "수식이거나 보이는 모양만 같은 칸" } else { "머리말이나 자동으로 적히는 글처럼 여기서 고칠 수 없는 곳" };
+        let said = match (n, left) {
+            (0, 0) => return,
+            (0, _) => format!("바꾸지 않았습니다. {why}입니다"),
+            (_, 0) if !all => return,
+            (_, 0) => format!("{}{what}을 바꿨습니다", number(n as f64)),
+            _ => format!("{}{what}을 바꿨습니다. {why} {}{what}은 그대로 두었습니다", number(n as f64), number(left as f64)),
+        };
+        cx.emit(Say::Note(Note::new("swap", said)));
+    }
+    fn unsure(&self) -> bool { self.hunt.seek || if self.sheet.is_some() { !self.settled() } else { self.edit.stale } }
+    /// 눌러 둔 바꾸기를 이제 할 수 있으면 한다.
+    pub(super) fn exchange_due(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.hunt.due.is_some() && !self.unsure() { if let Some(all) = self.hunt.due.take() { self.exchange(all, window, cx) } }
+    }
+    /// 바꾼 수와 바꾸지 못한 수를 준다.
+    fn swap_text(&mut self, all: bool, new: &str, cx: &mut Context<Self>) -> (usize, usize) {
+        let Some(d) = self.pages.clone() else { return (0, 0) };
+        let l = d.spans(if all { &self.hits } else { &self.hits[self.hit..=self.hit] });
+        let left = l.iter().filter(|s| s.is_none()).count();
+        let mut l: Vec<[u32; 3]> = l.into_iter().flatten().collect();
+        // 쪽마다 되풀이해 보이는 표의 제목 줄은 문서에 하나뿐이다.
+        l.sort_unstable();
+        l.dedup();
+        let (Some(a), Some(b)) = (l.first(), l.last()) else { return (0, left) };
+        let body = if all { serde_json::json!({ "at": [[a[0], a[1]], [b[0], b[2]]], "swap": l, "text": new }) } else { serde_json::json!({ "at": [[a[0], a[1]], [a[0], a[2]]], "text": new }) };
+        if self.write("/api/edit", body, cx) { (l.len(), left) } else { (0, 0) }
+    }
+    fn swap_cells(&mut self, all: bool, new: &str, f: &Finder, window: &mut Window, cx: &mut Context<Self>) -> (usize, usize) {
+        let got = self.hunt.got.clone();
+        let (mut n, mut left) = (0, 0);
+        // 여러 시트를 바꿔도 한 번에 되돌린다.
+        let group = self.edit.turn as u64 + 1;
+        for l in (if all { &got.cells[..] } else { &got.cells[self.hit..=self.hit] }).chunk_by(|a, b| a[0] == b[0]) {
+            let tab = l[0][0] as usize;
+            let Some(s) = (if tab == self.tab { self.sheet.clone() } else { self.hunt.others.get(&tab).cloned() }) else { left += l.len(); continue };
+            let cells: Vec<_> = l.iter().filter_map(|c| {
+                let (r, c) = s.base(c[1], c[2]);
+                let v = s.at(r, c)?;
+                let was = s.entry(r, c);
+                if s.csv.is_none() && v.raw.is_some_and(|x| x.starts_with('=')) { return None }
+                let mut t = f.swap(&was, new)?;
+                // 글이던 칸이 수식이 되지 않게 한다.
+                if s.csv.is_none() && v.num.is_none() && (t.starts_with(['=', '+']) || t.starts_with('-') && t.parse::<f64>().is_err()) { t.insert(0, '\'') }
+                Some(serde_json::json!([r, c, t]))
+            }).collect();
+            left += l.len() - cells.len();
+            n += cells.len();
+            if !cells.is_empty() { self.put(serde_json::json!({ "sheet": tab, "cells": cells, "group": group }), None, false, window, cx) }
+        }
+        (n, left)
+    }
+    fn top_high(&self) -> f32 { if self.hunt.swap { HIGH * 2.0 - 6.0 } else { HIGH } }
+
     /// 상자의 너비와 목록까지의 높이
     fn box_size(&self) -> [f64; 2] {
         let (w, h) = (f64::from(f32::from(self.area.size.width)), f64::from(f32::from(self.area.size.height)));
         let rows = (self.total() + self.hunt.got.groups.len()) as f64 * ROW as f64;
-        [(w - 40.0).clamp(200.0, 540.0), HIGH as f64 + if self.hunt.list && rows > 0.0 { rows.min(h * 0.45).min(300.0) + 8.0 } else { 0.0 }]
+        [(w - 40.0).clamp(200.0, 540.0), self.top_high() as f64 + if self.hunt.list && rows > 0.0 { rows.min(h * 0.45).min(300.0) + 8.0 } else { 0.0 }]
     }
     /// 결과가 상자에 가리면 상자 아래로 민다. 더 밀 수 없으면 상자가 반대쪽으로 비킨다. `at`: 밀린 만큼에 따른 결과의 자리
     fn dodge(&mut self, at: impl Fn([f64; 2]) -> [f64; 4]) {
@@ -266,10 +365,19 @@ impl View {
             .child(hold(h.word)(said("word", "단어", "단어 전체가 같을 때만")).on_click(cx.listener(|s, _, _, cx| s.option(|h| h.word ^= true, cx))))
             .child(icon("prev", "up", "이전 결과 (Shift+Enter)").on_click(cx.listener(|s, _, _, cx| s.go_hit(-1, cx))))
             .child(icon("next", "down", "다음 결과 (Enter)").on_click(cx.listener(|s, _, _, cx| s.go_hit(1, cx))))
+            .children(self.can_swap().then(|| hold(h.swap)(icon("swap", "swap", if MAC { "바꾸기 (⌘⇧H)" } else { "바꾸기 (Ctrl+H)" })).on_click(cx.listener(|s, _, w, cx| if s.hunt.swap { s.hunt.swap = false; cx.notify() } else { s.open_swap(w, cx) }))))
             .child(hold(h.list)(icon("all", "list", "결과 목록")).on_click(cx.listener(|s, _, _, cx| { s.hunt.list ^= true; s.follow_list(); if s.total() > 0 { s.goto_hit(s.hit, cx) } cx.notify() })))
             .child(icon("shut", "x", "찾기 닫기 (Esc)").on_click(cx.listener(|s, _, w, cx| s.close_find(w, cx))));
+        let new = h.new.as_ref().filter(|_| h.swap).map(|f| {
+            f.update(cx, |f, _| f.ink = t.ink);
+            let go = |id: &'static str, text: &'static str, say: &'static str| said(id, text, say).when(n == 0, |d| d.opacity(0.45));
+            div().flex().items_center().gap(px(2.0)).h(px(HIGH - 8.0)).pb(px(4.0)).px(px(6.0))
+                .child(div().relative().flex_1().min_w(px(60.0)).h(px(26.0)).mx(px(6.0)).py(px(2.0)).children(f.read(cx).text.is_empty().then(|| div().absolute().left(px(3.0)).top(px(3.0)).text_color(rgba(t.ink2)).child("바꿀 말"))).child(f.clone()))
+                .child(go("swap-one", "바꾸기", "지금 결과를 바꾸고 다음으로 (Enter)").on_click(cx.listener(|s, _, w, cx| s.exchange(false, w, cx))))
+                .child(go("swap-all", "모두 바꾸기", "찾은 것을 모두 바꾸기").on_click(cx.listener(|s, _, w, cx| s.exchange(true, w, cx))))
+        });
         let d = div().absolute().top(px(TOP)).w(px(w)).h(px(high)).rounded(px(12.0)).bg(rgba(t.surface)).border_1().border_color(rgba(t.line)).shadow_lg().occlude().overflow_hidden();
-        (if h.left { d.left(px(26.0)) } else { d.right(px(26.0)) }).child(top).children((h.list && n > 0).then(|| self.hit_list(high - HIGH, t, cx)))
+        (if h.left { d.left(px(26.0)) } else { d.right(px(26.0)) }).child(top).children(new).children((h.list && n > 0).then(|| self.hit_list(high - self.top_high(), t, cx)))
             .with_animation("find-in", gpui::Animation::new(Duration::from_millis(180)).with_easing(gpui::ease_out_quint()), |d, k| d.opacity(k).top(px(TOP - 8.0 * (1.0 - k))))
     }
 
@@ -322,6 +430,82 @@ impl View {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::word::tests::{keys, open};
+    use gpui::{TestAppContext, VisualTestContext};
+
+    fn ask(v: &Entity<View>, q: &str, new: &str, cx: &mut VisualTestContext) {
+        v.update_in(cx, |v, w, cx| {
+            v.open_swap(w, cx);
+            for (f, t) in [(v.find.clone(), q), (v.hunt.new.clone(), new)] { f.unwrap().update(cx, |f, cx| { f.fill(t.into()); cx.notify() }) }
+        });
+        cx.run_until_parked();
+    }
+    fn count(v: &Entity<View>, q: &str, cx: &mut VisualTestContext) -> usize { v.read_with(cx, |v, _| v.pages.as_ref().unwrap().text.matches(q).count()) }
+
+    #[gpui::test]
+    fn words_are_replaced(cx: &mut TestAppContext) {
+        for f in ["보고서.docx", "공문.hwpx", "발표연습.pptx"] {
+            let (v, path, cx) = open("swap", f, cx);
+            let q = if f == "발표연습.pptx" { "항목" } else { "다" };
+            let was = v.read_with(cx, |v, _| v.pages.as_ref().unwrap().text.clone());
+            let n = count(&v, q, cx);
+            assert!(n > 1, "{f}");
+            // 바꿀 말에 찾는 말이 들어 있어도 같은 자리를 또 바꾸지 않는다. 빨리 눌러도 하나씩 바뀐다.
+            ask(&v, q, &format!("{q}{q}"), cx);
+            v.update_in(cx, |v, w, cx| { v.exchange(false, w, cx); v.exchange(false, w, cx) });
+            cx.run_until_parked();
+            assert_eq!(count(&v, &q.repeat(2), cx), 2, "{f}");
+            assert_eq!(v.read_with(cx, |v, _| v.hit), if n > 2 { 4 } else { 0 }, "{f}");
+            for _ in 0..2 { v.update(cx, |v, cx| v.undo_word(false, cx)); cx.run_until_parked() }
+            assert_eq!(v.read_with(cx, |v, _| v.pages.as_ref().unwrap().text.clone()), was, "{f}");
+            ask(&v, q, "＠", cx);
+            v.update_in(cx, |v, w, cx| v.exchange(true, w, cx));
+            cx.run_until_parked();
+            let left = count(&v, q, cx);
+            assert!(count(&v, "＠", cx) == n - left && left * 4 < n, "{f} {left} {n}");
+            v.update_in(cx, |v, w, cx| v.save(None, w, cx));
+            cx.run_until_parked();
+            v.update(cx, |v, cx| v.undo_word(false, cx));
+            cx.run_until_parked();
+            assert_eq!(v.read_with(cx, |v, _| v.pages.as_ref().unwrap().text.clone()), was, "{f}");
+            let (again, cx) = cx.add_window_view(|w, cx| View::new(path, None, false, w, cx));
+            cx.run_until_parked();
+            assert_eq!(count(&again, "＠", cx), n - left, "{f}");
+        }
+    }
+
+    #[gpui::test]
+    fn cells_are_replaced_in_every_sheet(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("betterms-swap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("매출.xlsx").to_string_lossy().into_owned();
+        std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/samples/매출.xlsx"), &path).unwrap();
+        cx.set_global(Prefs::default());
+        let (v, cx) = cx.add_window_view(|w, cx| View::new(path, None, false, w, cx));
+        cx.run_until_parked();
+        v.update_in(cx, |v, w, cx| v.focus.focus(w, cx));
+        let found = |cx: &mut VisualTestContext| v.read_with(cx, |v, _| (v.total(), v.hunt.got.groups.len()));
+        ask(&v, "1", "7", cx);
+        let was = found(cx);
+        assert!(was.1 > 1, "{was:?}");
+        // 하나만 바꾸면 그 칸만 바뀌고 다음 칸으로 간다.
+        let at = v.read_with(cx, |v, _| (v.hit, v.hunt.got.cells[v.hit + 1]));
+        v.update_in(cx, |v, w, cx| v.exchange(false, w, cx));
+        cx.run_until_parked();
+        assert!(found(cx).0 < was.0);
+        assert_eq!(v.read_with(cx, |v, _| v.hunt.got.cells[v.hit]), at.1);
+        v.update_in(cx, |v, w, cx| v.exchange(true, w, cx));
+        cx.run_until_parked();
+        let left = found(cx);
+        assert!(left.0 * 2 < was.0, "{left:?} {was:?}");
+        // 여러 시트를 바꾼 것도 한 번에 되돌린다.
+        v.update_in(cx, |v, w, cx| v.focus.focus(w, cx));
+        keys(cx, "ctrl-z ctrl-z");
+        assert_eq!((found(cx), v.read_with(cx, |v, cx| v.unsaved(cx))), (was, false));
+        keys(cx, "ctrl-y ctrl-y");
+        assert_eq!(found(cx), left);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn list_rows_are_names_and_results() {

@@ -4,7 +4,7 @@
 use super::{doubled, sections, takes, wide, HEADER, SEC};
 use crate::ooxml::*;
 use crate::past::Past;
-use crate::raw::{clean, letters, node, places, plain, tag, tree, with_attr, Node, Place, ODD};
+use crate::raw::{clean, hits, letters, node, places, plain, stretch, tag, tree, with_attr, Node, Place, ODD};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
@@ -52,11 +52,24 @@ impl Hwpx {
                 return Err(e);
             }
         };
+        // 여러 곳을 바꾼 것을 되돌린 뒤 그 사이를 통째로 고르고 있으면 안 된다.
+        let at = if ask["swap"].is_array() { after } else { at };
         self.past.keep(&was, &self.pkg, json!(at), json!(after), ask["join"] == true);
         Ok(self.past.state(json!(after)))
     }
 
     fn act(&mut self, ask: &Value, at: [Pos; 2]) -> Res<[Pos; 2]> {
+        if ask["swap"].is_array() {
+            let text = clean(ask["text"].as_str().unwrap_or("")).replace(['\n', '\u{c}'], " ");
+            for [p, a, b] in hits(&ask["swap"])? {
+                let sec = p >> SEC;
+                let (was, old) = (self.place(p)?, self.text(sec).len());
+                self.replace([(p, a), (p, b)], &text, &Value::Null)?;
+                let by = self.text(sec).len() as isize - old as isize;
+                stretch(self.secs[sec as usize].as_mut().ok_or(ODD)?, was, by);
+            }
+            return Ok([at[0]; 2]);
+        }
         if let Some(t) = ask["text"].as_str() {
             let p = self.replace(at, &clean(t), &ask["as"])?;
             return Ok([p, p]);

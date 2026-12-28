@@ -4,7 +4,7 @@
 use super::field_kind;
 use crate::ooxml::*;
 use crate::past::Past;
-use crate::raw::{clean, letters, linked, node, places, plain, tree, without_attr, Node, Place, ODD};
+use crate::raw::{clean, hits, letters, linked, node, places, plain, stretch, tree, without_attr, Node, Place, ODD};
 use serde_json::{json, Value};
 
 mod look;
@@ -58,11 +58,24 @@ impl Word {
                 return Err(e);
             }
         };
+        // 여러 곳을 바꾼 것을 되돌린 뒤 그 사이를 통째로 고르고 있으면 안 된다.
+        let at = if ask["swap"].is_array() { after } else { at };
         self.past.keep(&was, &self.pkg, json!(at), json!(after), ask["join"] == true);
         Ok(self.past.state(json!(after)))
     }
 
     fn act(&mut self, ask: &Value, at: [Pos; 2]) -> Res<[Pos; 2]> {
+        if ask["swap"].is_array() {
+            let text = clean(ask["text"].as_str().unwrap_or("")).replace('\n', " ");
+            for [p, a, b] in hits(&ask["swap"])? {
+                let p = p as usize;
+                let (was, old) = (*self.paras().get(p).ok_or(ODD)?, self.text().len());
+                self.replace([(p, a), (p, b)], &text, &Value::Null)?;
+                let by = self.text().len() as isize - old as isize;
+                stretch(self.paras.as_mut().ok_or(ODD)?, was, by);
+            }
+            return Ok([at[0]; 2]);
+        }
         if let Some(t) = ask["text"].as_str() {
             let p = self.replace(at, &clean(t), &ask["as"])?;
             return Ok([p, p]);
@@ -701,6 +714,15 @@ mod tests {
         assert!(text(mark, json!([[0, 0], [0, 0]]), "x").0.ends_with("<w:r><w:rPr><w:i/></w:rPr><w:t>x</w:t></w:r></w:p>"));
         let new = did(P, json!({ "at": [[0, 1], [0, 1]], "text": "x", "as": { "b": false, "u": true } })).0;
         assert!(new.contains("<w:t>가</w:t></w:r><w:r><w:rPr><w:b w:val=\"0\"/><w:bCs w:val=\"0\"/><w:u w:val=\"single\"/></w:rPr><w:t>x</w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>&amp;나"), "{new}");
+    }
+
+    #[test]
+    fn many_places_change_in_one_step() {
+        // 글상자를 품은 문단은 안과 밖을 모두 바꿔도 온전하다.
+        let all = format!("{P}<w:p><w:r><w:t>가</w:t></w:r><w:r><w:pict><w:txbxContent>{P}{P}</w:txbxContent></w:pict></w:r><w:r><w:t>끝</w:t></w:r></w:p>{P}");
+        let (new, at) = did(&all, json!({ "at": [[0, 0], [4, 1]], "text": "<바>\n", "swap": [[0, 0, 1], [0, 3, 4], [1, 0, 1], [2, 0, 1], [3, 0, 1], [4, 0, 1]] }));
+        assert_eq!((new, at), (all.replace("가", "&lt;바&gt; ").replacen("다", "&lt;바&gt; ", 1), json!([[0, 0], [0, 0]])));
+        assert!(word(P).edit(&json!({ "at": [[0, 0], [0, 0]], "text": "", "swap": [[0, 0, 2], [0, 1, 3]] })).is_err());
     }
 
     #[test]

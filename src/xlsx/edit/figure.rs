@@ -89,7 +89,7 @@ impl Book {
             let was = self.pkg.parts.insert(path.clone(), t).map(|t| Packed::new(&t));
             // 저장한 모습에 더하면 저장할 것이 없다고 여기게 된다.
             let joins = ask["join"] == true && self.edit.saved != Some(self.edit.undo.len()) && self.edit.undo.last().is_some_and(|s| s.cells.is_empty() && s.parts.len() == 1 && s.parts[0].0 == path);
-            if joins { self.edit.redo.clear() } else { self.push(Step { sheet: i, at, cells: vec![], parts: vec![(path, was)], moved: Value::Null }) }
+            if joins { self.edit.redo.clear() } else { self.push(Step { sheet: i, at, cells: vec![], parts: vec![(path, was)], moved: Value::Null, group: 0 }) }
         }
         let mut o = self.state(i, at);
         if let Some(n) = n { o["fig"] = json!([n, ask["id"]]) }

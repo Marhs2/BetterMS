@@ -51,6 +51,8 @@ struct Step {
     parts: Vec<(String, Option<Packed>)>,
     /// 행이나 열을 넣거나 뺀 것이면 [축, 뺐는지, 묶음들]
     moved: Value,
+    /// 여러 시트를 한꺼번에 바꾼 것이면 그 번호. 번호가 같은 것은 함께 되돌린다. 0이면 혼자다.
+    group: u64,
 }
 
 /// 되돌릴 때까지 눌러 둔 글
@@ -404,6 +406,7 @@ impl Book {
         } else {
             self.fill_in(i, ask, now)
         };
+        if let (Ok(_), Some(g), Some(s)) = (&done, ask["group"].as_u64(), self.edit.undo.last_mut()) { s.group = g }
         let done = done.and_then(|o| { if ask["look"].is_object() || ask["cells"].is_array() || ask["copy"].is_object() { self.grow(i)? } Ok(o) });
         if done.is_err() {
             // 셈하던 값이 파일과 어긋났을 수 있어 다시 읽게 한다.
@@ -465,7 +468,7 @@ impl Book {
         let skip = self.style_part().map(|s| s.0);
         let parts: Vec<_> = self.pkg.parts.iter().filter(|(k, v)| Some(*k) != skip.as_ref() && was.get(*k) != Some(v)).map(|(k, _)| (k.clone(), was.get(k).map(|t| Packed::new(t)))).collect();
         let list = self.listed(&parts);
-        self.push(Step { sheet: i, at, cells: vec![], parts, moved: Value::Null });
+        self.push(Step { sheet: i, at, cells: vec![], parts, moved: Value::Null, group: 0 });
         let mut o = self.state(i, at);
         if list { o["book"] = self.relist()? }
         Ok(o)
@@ -896,7 +899,7 @@ impl Book {
         }
         self.pkg.parts.extend(new);
         self.edit.model = Some(m);
-        self.push(Step { sheet: i, at, cells: old, parts: vec![], moved: Value::Null });
+        self.push(Step { sheet: i, at, cells: old, parts: vec![], moved: Value::Null, group: 0 });
         let mut o = self.state(i, at);
         if let Some((_, why)) = done.left.first() {
             o["left"] = json!([done.left.len(), why]);
@@ -909,6 +912,13 @@ impl Book {
 
     /// 되돌리거나 다시 한다.
     pub fn turn(&mut self, again: bool) -> Res<Value> {
+        let of = |s: &Book| if again { &s.edit.redo } else { &s.edit.undo }.last().map_or(0, |s| s.group);
+        let g = of(self);
+        let mut o = self.turn_one(again)?;
+        while g > 0 && of(self) == g { o = self.turn_one(again)? }
+        Ok(o)
+    }
+    fn turn_one(&mut self, again: bool) -> Res<Value> {
         let from = if again { &mut self.edit.redo } else { &mut self.edit.undo };
         let Some(step) = from.pop() else { return Err(if again { "다시 할 것이 없습니다." } else { "되돌릴 것이 없습니다." }.into()) };
         let (mut new, mut old) = (vec![], vec![]);

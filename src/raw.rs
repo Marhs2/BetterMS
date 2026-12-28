@@ -1,6 +1,7 @@
 //! XML을 원문 그대로 두고 고치는 도구. 손대지 않은 곳은 한 글자도 달라지지 않는다.
 
 use crate::ooxml::{esc, rels_path, Package, Res};
+use serde_json::Value;
 
 pub const ODD: &str = "고칠 수 없는 모양으로 저장된 파일입니다. Office에서 다시 저장한 뒤 열어 주세요.";
 
@@ -241,6 +242,24 @@ pub struct Place {
     pub home: usize,
     /// 자기를 품은 같은 이름의 요소
     pub inside: Option<usize>,
+}
+
+/// `at`의 길이가 `by`만큼 바뀐 뒤의 끝 자리. 뒤에서부터 고칠 때 쓰므로 `at`을 품은 것만 맞춘다.
+pub fn stretch(l: &mut [Place], at: Place, by: isize) {
+    for p in l.iter_mut().filter(|p| p.a <= at.a && p.b >= at.b) {
+        p.b = p.b.wrapping_add_signed(by);
+    }
+}
+
+/// 한꺼번에 바꿀 곳 [문단, 처음, 끝]을 뒤에 있는 것부터 준다.
+pub fn hits(l: &Value) -> Res<Vec<[u32; 3]>> {
+    let mut l: Vec<[u32; 3]> = serde_json::from_value(l.clone()).map_err(|_| ODD)?;
+    l.sort_unstable_by(|a, b| b.cmp(a));
+    // 겹친 곳을 두 번 바꾸면 글이 깨진다.
+    if l.is_empty() || l.iter().any(|h| h[1] >= h[2]) || l.windows(2).any(|w| w[0][0] == w[1][0] && w[1][2] > w[0][1]) {
+        return Err(ODD.into());
+    }
+    Ok(l)
 }
 
 /// 이름의 뒤쪽이 `name`인 요소를 문서 차례대로 모두 찾는다.
