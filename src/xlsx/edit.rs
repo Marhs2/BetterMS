@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::calc::{self, Model, V};
+use crate::raw::{attr, linked, plain, tag, with_attr, Tag, ODD};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write as _};
 
@@ -73,65 +74,12 @@ impl Put {
     fn new(v: V, f: Option<(String, bool)>, s: Option<u32>) -> Put { Put { v, f, s, xml: None } }
 }
 
-const ODD: &str = "고칠 수 없는 모양으로 저장된 파일입니다. Excel에서 다시 저장한 뒤 열어 주세요.";
 /// 되돌릴 수 있는 횟수
 const STEPS: usize = 100;
 /// 한 번에 고칠 수 있는 칸 수
 const MOST: usize = 1 << 20;
 
 // ───────────────────────── XML ─────────────────────────
-
-/// 여는 태그 하나
-#[derive(Clone, Copy)]
-struct Tag<'a> {
-    attrs: &'a str,
-    end: usize,
-    empty: bool,
-}
-
-/// `i`에서 시작하는 태그. 따옴표 안의 `>`는 끝이 아니다.
-fn tag(s: &str, i: usize) -> Option<Tag<'_>> {
-    let (mut quote, b) = (0, s.as_bytes());
-    let end = (i..b.len()).find(|k| match b[*k] {
-        b'>' => quote == 0,
-        q @ (b'"' | b'\'') => {
-            quote = if quote == 0 { q } else if quote == q { 0 } else { quote };
-            false
-        }
-        _ => false,
-    })?;
-    let name = b[i + 1..end].iter().position(|c| c.is_ascii_whitespace() || *c == b'/').map_or(end, |n| i + 1 + n);
-    let empty = b[end - 1] == b'/';
-    Some(Tag { attrs: s.get(name..end - empty as usize)?, end: end + 1, empty })
-}
-
-fn attr<'a>(attrs: &'a str, name: &str) -> Option<&'a str> {
-    let mut rest = attrs;
-    loop {
-        let (k, v) = rest.split_once('=')?;
-        let v = v.trim_start();
-        let (val, next) = v.get(1..)?.split_once(v.chars().next()?)?;
-        if k.trim() == name {
-            return Some(val);
-        }
-        rest = next;
-    }
-}
-
-/// 여는 태그의 속성을 바꾸거나 더한다.
-fn with_attr(open: &str, name: &str, val: &str) -> String {
-    let Some(t) = tag(open, 0) else { return open.into() };
-    if let Some(v) = attr(t.attrs, name) {
-        let at = v.as_ptr() as usize - open.as_ptr() as usize;
-        return [&open[..at], val, &open[at + v.len()..]].concat();
-    }
-    let at = t.end - 1 - t.empty as usize;
-    format!("{} {name}=\"{val}\"{}", open[..at].trim_end(), &open[at..])
-}
-
-fn plain(raw: &str) -> String {
-    quick_xml::escape::unescape(raw).map_or_else(|_| raw.into(), |t| t.into_owned())
-}
 
 /// 칸에 적을 글. `_x000D_`처럼 읽힐 글은 밑줄을 감싸 적는다.
 fn quote(s: &str) -> String {
@@ -1015,21 +963,7 @@ impl Book {
                 new.insert(main, t);
             }
         }
-        let out = self.pkg.pack(&new, &drop)?;
-        // 쓰기 전에 다시 열어 본다. 망가진 파일로 원본을 덮지 않는다.
-        let again = Package::open(0, out.clone())?;
-        for path in self.pkg.parts.iter().filter(|p| !p.1.is_empty()).map(|p| p.0).chain(new.keys()) {
-            let t = again.text(path).ok_or("만든 파일을 다시 읽지 못해 저장하지 않았습니다.")?;
-            let mut rd = quick_xml::Reader::from_str(&t);
-            loop {
-                match rd.read_event() {
-                    Ok(quick_xml::events::Event::Eof) => break,
-                    Ok(_) => {}
-                    Err(e) => return Err(format!("만든 파일에 잘못이 있어 저장하지 않았습니다: {e}")),
-                }
-            }
-        }
-        Ok(out)
+        self.pkg.sure(&new, &drop)
     }
 
     pub fn saved(&mut self) {

@@ -10,6 +10,9 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fmt::Write;
 
+mod edit;
+pub use edit::Word;
+
 /// 1트윕 = 1/20pt.
 const TWIP: f64 = 4.0 / 60.0;
 
@@ -38,6 +41,27 @@ struct Doc<'a> {
     inside: Cell<u32>,
     /// 문단 사이에 있던 책갈피와 메모 자리. 다음 문단 첫머리에 넣는다.
     pending: RefCell<String>,
+    /// 고칠 수 있게 열었을 때, 지금 문단의 번호와 다음 글자의 자리. 본문에만 있다.
+    seat: Cell<Option<(u32, u32)>>,
+}
+
+/// 고칠 때 쓰는 문단 번호. `raw::places`가 세는 차례와 같다.
+const SEAT: &str = "#p";
+fn seated(x: &mut El, n: &mut u32) {
+    if x.name == "p" {
+        x.attrs.push((SEAT.into(), n.to_string()));
+        *n += 1;
+    }
+    x.kids.iter_mut().for_each(|k| seated(k, n));
+}
+
+/// 조각(run)의 아래 것이 차지하는 자리 수. 글은 글자마다 하나, 나머지는 통째로 하나다. `edit`의 `size`와 같아야 한다.
+fn atoms(k: &El) -> u32 {
+    match k.name.as_str() {
+        "rPr" => 0,
+        "t" | "delText" => k.text.chars().count() as u32,
+        _ => 1,
+    }
 }
 
 /// 검토 흔적: 바뀐 곳과 메모.
@@ -68,9 +92,13 @@ struct At<'a> {
     rpr: &'a [&'a El],
 }
 
-pub fn open(pkg: &Package) -> Res<Value> {
+/// `seats`이면 글자마다 문서의 어디인지 알 수 있게 `data-o="문단,자리[,통째로 차지한 자리 수]"`를 붙인다.
+pub fn open(pkg: &Package, seats: bool) -> Res<Value> {
     let main = pkg.main_part().ok_or("문서 본문을 찾을 수 없습니다.")?;
-    let x = pkg.xml(&main).ok_or("문서 본문을 읽을 수 없습니다.")?;
+    let mut x = pkg.xml(&main).ok_or("문서 본문을 읽을 수 없습니다.")?;
+    if seats {
+        seated(&mut x, &mut 0);
+    }
     let rels = pkg.rels(&main);
     let part = |k: &str| rel_of(&rels, k).and_then(|p| pkg.xml(p)).unwrap_or_default();
     let st = part("styles");
@@ -98,6 +126,7 @@ pub fn open(pkg: &Package) -> Res<Value> {
         review: RefCell::default(),
         inside: Cell::new(0),
         pending: RefCell::default(),
+        seat: Cell::new(None),
     };
     let memos = memos(&part("comments"), &part("commentsExtended"), &mut doc.review.borrow_mut());
     let body = x.c("body").ok_or("문서 본문이 비어 있습니다.")?;
@@ -348,6 +377,12 @@ impl<'a> Doc<'a> {
         if self.pkg.size.full(0) {
             return;
         }
+        let outer = self.seat.replace(p.a(SEAT).and_then(|n| n.parse().ok()).map(|n| (n, 0)));
+        let mut info = String::new();
+        if self.seat.get().is_some() {
+            let name = self.styles.get(self.style_id(p)).and_then(|s| s.val("name")).unwrap_or("");
+            let _ = write!(info, " data-s=\"{}\"", esc(name));
+        }
         let direct = p.c("pPr");
         let styles = self.chain(Some(self.style_id(p)));
         let mut pp: Vec<&El> = direct.into_iter().collect();
@@ -454,6 +489,9 @@ impl<'a> Doc<'a> {
         };
         let mut body = String::new();
         if let Some((key, levels, l)) = level {
+            if !info.is_empty() {
+                let _ = write!(info, " data-l=\"{}\"", if l.val("numFmt") == Some("bullet") { "bullet" } else { "number" });
+            }
             body += &self.marker(key, levels, l, lvl, mark_pr, &rp, hang, gone);
         }
         body += &self.pending.take();
@@ -482,12 +520,16 @@ impl<'a> Doc<'a> {
             None => {}
         }
         if empty {
-            body += "<br>";
+            body += &match self.seat.get() {
+                Some((p, _)) => format!("<br data-o=\"{p},0\">"),
+                None => "<br>".into(),
+            };
         }
+        self.seat.set(outer);
         // 문단 안에 글상자·표가 올 수 있어 <p>를 쓰면 브라우저가 문단을 끊어 버린다.
         self.pkg.size.add(css.len() + head_len);
         let role = outline.map(|l| format!(" role=\"heading\" aria-level=\"{}\"", l + 1.0)).unwrap_or_default();
-        let _ = write!(o, "<div class=\"p{}{}\"{head}{role} style=\"{css}\">{body}</div>", if gone { " gone" } else { "" }, if on("pageBreakBefore") { " break" } else { "" });
+        let _ = write!(o, "<div class=\"p{}{}\"{head}{role}{info} style=\"{css}\">{body}</div>", if gone { " gone" } else { "" }, if on("pageBreakBefore") { " break" } else { "" });
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -595,24 +637,29 @@ impl<'a> Doc<'a> {
                 }
                 "bookmarkStart" | "commentRangeStart" | "commentRangeEnd" => self.spot(k, o),
                 "fldSimple" => match k.a("instr").filter(|i| field_kind(i).is_some()) {
-                    Some(i) => *o += &fld.span(i),
+                    Some(i) => *o += &self.solid(fld.span(i)),
                     None => self.inline(&k.kids, at, base, fld, o),
                 },
                 "sdt" => self.inline(k.c("sdtContent").map_or(&[], |c| &c.kids), at, base, fld, o),
                 "ins" | "del" | "moveFrom" | "moveTo" => self.marked(k, o, |o| self.inline(&k.kids, at, base, fld, o)),
                 "smartTag" | "customXml" | "dir" | "bdo" => self.inline(&k.kids, at, base, fld, o),
                 "oMath" => {
-                    let _ = write!(o, "<math>{}</math>", math(k));
+                    *o += &self.solid(format!("<math>{}</math>", math(k)));
                 }
                 "oMathPara" => {
-                    for m in k.cs("oMath") {
-                        let _ = write!(o, "<math display=\"block\">{}</math>", math(m));
-                    }
+                    *o += &self.solid(k.cs("oMath").map(|m| format!("<math display=\"block\">{}</math>", math(m))).collect());
                 }
                 _ => {}
             }
             self.pkg.size.add(o.len() - from);
         }
+    }
+
+    /// 자리 하나를 통째로 차지하는 것
+    fn solid(&self, html: String) -> String {
+        let Some((p, n)) = self.seat.get() else { return html };
+        self.seat.set(Some((p, n + 1)));
+        if html.is_empty() { html } else { format!("<span data-o=\"{p},{n},1\">{html}</span>") }
     }
 
     /// 넣거나 지운 내용을 감싼다.
@@ -676,14 +723,21 @@ impl<'a> Doc<'a> {
         let mut chain: Vec<&El> = r.c("rPr").into_iter().collect();
         chain.extend(self.chain(r.val("rPr/rStyle")).iter().filter_map(|s| s.c("rPr")));
         chain.extend(base);
+        let seat = self.seat.get();
+        let size: u32 = r.kids.iter().map(atoms).sum();
+        self.seat.set(seat.map(|(p, n)| (p, n + size)));
         if first(&chain, "vanish").is_some_and(El::on) {
             return;
         }
         let mut t = String::new();
+        // 자리를 새로 적어야 하는 곳: (`t`에서의 위치, `data-o`)
+        let mut cuts: Vec<(usize, String)> = vec![];
+        let (mut n, mut next) = (seat.map_or(0, |s| s.1), None);
         for k in &r.kids {
             if self.pkg.size.full(t.len()) {
                 break;
             }
+            let from = t.len();
             // 필드 명령(instrText)은 숨기고 결과만 보여준다.
             match k.name.as_str() {
                 "fldChar" => match k.a("fldCharType") {
@@ -751,15 +805,43 @@ impl<'a> Doc<'a> {
                         self.inline(k.c(n).map_or(&[], |c| &c.kids), at, base, &mut Field::default(), &mut s);
                         s
                     };
+                    let was = self.seat.take();
                     let _ = write!(t, "<ruby>{}<rt>{}</rt></ruby>", part("rubyBase"), part("rt"));
+                    self.seat.set(was);
                 }
                 _ => {}
+            }
+            if let Some((p, _)) = seat {
+                let has = atoms(k);
+                // 화면의 글자 하나가 자리 하나와 맞는 것
+                let even = match k.name.as_str() {
+                    "t" | "delText" => !k.text.contains(char::is_control),
+                    "br" => !matches!(k.a("type"), Some("page" | "column")),
+                    n => matches!(n, "tab" | "ptab" | "cr" | "noBreakHyphen" | "softHyphen" | "sym"),
+                };
+                if t.len() > from {
+                    if !even {
+                        cuts.push((from, format!("{p},{n},{has}")));
+                    } else if next != Some(n) {
+                        cuts.push((from, format!("{p},{n}")));
+                    }
+                    next = even.then_some(n + has);
+                }
+                n += has;
             }
         }
         if !t.is_empty() {
             let link = fld.link().map(|(out, to)| if out { to } else { format!("#{}", self.anchor(&to)) });
             let (a, z) = link.map_or(Default::default(), |h| (format!("<a href=\"{}\">", esc(&h)), "</a>"));
-            let _ = write!(o, "{a}<span style=\"{}\">{t}</span>{z}", self.run_css(&chain));
+            let css = self.run_css(&chain);
+            *o += &a;
+            if cuts.is_empty() {
+                let _ = write!(o, "<span style=\"{css}\">{t}</span>");
+            }
+            for (i, (at, seat)) in cuts.iter().enumerate() {
+                let _ = write!(o, "<span data-o=\"{seat}\" style=\"{css}\">{}</span>", &t[*at..cuts.get(i + 1).map_or(t.len(), |c| c.0)]);
+            }
+            *o += z;
         }
     }
 
@@ -1331,7 +1413,7 @@ mod tests {
             put(&format!("w/{n}"), t);
             put(&format!("w/_rels/{n}.rels"), &rels);
         }
-        open(&Package::open(1, z.finish().unwrap().into_inner()).unwrap())
+        open(&Package::open(1, z.finish().unwrap().into_inner()).unwrap(), false)
     }
 
     #[test]
@@ -1429,7 +1511,7 @@ mod tests {
 
     fn sample() -> Value {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/samples/검토.docx");
-        open(&Package::open(1, std::fs::read(path).unwrap()).unwrap()).unwrap()
+        open(&Package::open(1, std::fs::read(path).unwrap()).unwrap(), false).unwrap()
     }
 
     #[test]

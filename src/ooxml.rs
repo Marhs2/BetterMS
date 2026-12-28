@@ -219,7 +219,7 @@ pub struct Package {
     /// 이미지 주소 `/m/{id}/…` 에 쓰는 문서 번호.
     pub id: u32,
     pub size: Size,
-    zip: Mutex<zip::ZipArchive<Cursor<Vec<u8>>>>,
+    zip: Mutex<zip::ZipArchive<Cursor<std::sync::Arc<[u8]>>>>,
     /// 고친 파트. 원본보다 먼저 읽는다. 비었으면 지운 파트다.
     pub parts: HashMap<String, String>,
 }
@@ -233,7 +233,7 @@ pub type Rels = HashMap<String, Rel>;
 
 impl Package {
     pub fn open(id: u32, bytes: Vec<u8>) -> Res<Package> {
-        let zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| "파일이 손상되어 열 수 없습니다.")?;
+        let zip = zip::ZipArchive::new(Cursor::new(bytes.into())).map_err(|_| "파일이 손상되어 열 수 없습니다.")?;
         Ok(Package { id, size: Size::default(), zip: Mutex::new(zip), parts: HashMap::new() })
     }
 
@@ -245,6 +245,13 @@ impl Package {
         let mut out = Vec::new();
         zip.by_name(path).ok()?.take(MAX_PART).read_to_end(&mut out).ok()?;
         Some(out)
+    }
+
+    /// 파일에 있던 글. 고친 것은 보지 않는다.
+    pub fn original(&self, path: &str) -> Option<String> {
+        let mut s = self.snap();
+        s.parts.clear();
+        s.text(path)
     }
 
     /// 들어 있는 파트의 이름들
@@ -328,6 +335,30 @@ impl Package {
             std::io::Write::write_all(&mut out, t.as_bytes()).map_err(|e| e.to_string())?;
         }
         Ok(out.finish().map_err(fail)?.into_inner())
+    }
+
+    /// `pack`한 뒤 다시 열어 본다. 망가진 파일로 원본을 덮지 않는다.
+    pub fn sure(&self, new: &HashMap<String, String>, drop: &[String]) -> Res<Vec<u8>> {
+        let out = self.pack(new, drop)?;
+        let again = Package::open(0, out.clone())?;
+        for path in self.parts.iter().filter(|p| !p.1.is_empty()).map(|p| p.0).chain(new.keys()) {
+            let t = again.text(path).ok_or("만든 파일을 다시 읽지 못해 저장하지 않았습니다.")?;
+            let mut rd = quick_xml::Reader::from_str(&t);
+            loop {
+                match rd.read_event() {
+                    Ok(Event::Eof) => break,
+                    Ok(_) => {}
+                    Err(e) => return Err(format!("만든 파일에 잘못이 있어 저장하지 않았습니다: {e}")),
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// 지금 모습 그대로의 것. 이것을 읽는 동안에도 원래 것을 고칠 수 있다.
+    pub fn snap(&self) -> Package {
+        let zip = self.zip.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        Package { id: self.id, size: Size::default(), zip: Mutex::new(zip), parts: self.parts.clone() }
     }
 
     /// 패키지의 본문 파트 경로 (`word/document.xml` 등).

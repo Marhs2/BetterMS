@@ -13,6 +13,7 @@ mod numfmt;
 mod ole;
 mod ooxml;
 mod pptx;
+mod raw;
 mod text;
 mod xlsx;
 
@@ -37,6 +38,7 @@ pub fn entry(raw: &str, plain: bool) -> Cow<'_, str> {
 
 enum Doc {
     Pack(Package),
+    Word(Box<RwLock<docx::Word>>),
     Book(Box<RwLock<xlsx::Book>>),
     Hwp(hwp5::Media),
     /// CSV. 화면이 시트를 달라고 할 때 디스크에서 읽어 JSON으로 바꾼다.
@@ -122,12 +124,14 @@ pub fn handle(path: &str, body: &[u8]) -> Reply {
     match path {
         "/api/open" => api(body, |v| open(&v).map(|v| v.to_string())),
         "/api/sheet" => api(body, sheet),
-        "/api/edit" => api(body, |v| on_book(&v, |b| b.edit(&v), |t| t.edit(&v))),
-        "/api/undo" => api(body, |v| on_book(&v, |b| b.turn(v["again"] == true), |t| t.turn(v["again"] == true))),
+        "/api/edit" => api(body, |v| on_doc(&v, |b| b.edit(&v), |t| t.edit(&v), |w| w.edit(&v))),
+        "/api/undo" => api(body, |v| on_doc(&v, |b| b.turn(v["again"] == true), |t| t.turn(v["again"] == true), |w| w.turn(v["again"] == true))),
+        "/api/pages" => api(body, pages),
         "/api/save" => api(body, |v| {
             let book = |b: &mut xlsx::Book| { let o = save(&v, || b.bytes().map(Ok))?; if !o["stamp"].is_null() { b.saved() } Ok(o) };
             let table = |t: &mut xlsx::Table| { let o = save(&v, || t.bytes(v["utf8"] == true))?; if !o["stamp"].is_null() { t.saved(Path::new(v["path"].as_str().unwrap_or(""))) } Ok(o) };
-            on_book(&v, book, table)
+            let word = |w: &mut docx::Word| { let o = save(&v, || w.bytes().map(Ok))?; if !o["stamp"].is_null() { w.saved() } Ok(o) };
+            on_doc(&v, book, table, word)
         }),
         "/api/more" => api(body, |v| match store().docs.get(&(v["id"].as_u64().unwrap_or(0) as u32)).cloned().as_deref() {
             Some(Doc::Text(t)) => t.more().map(|s| json!(s).to_string()),
@@ -201,6 +205,7 @@ fn media(path: &str) -> Option<Reply> {
             Some(Reply { csp: CSP_MEDIA, ..reply(mime, std::fs::read(p).ok()?) })
         }
         Doc::Pack(p) => part_of(part, |f| p.read(f)),
+        Doc::Word(w) => part_of(part, |f| read(w).pkg.read(f)),
         Doc::Book(b) => part_of(part, |f| read(b).pkg.read(f)),
         Doc::Hwp(m) => part_of(part, |f| m.read(f)),
         Doc::Table(_) => None,
@@ -254,16 +259,17 @@ fn film_mime(ext: &str) -> Option<&'static str> {
 }
 
 /// 고치다가 멈춘 적이 있어도 파일 내용은 다 고친 뒤에 한꺼번에 바꾸므로 읽을 수 있다.
-fn read(b: &RwLock<xlsx::Book>) -> RwLockReadGuard<'_, xlsx::Book> {
+fn read<T>(b: &RwLock<T>) -> RwLockReadGuard<'_, T> {
     b.read().unwrap_or_else(|e| e.into_inner())
 }
 
 /// 고칠 수 있는 문서에 일을 시킨다.
-fn on_book(v: &Value, book: impl FnOnce(&mut xlsx::Book) -> Res<Value>, table: impl FnOnce(&mut xlsx::Table) -> Res<Value>) -> Res<String> {
+fn on_doc(v: &Value, book: impl FnOnce(&mut xlsx::Book) -> Res<Value>, table: impl FnOnce(&mut xlsx::Table) -> Res<Value>, word: impl FnOnce(&mut docx::Word) -> Res<Value>) -> Res<String> {
     let doc = store().docs.get(&(v["id"].as_u64().unwrap_or(0) as u32)).cloned().ok_or("이미 닫힌 문서입니다.")?;
     match &*doc {
         Doc::Book(b) => book(&mut b.write().unwrap_or_else(|e| e.into_inner())),
         Doc::Table(t) => table(&mut t.lock().unwrap_or_else(|e| e.into_inner())),
+        Doc::Word(w) => word(&mut w.write().unwrap_or_else(|e| e.into_inner())),
         _ => Err("아직 고칠 수 없는 형식입니다.".into()),
     }
     .map(|v| v.to_string())
@@ -315,6 +321,14 @@ fn store_file(path: &Path, bytes: &[u8]) -> Res<()> {
     })
 }
 
+/// 고친 뒤의 쪽들. 그리는 동안에도 고칠 수 있게 지금 모습을 떠서 그린다.
+fn pages(v: Value) -> Res<String> {
+    let doc = store().docs.get(&(v["id"].as_u64().unwrap_or(0) as u32)).cloned().ok_or("이미 닫힌 문서입니다.")?;
+    let Doc::Word(w) = &*doc else { return Err("쪽이 없는 문서입니다.".into()) };
+    let now = read(w).pkg.snap();
+    docx::open(&now, true).map(|v| v.to_string())
+}
+
 fn sheet(v: Value) -> Res<String> {
     let doc = store().docs.get(&(v["id"].as_u64().unwrap_or(0) as u32)).cloned().ok_or("이미 닫힌 문서입니다.")?;
     match &*doc {
@@ -364,6 +378,7 @@ fn open(v: &Value) -> Res<Value> {
     match &doc {
         Doc::Pack(p) => o["info"] = json!(info(p)),
         Doc::Book(b) => o["info"] = json!(info(&read(b).pkg)),
+        Doc::Word(w) => o["info"] = json!(info(&read(w).pkg)),
         _ => {}
     }
     o["id"] = json!(id);
@@ -430,9 +445,10 @@ fn load(id: u32, bytes: Vec<u8>, ext: &str, ask: &Value) -> Res<(Doc, Value)> {
     let pack = |bytes: Vec<u8>| Package::open(id, unlock(bytes, ask["password"].as_str())?);
     Ok(match ext {
         "docx" | "docm" | "dotx" => {
+            let sealed = bytes.starts_with(ole::MAGIC);
             let p = pack(bytes)?;
-            let v = docx::open(&p)?;
-            (Doc::Pack(p), v)
+            let v = docx::open(&p, ask["seats"] == true)?;
+            (Doc::Word(Box::new(RwLock::new(docx::Word::new(p, sealed)))), v)
         }
         "pptx" | "pptm" | "ppsx" | "potx" => {
             let p = pack(bytes)?;

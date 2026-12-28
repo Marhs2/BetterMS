@@ -4,12 +4,6 @@ use super::lines::{each, named, notes, reattr, recount, refs, Move, Other};
 use super::look::{kids, merges, piece};
 use super::*;
 
-/// 요소를 감싼 것의 끝에 하나 더한다. 이름 앞에 붙는 것은 감싼 것을 따른다.
-fn append(text: &str, name: &str, attrs: &str) -> Res<String> {
-    let at = text.rfind("</").ok_or(ODD)?;
-    let pre = text[at + 2..].split_once('>').and_then(|t| t.0.split_once(':')).map_or(String::new(), |p| format!("{}:", p.0));
-    Ok(format!("{}<{pre}{name} {attrs}/>{}", &text[..at], &text[at..]))
-}
 fn without(text: String, name: &str, gone: &dyn Fn(&str) -> bool) -> String {
     named(&text, name).iter().fold(text, |t, n| each(&t, n, &mut |el| tag(el, 0).is_none_or(|t| !gone(t.attrs)).then(|| el.into())))
 }
@@ -119,13 +113,8 @@ impl Book {
                 let path = (1..).map(|n| format!("{dir}sheet{n}.xml")).find(|p| !all.contains(p)).unwrap();
                 let rels = self.pkg.text(&rels_path(&main)).ok_or(ODD)?;
                 let kind = rels.find("/worksheet\"").and_then(|b| Some(&rels[rels[..b].rfind('"')? + 1..b + 10])).unwrap_or("http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet");
-                let ids = self.pkg.rels(&main);
-                let rel = (1..).map(|n| format!("rId{n}")).find(|n| !ids.contains_key(n)).unwrap();
-                let base = main.rsplit_once('/').map_or(String::new(), |d| format!("{}/", d.0));
-                let target = path.strip_prefix(&base).map_or_else(|| format!("/{path}"), str::to_string);
-                new.push((rels_path(&main), append(&rels, "Relationship", &format!("Id=\"{rel}\" Type=\"{kind}\" Target=\"{}\"", esc(&target)))?));
-                let types = self.pkg.text("[Content_Types].xml").ok_or(ODD)?;
-                new.push(("[Content_Types].xml".into(), append(&types, "Override", &format!("PartName=\"/{}\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"", esc(&path)))?));
+                let (rel, more) = linked(&self.pkg, &main, &path, kind, "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml")?;
+                new.extend(more);
                 let ns = wb.find("<workbook").and_then(|a| attr(tag(&wb, a)?.attrs, "xmlns")).unwrap_or("http://schemas.openxmlformats.org/spreadsheetml/2006/main");
                 // 새 시트의 행 높이는 보던 시트를 따른다.
                 let near = self.text(i)?;
