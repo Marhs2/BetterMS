@@ -1,5 +1,6 @@
 //! BetterMS 문서 엔진. 창과 무관하게 `handle` 하나로 요청을 받아 응답을 돌려준다.
 
+mod blank;
 mod calc;
 mod chart;
 mod crypt;
@@ -399,6 +400,7 @@ fn open(v: &Value) -> Res<Value> {
             (Doc::Table(Mutex::new(xlsx::Table::new(src.into()))), xlsx::csv_meta(&name))
         }
         // 다 읽고 바로 닫는다. 파일을 잡아 두지 않으므로 다른 프로그램이 계속 저장할 수 있다.
+        _ if v["blank"] == true => load(id, blank::file(&ext)?, &ext, v)?,
         _ => load(id, std::fs::read(src).map_err(why)?, &ext, v)?,
     };
     if from.is_some() {

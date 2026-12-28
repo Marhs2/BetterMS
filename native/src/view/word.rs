@@ -637,6 +637,37 @@ pub(in crate::view) mod tests {
     }
 
     #[gpui::test]
+    fn new_documents_ask_where_to_go(cx: &mut TestAppContext) {
+        cx.set_global(Prefs::default());
+        let dir = std::env::temp_dir().join(format!("betterms-new-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for ext in ["docx", "hwpx", "xlsx", "pptx"] {
+            let (v, cx) = cx.add_window_view(|w, cx| View::new(format!("새 문서.{ext}"), None, false, w, cx));
+            cx.run_until_parked();
+            v.update_in(cx, |v, w, cx| { assert!(v.ready() && v.fresh() && !v.unsaved(cx), "{ext} {:?}", v.fail.as_ref().map(|f| f.text.clone())); v.focus.focus(w, cx) });
+            if ext == "pptx" { put(&v, [0, 0], cx) }
+            cx.simulate_input("abc");
+            if ext == "xlsx" { keys(cx, "enter") }
+            cx.run_until_parked();
+            assert!(v.read_with(cx, |v, cx| v.unsaved(cx)), "{ext}");
+            // 고르지 않고 닫으면 그대로다.
+            keys(cx, "x");
+            v.update_in(cx, |v, w, cx| v.save(None, w, cx));
+            cx.run_until_parked();
+            cx.simulate_new_path_selection(|_| None);
+            cx.run_until_parked();
+            assert!(v.read_with(cx, |v, cx| v.unsaved(cx) && v.fresh()), "{ext}");
+            let to = dir.join(format!("보고.{ext}"));
+            v.update_in(cx, |v, w, cx| v.save(None, w, cx));
+            cx.run_until_parked();
+            cx.simulate_new_path_selection(|_| Some(to.clone()));
+            cx.run_until_parked();
+            v.read_with(cx, |v, cx| { assert!(!v.unsaved(cx) && !v.fresh() && to.is_file(), "{ext}"); assert_eq!(v.name, format!("보고.{ext}")) });
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
     fn unsaved_text_survives_a_crash(cx: &mut TestAppContext) {
         let dir = std::env::temp_dir().join(format!("betterms-kept-word-{}", std::process::id()));
         cx.set_global(crate::draft::Drafts::at(dir.clone()).unwrap());

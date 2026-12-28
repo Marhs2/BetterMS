@@ -52,6 +52,7 @@ impl Shell {
         if let Some(p) = self.pair.take() { self.prior = Some(p.other.entity_id()); return self.show(self.at, window, cx) }
         let Some(path) = self.now().map(|v| v.read(cx).path.clone()) else { return };
         // 하나뿐이면 같은 문서를 한 번 더 연다.
+        if self.tabs.len() == 1 && self.tabs[0].read(cx).fresh() { return self.say(Note::new("split", "새 문서는 저장한 뒤에 나란히 볼 수 있습니다"), cx) }
         let d = self.mate().unwrap_or_else(|| { let v = self.add(path, window, cx); self.tabs.push(v.clone()); v });
         self.beside(d, false, window, cx);
     }

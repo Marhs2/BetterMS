@@ -59,7 +59,7 @@ fn read(path: &str, from: Option<&Path>, pass: Option<String>, tab: &str, ask: &
     #[derive(serde::Deserialize)]
     struct Head { id: u64, kind: Option<String>, r#type: String, #[serde(default)] torn: bool }
     let mut v = serde_json::to_value(ask).map_err(|e| e.to_string())?;
-    (v["path"], v["from"], v["password"], v["seats"]) = (path.into(), serde_json::json!(from), pass.into(), true.into());
+    (v["path"], v["from"], v["password"], v["seats"], v["blank"]) = (path.into(), serde_json::json!(from), pass.into(), true.into(), (from.is_none() && new_path(path)).into());
     let body = sheet::ask("/api/open", v)?;
     let h: Head = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
     let about = serde_json::from_slice(&body).unwrap_or_default();
@@ -249,6 +249,8 @@ pub fn number(n: f64) -> String {
 }
 
 /// 파일 이름과 종류
+/// 아직 파일이 없는 새 문서의 이름인지. 연 파일은 늘 온전한 경로로 적는다.
+fn new_path(path: &str) -> bool { !Path::new(path).is_absolute() }
 pub fn name_of(path: &str) -> (String, &'static str) {
     let p = std::path::Path::new(path);
     let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
@@ -306,6 +308,8 @@ impl View {
         self.went();
         cx.notify();
     }
+    /// 한 번도 저장하지 않은 새 문서인지
+    pub fn fresh(&self) -> bool { new_path(&self.path) }
     pub fn ready(&self) -> bool { self.sheet.is_some() || self.pages.is_some() }
 
     /// 다음에 열 때 돌아올 자리. 정리한 모양이나 끝부분에서 보던 자리는 파일을 처음 연 모습에서는 맞지 않는다.
@@ -533,6 +537,8 @@ impl View {
                         s.landed_again(fit, cx);
                         if std::mem::take(&mut s.leap) || end { s.scroll_to([0.0, f64::MAX]); s.scroll = s.goal }
                         if std::mem::take(&mut s.told) { cx.emit(Say::Note(Note::new("reload", format!("{}: 바뀐 내용을 불러왔습니다", s.name)))) }
+                        // 새 문서는 바로 쓸 수 있게 한다.
+                        if s.fresh() && !again && s.pages.as_ref().is_some_and(|d| !d.deck) { s.set_caret([[0, 0]; 2], false, cx) }
                         cx.emit(Say::Ready);
                     }
                     Err(e) if again => { s.edit.moving = false; cx.emit(Say::Note(Note::new("reload", format!("{}: {}", s.name, if e.starts_with("암호") { "암호가 걸린 문서입니다. 탭을 닫고 다시 열어 주세요." } else { &e })))) }
@@ -940,7 +946,7 @@ impl View {
             Cmd::new("인쇄 또는 PDF로 저장", "Ctrl+P", act(me, |s, _, cx| s.print(false, 0, cx))).of("파일").off(!on),
             Cmd::new("찾기", "Ctrl+F", act(me, |s, w, cx| s.open_find(w, cx))).of("이동").off(!on || s.photo().is_some()),
             // 맥에서 ⌘H는 앱을 숨기는 키다.
-            Cmd::new("찾아 바꾸기", if MAC { "Ctrl+Shift+H" } else { "Ctrl+H" }, act(me, |s, w, cx| s.open_swap(w, cx))).of("편집").off(!s.can_swap()),
+            Cmd::new("찾아 바꾸기", if MAC { "Ctrl+Shift+H" } else { "Ctrl+H" }, act(me, |s, w, cx| s.open_swap(w, cx))).of("고치기").off(!s.can_swap()),
             Cmd::new("다음 결과", "F3", act(me, |s, w, cx| if s.find.is_some() { s.go_hit(1, cx) } else { s.open_find(w, cx) })).of("이동").off(!on),
             Cmd::new("이전 결과", "Shift+F3", act(me, |s, w, cx| if s.find.is_some() { s.go_hit(-1, cx) } else { s.open_find(w, cx) })).of("이동").off(!on),
             Cmd::new("확대", "Ctrl+= Ctrl++ Ctrl+Shift+= Ctrl+Shift++", zoom(1.1)).of("보기").off(!on),

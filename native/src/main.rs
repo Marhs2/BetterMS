@@ -102,7 +102,7 @@ impl Shell {
         });
         Shell::watch(window, cx);
         let home = cx.new(|cx| Home::new(dark, cx));
-        cx.subscribe_in(&home, window, |s, _, e, w, cx| match e { Go::Open(p) => s.open(p.clone(), w, cx), Go::Pick => s.pick(w, cx) }).detach();
+        cx.subscribe_in(&home, window, |s, _, e, w, cx| match e { Go::Open(p) => s.open(p.clone(), w, cx), Go::Pick => s.pick(w, cx), Go::New(ext) => s.make(ext, w, cx) }).detach();
         let mut s = Shell { dark, tabs: vec![], at: None, closed: vec![], home, bar: ScrollHandle::new(), glide: 0.0, last: Instant::now(), over: false, veil: Veil::None, note: None, turn: 0, side: None, watch: HashMap::new(), going: Task::ready(()), play: None, pair: None, cut: 0.5, together: false, prior: None };
         let paths = if paths.is_empty() && cx.global::<Prefs>().restore { s.home.read(cx).again().to_vec() } else { paths };
         if paths.is_empty() { s.show(None, window, cx) } else { s.open(paths, window, cx) }
@@ -165,7 +165,7 @@ impl Shell {
     fn add_as(&self, path: String, from: Option<Draft>, back: Option<recent::Place>, window: &mut Window, cx: &mut Context<Self>) -> Entity<View> {
         let v = cx.new(|cx| View::with(path, from, back, self.dark, window, cx));
         cx.subscribe_in(&v, window, |s, v, e: &Say, w, cx| match e {
-            Say::Ready => { let v = v.read(cx); let (p, peek) = (v.path.clone(), v.peek); if !peek { s.home.update(cx, |h, _| h.remember(&p)); s.keep(cx) } s.replay(w, cx); cx.notify() }
+            Say::Ready => { let v = v.read(cx); let (p, pass) = (v.path.clone(), v.peek || v.fresh()); if !pass { s.home.update(cx, |h, _| h.remember(&p)); s.keep(cx) } s.replay(w, cx); cx.notify() }
             Say::Menu(at, l) => s.doc_menu(l.clone(), *at, w, cx),
             Say::List(at, l) => s.menu(l.clone(), *at, w, cx),
             Say::Near(by) => s.flip(v, *by, w, cx),
@@ -185,7 +185,8 @@ impl Shell {
     fn open(&mut self, paths: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
         let mut at = self.at;
         for p in paths {
-            let p = std::path::absolute(&p).map_or(p, |a| a.to_string_lossy().into_owned());
+            // 새 문서는 경로가 없어 이름으로 찾는다.
+            let p = if self.tabs.iter().any(|v| v.read(cx).path == p) { p } else { std::path::absolute(&p).map_or(p, |a| a.to_string_lossy().into_owned()) };
             at = Some(match self.tabs.iter().position(|v| v.read(cx).path == p) {
                 // 미리 보던 것을 다시 열면 보통 탭이 된다.
                 Some(i) => { if self.tabs[i].read(cx).peek { self.tabs[i].update(cx, |v, _| v.peek = false); self.home.update(cx, |h, _| h.remember(&p)) } i }
@@ -196,8 +197,16 @@ impl Shell {
         self.show(at, window, cx);
     }
 
+    /// 빈 문서를 새 탭에 연다. 저장할 때 어디에 둘지 묻는다.
+    fn make(&mut self, ext: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let name = (1..).map(|n| if n == 1 { format!("새 문서.{ext}") } else { format!("새 문서 {n}.{ext}") }).find(|p| self.tabs.iter().all(|v| v.read(cx).path != *p)).unwrap();
+        let v = self.add(name, window, cx);
+        self.tabs.push(v);
+        self.show(Some(self.tabs.len() - 1), window, cx);
+    }
+
     fn keep(&self, cx: &mut Context<Self>) {
-        let open = self.tabs.iter().filter(|v| !v.read(cx).peek).map(|v| v.read(cx).path.clone()).collect();
+        let open = self.tabs.iter().map(|v| v.read(cx)).filter(|v| !v.peek && !v.fresh()).map(|v| v.path.clone()).collect();
         self.home.update(cx, |h, _| h.keep(open));
     }
 
@@ -234,7 +243,7 @@ impl Shell {
         let v = self.tabs.remove(i);
         v.read(cx).rest(window);
         if let Some(at) = v.read(cx).place() { let p = v.read(cx).path.clone(); self.watch.remove(&p); self.home.update(cx, |h, _| h.mark(vec![(p, at)])) }
-        self.closed.push((v.read(cx).path.clone(), i));
+        if !v.read(cx).fresh() { self.closed.push((v.read(cx).path.clone(), i)) }
         self.keep(cx);
         match self.at {
             // 닫은 탭의 오른쪽 탭을, 없으면 왼쪽 탭을 본다.
@@ -325,7 +334,7 @@ impl Shell {
         div().flex().flex_none().items_end().h(px(44.0)).bg(rgba(t.bar))
             .child(button(t, "home", "BetterMS").mb(px(8.0)).ml(px(6.0 + lead)).mr(px(4.0)).font_weight(FontWeight::BOLD).text_color(rgba(t.ink)).on_click(cx.listener(|s, _, w, cx| s.show(None, w, cx))))
             .child(div().id("tabs").relative().flex().min_w_0().h(px(38.0)).overflow_x_scroll().track_scroll(&self.bar).child(under).children(tabs))
-            .child(button(t, "add", "").aria_label("파일 열기").mb(px(8.0)).mx(px(4.0)).child(icon::line("plus", t.ink, 16.0)).on_click(cx.listener(|s, _, w, cx| s.pick(w, cx))))
+            .child(button(t, "add", "").aria_label("열기와 새 문서").mb(px(8.0)).mx(px(4.0)).child(icon::line("plus", t.ink, 16.0)).on_click(cx.listener(|s, e: &gpui::ClickEvent, w, cx| s.add_menu(e.position(), w, cx))))
             .child(div().flex_1().h_full().window_control_area(WindowControlArea::Drag).when(MAC, |d| d.on_mouse_down(MouseButton::Left, |e, w, _| if e.click_count == 2 { w.titlebar_double_click() } else { w.start_window_move() })))
             .children(self.at.map(|_| button(t, "split", "").aria_label("나란히 보기").mb(px(8.0)).when(self.two(), |d| d.bg(rgba(t.ink & !0xff | 0x17))).child(icon::line("split", t.ink, 16.0)).on_click(cx.listener(|s, _, w, cx| s.split(w, cx))).on_mouse_down(MouseButton::Right, cx.listener(|s, e, w, cx| s.pair_menu(e, w, cx)))))
             .child(button(t, "seek", "").aria_label("검색").mb(px(8.0)).mx(px(4.0)).child(icon::line("find", t.ink, 16.0)).on_click(cx.listener(|s, _, w, cx| s.palette(w, cx))))

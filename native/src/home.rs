@@ -11,7 +11,9 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-pub enum Go { Open(Vec<String>), Pick }
+pub enum Go { Open(Vec<String>), Pick, /** 이 확장자의 새 문서 */ New(&'static str) }
+/// 새로 만들 수 있는 것: (확장자, 그림, 이름)
+pub const NEW: [(&str, &str, &str); 4] = [("docx", "docx", "Word"), ("xlsx", "xlsx", "Excel"), ("pptx", "pptx", "PowerPoint"), ("hwpx", "hwp", "한글")];
 impl EventEmitter<Go> for Home {}
 
 pub struct Home {
@@ -152,17 +154,18 @@ impl Home {
                 .child(div().min_w_0().child(div().font_weight(FontWeight::SEMIBOLD).child(format!("지난번 문서 {}개 다시 열기", names.len()))).child(div().truncate().text_size(px(12.5 * k)).text_color(rgba(t.ink2)).child(names.iter().map(|n| n.0.as_str()).collect::<Vec<_>>().join(", "))))
                 .on_click(cx.listener(|s, _, _, cx| cx.emit(Go::Open(s.again.clone()))))
         });
-        div().flex().flex_none().flex_col().items_center().gap(px(22.0)).when(!first, |s| s.w(px(340.0 * k))).child(drop.when(!first, |s| s.w_full())).children(again)
+        let make = div().flex().flex_col().items_center().gap(px(6.0)).child(div().text_size(px(12.5 * k)).text_color(rgba(t.ink2)).child("새로 만들기"))
+            .child(div().flex().gap(px(4.0)).children(NEW.map(|(ext, kind, name)| div().id(ext).flex().flex_col().items_center().gap(px(6.0)).w(px(80.0 * k)).py(px(9.0)).rounded(px(12.0)).hover(|s| s.bg(rgba(t.surface & !0xff | 0xb8))).role(gpui::Role::Button).aria_label(format!("새 {name} 문서"))
+                .child(icon::file(kind, 24.0 * k)).child(div().text_size(px(12.5 * k)).font_weight(FontWeight::MEDIUM).child(name)).on_click(cx.listener(move |_, _, _, cx| cx.emit(Go::New(ext)))))));
+        div().flex().flex_none().flex_col().items_center().gap(px(22.0)).when(!first, |s| s.w(px(340.0 * k))).child(drop.when(!first, |s| s.w_full())).child(make).children(again)
     }
 
     /// 처음 쓰는 사람에게는 목록 대신 무엇을 열 수 있고 무엇을 하지 않는지 말한다.
     fn intro(&self, k: f32, t: Theme) -> Div {
-        let kinds = [("docx", "Word"), ("xlsx", "Excel"), ("pptx", "PowerPoint"), ("hwp", "한글"), ("pdf", "PDF"), ("xlsx", "CSV")].map(|(k, n)| div().flex().items_center().gap(px(8.0)).font_weight(FontWeight::MEDIUM).child(icon::file(k, 17.0)).child(n));
-        let words = [("엑셀은 고칠 수도 있음", "저장하기 전에는 원본이 그대로입니다"), ("파일을 잠그지 않음", "보는 동안에도 다른 프로그램에서 저장할 수 있습니다"), ("밖으로 보내지 않음", "문서는 이 PC 안에서만 읽습니다"), ("광고 없음", "로그인도 필요 없습니다")]
+        let words = [("열어서 바로 고침", "저장하기 전에는 원본이 그대로입니다"), ("파일을 잠그지 않음", "보는 동안에도 다른 프로그램에서 저장할 수 있습니다"), ("밖으로 보내지 않음", "문서는 이 PC 안에서만 읽습니다"), ("광고 없음", "로그인도 필요 없습니다")]
             .map(|(a, b)| div().flex_1().min_w_0().child(div().font_weight(FontWeight::SEMIBOLD).child(a)).child(div().mt(px(2.0)).text_size(px(13.0 * k)).text_color(rgba(t.ink2)).child(b)));
         div().flex().flex_col().items_center().gap(px(24.0 * k)).w(px(760.0 * k)).max_w_full()
-            .child(div().flex().flex_wrap().justify_center().gap_x(px(26.0)).gap_y(px(12.0)).children(kinds))
-            .child(div().text_size(px(13.0 * k)).text_color(rgba(t.ink2)).child("옛 형식(.doc, .xls, .ppt)은 Office에서 새 형식으로 저장한 뒤 열 수 있습니다"))
+            .child(div().text_size(px(13.0 * k)).text_color(rgba(t.ink2)).child("PDF, CSV, 텍스트, 그림도 열 수 있습니다. 옛 형식(.doc, .xls, .ppt)은 Office에서 새 형식으로 저장한 뒤 여세요."))
             .child(div().flex().w_full().gap(px(22.0)).pt(px(24.0)).border_t_1().border_color(rgba(t.line)).children(words))
     }
 

@@ -162,6 +162,12 @@ fn name(a: [u32; 2], b: [u32; 2]) -> String {
     if a == b { p } else { format!("{p}:{q}") }
 }
 
+/// 새 문서를 처음 저장할 때 보일 폴더
+fn papers() -> std::path::PathBuf {
+    let home = std::path::PathBuf::from(std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap_or_default());
+    Some(home.join("Documents")).filter(|d| d.is_dir()).unwrap_or(home)
+}
+
 impl View {
     fn penned(&mut self, cx: &mut Context<Self>) {
         if self.is_word() { return self.typed(cx) }
@@ -424,6 +430,7 @@ impl View {
         self.commit(window, cx);
         self.stop_pen(cx);
         self.flush(window, cx);
+        if self.fresh() { return self.save_as(then, window, cx) }
         if !self.unsaved(cx) { return match then { Some(f) => window.defer(cx, move |w, cx| f(w, cx)), None => cx.emit(note("바뀐 것이 없습니다")) } }
         self.store(self.path.clone(), false, false, then, window, cx);
     }
@@ -436,7 +443,8 @@ impl View {
         self.stop_pen(cx);
         self.flush(window, cx);
         let old = Path::new(&self.path).to_path_buf();
-        let ask = cx.prompt_for_new_path(old.parent().unwrap_or(Path::new("")), Some(&self.name));
+        let dir = if self.fresh() { papers() } else { old.parent().unwrap_or(Path::new("")).into() };
+        let ask = cx.prompt_for_new_path(&dir, Some(&self.name));
         cx.spawn_in(window, async move |me, cx| {
             let Ok(Ok(Some(mut p))) = ask.await else { return };
             let _ = me.update_in(cx, |s, w, cx| {

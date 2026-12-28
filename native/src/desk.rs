@@ -5,6 +5,7 @@ use crate::Play;
 use crate::cmd::{act, combo, Act, Cmd, Note, MAC};
 use crate::folder::{self, Folder, Pick};
 use crate::grid::{theme, Theme};
+use crate::home::NEW;
 use crate::over::{Done, Entry, Held, Kind, Menu, Panel};
 use crate::prefs::{self, Prefs};
 use crate::view::{button, name_of, View};
@@ -39,12 +40,13 @@ impl Shell {
     /// 지금 쓸 수 있는 모든 명령
     pub fn commands(&self, cx: &Context<Self>) -> Vec<Cmd> {
         let (me, n, on) = (cx.entity(), self.tabs.len(), self.at.is_some());
+        let new = self.now().is_some_and(|v| v.read(cx).fresh());
         let turn = |d: usize| act(&me, move |s: &mut Shell, w, cx| { let n = s.tabs.len(); if n > 0 { let i = match s.at { Some(i) => i + d.min(n + 1), None => if d == 1 { 0 } else { n - 1 } }; s.show(Some(if d == 1 { i % n } else { (i + n - 1) % n }), w, cx) } });
         let mut l = vec![
             Cmd::new("파일 열기", "Ctrl+O", act(&me, |s, w, cx| s.pick(w, cx))).of("파일"),
-            Cmd::new("같은 폴더의 파일", "Ctrl+Shift+E", act(&me, |s, w, cx| s.folder(w, cx))).of("파일").off(!on).on(self.side.is_some()),
-            Cmd::new("같은 폴더의 다음 파일", "Alt+PageDown", act(&me, |s, w, cx| s.neighbor(1, w, cx))).of("파일").off(!on),
-            Cmd::new("같은 폴더의 이전 파일", "Alt+PageUp", act(&me, |s, w, cx| s.neighbor(-1, w, cx))).of("파일").off(!on),
+            Cmd::new("같은 폴더의 파일", "Ctrl+Shift+E", act(&me, |s, w, cx| s.folder(w, cx))).of("파일").off(!on || new).on(self.side.is_some()),
+            Cmd::new("같은 폴더의 다음 파일", "Alt+PageDown", act(&me, |s, w, cx| s.neighbor(1, w, cx))).of("파일").off(!on || new),
+            Cmd::new("같은 폴더의 이전 파일", "Alt+PageUp", act(&me, |s, w, cx| s.neighbor(-1, w, cx))).of("파일").off(!on || new),
             Cmd::new("다시 불러오기", "Ctrl+R", act(&me, |s, w, cx| if let Some(v) = s.now().cloned() { s.reload(&v, w, cx) })).of("파일").off(!on),
             Cmd::new("문서 정보", "Ctrl+I", act(&me, |s, w, cx| if let Some(i) = s.at { s.info(i, w, cx) })).of("파일").off(!on),
             Cmd::new("탭 닫기", "Ctrl+W Ctrl+F4", act(&me, |s, w, cx| if let Some(i) = s.at { s.close(i, w, cx) })).of("탭").off(!on),
@@ -55,6 +57,9 @@ impl Shell {
             Cmd::new("전체 화면", if MAC { "^+Ctrl+F F11" } else { "F11" }, Rc::new(|w, _| w.toggle_fullscreen())).of("보기"),
             Cmd::new("어두운 화면", "", act(&me, |s, _, cx| { let d = !s.dark; prefs::change(cx, |p| p.dark = Some(d)) })).of("보기").on(self.dark),
         ];
+        // 새 문서 단축키는 보고 있는 것과 같은 종류를 만든다.
+        let kind = self.now().map(|v| v.read(cx).kind).filter(|k| NEW.iter().any(|n| n.1 == *k)).unwrap_or("docx");
+        l.splice(1..1, NEW.map(|(ext, k, name)| Cmd { kind: k, ..Cmd::new(format!("새 {name} 문서"), if k == kind { "Ctrl+N" } else { "" }, act(&me, move |s: &mut Shell, w, cx| s.make(ext, w, cx))) }.of("파일")));
         l.extend(self.pair_commands(cx));
         if let Some(v) = self.now() {
             l.extend(v.read(cx).commands(v, cx));
@@ -117,6 +122,13 @@ impl Shell {
         cx.notify();
     }
 
+    /// 더하기 단추의 메뉴
+    pub fn add_menu(&mut self, pos: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let mut l: Vec<Cmd> = self.commands(cx).into_iter().filter(|c| c.group == "파일").take(1 + NEW.len()).collect();
+        l.insert(1, Cmd::line());
+        self.menu(l, pos, window, cx);
+    }
+
     pub fn doc_menu(&mut self, mut items: Vec<Cmd>, pos: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         items.push(Cmd::line());
         items.extend(self.commands(cx).into_iter().filter(|c| (["Ctrl+F", "Ctrl+P"].contains(&c.key) || c.name == "문서 정보") && !c.off));
@@ -128,7 +140,7 @@ impl Shell {
         let (a, b, c, d, e, f) = (v.clone(), v.clone(), v.clone(), v.clone(), v.clone(), v.clone());
         // 메뉴가 떠 있는 동안 탭의 차례가 바뀔 수 있다.
         let find = |s: &Shell, v: &Entity<View>| s.tabs.iter().position(|x| x == v);
-        let [p, q] = [(); 2].map(|_| v.read(cx).path.clone());
+        let ([p, q], new) = ([(); 2].map(|_| v.read(cx).path.clone()), v.read(cx).fresh());
         let items = vec![
             Cmd::new("닫기", "Ctrl+W", act(&me, move |s, w, cx| if let Some(i) = find(s, &a) { s.close(i, w, cx) })),
             Cmd::new("다른 탭 모두 닫기", "", act(&me, move |s, w, cx| { let l = s.tabs.iter().filter(|x| **x != b).cloned().collect(); s.close_all(l, w, cx) })).off(n < 2),
@@ -137,9 +149,9 @@ impl Shell {
             Cmd::new("옆에 나란히 보기", "", act(&me, move |s, w, cx| s.put(e.clone(), w, cx))).off(n < 2),
             Cmd::new("다시 불러오기", "Ctrl+R", act(&me, move |s, w, cx| s.reload(&f, w, cx))),
             Cmd::line(),
-            Cmd::new("폴더에서 보기", "", Rc::new(move |_, cx| os::reveal(&p, cx))),
-            Cmd::new("다른 앱으로 열기", "", Rc::new(move |_, cx| os::launch(&q, cx))),
-            self.copy_path(&v.read(cx).path, cx),
+            Cmd::new("폴더에서 보기", "", Rc::new(move |_, cx| os::reveal(&p, cx))).off(new),
+            Cmd::new("다른 앱으로 열기", "", Rc::new(move |_, cx| os::launch(&q, cx))).off(new),
+            self.copy_path(&v.read(cx).path, cx).off(new),
             Cmd::new("문서 정보", "Ctrl+I", act(&me, move |s, w, cx| if let Some(i) = find(s, &d) { s.info(i, w, cx) })),
         ];
         self.menu(items, pos, window, cx);
@@ -218,12 +230,12 @@ impl Shell {
             file.push(("크기".into(), size(n)));
             if let Ok(t) = jiff::Timestamp::from_millisecond(t as i64) { file.push(("저장한 때".into(), human(t))) }
         }
-        file.push(("위치".into(), std::path::Path::new(&v.path).parent().map_or(String::new(), |p| p.to_string_lossy().into_owned())));
+        file.push(("위치".into(), if v.fresh() { "아직 저장하지 않음".into() } else { std::path::Path::new(&v.path).parent().map_or(String::new(), |p| p.to_string_lossy().into_owned()) }));
         // 문서에 적힌 시각(2026-12-24T03:00:00Z)은 이 컴퓨터의 시각으로 바꿔 보인다.
         let said = v.about.info.iter().map(|(k, v)| (k.clone(), v.parse::<jiff::Timestamp>().map_or(v.clone(), human))).collect();
         let (name, path, a, b) = (v.name.clone(), v.path.clone(), v.path.clone(), v.path.clone());
         let inside = v.facts();
-        let acts = vec![self.copy_path(&path, cx), Cmd::new("폴더에서 보기", "", Rc::new(move |_, cx| os::reveal(&a, cx))), Cmd::new("다른 앱으로 열기", "", Rc::new(move |_, cx| os::launch(&b, cx)))];
+        let acts = if v.fresh() { vec![] } else { vec![self.copy_path(&path, cx), Cmd::new("폴더에서 보기", "", Rc::new(move |_, cx| os::reveal(&a, cx))), Cmd::new("다른 앱으로 열기", "", Rc::new(move |_, cx| os::launch(&b, cx)))] };
         self.panel(Kind::Info(vec![("파일", file), ("내용", inside), ("문서에 적힌 정보", said)], acts), &name, "", window, cx);
     }
 
@@ -330,7 +342,7 @@ impl Shell {
     pub fn watch(window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |me, cx| loop {
             cx.background_executor().timer(Duration::from_millis(1500)).await;
-            let Ok(paths) = me.read_with(cx, |s, cx| s.tabs.iter().map(|v| v.read(cx)).filter(|v| v.ready()).map(|v| v.path.clone()).collect::<std::collections::BTreeSet<_>>()) else { return };
+            let Ok(paths) = me.read_with(cx, |s, cx| s.tabs.iter().map(|v| v.read(cx)).filter(|v| v.ready() && !v.fresh()).map(|v| v.path.clone()).collect::<std::collections::BTreeSet<_>>()) else { return };
             if paths.is_empty() { continue }
             let paths: Vec<_> = paths.into_iter().collect();
             let ask = paths.clone();
