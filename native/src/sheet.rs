@@ -402,6 +402,18 @@ impl Body {
         View { c: (c.c & COL) as u32, s: self.own.binary_search_by_key(&(i as u32), |o| o.0).map_or(c.s as usize, |k| self.own[k].1 as usize), st: c.s as usize, text, raw, num: Some(c.num).filter(|n| !n.is_nan()), mid: c.c & MID != 0, rich: self.rich.binary_search_by_key(&(i as u32), |o| o.0).ok().map(|k| &self.rich[k].1[..]) }
     }
 
+    /// 이 문서가 쓰는 글꼴
+    pub fn fonts(&self) -> Vec<String> {
+        let mut l: Vec<String> = vec![];
+        for f in self.looks.iter().filter_map(|k| k.font.as_ref()) { if l.len() < 8 && !l.contains(f) { l.push(f.clone()) } }
+        l
+    }
+    /// 이 문서가 쓰는 글자색이나 채우기 색 (0xRRGGBB)
+    pub fn dyes(&self, ink: bool) -> Vec<u32> {
+        let mut l: Vec<u32> = vec![];
+        for c in self.looks.iter().filter_map(|k| if ink { k.fg } else { k.bg }).filter(|c| c & 255 == 255).map(|c| c >> 8) { if l.len() < 9 && !l.contains(&c) { l.push(c) } }
+        l
+    }
     pub fn look(&self, s: usize) -> &Look { &self.looks[s.min(self.looks.len() - 1)] }
 }
 

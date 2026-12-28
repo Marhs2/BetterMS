@@ -3,6 +3,9 @@
 use super::*;
 use crate::calc::{self, Model, V};
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::{Read, Write as _};
+
+mod look;
 
 /// (행, 열). 0부터 센다.
 type Pos = (u32, u32);
@@ -33,6 +36,23 @@ struct Step {
     sheet: usize,
     at: [u32; 4],
     cells: Cells,
+    /// 통째로 갈아 끼울 파트. 고친 적이 없던 파트면 None
+    parts: Vec<(String, Option<Packed>)>,
+}
+
+/// 되돌릴 때까지 눌러 둔 글
+struct Packed(Vec<u8>);
+impl Packed {
+    fn new(t: &str) -> Packed {
+        let mut z = flate2::write::DeflateEncoder::new(vec![], flate2::Compression::fast());
+        let _ = z.write_all(t.as_bytes());
+        Packed(z.finish().unwrap_or_default())
+    }
+    fn text(&self) -> Res<String> {
+        let mut o = String::new();
+        flate2::read::DeflateDecoder::new(&self.0[..]).read_to_string(&mut o).map_err(|e| e.to_string())?;
+        Ok(o)
+    }
 }
 
 /// 칸에 넣을 것. `s`가 없으면 칸의 서식을 그대로 둔다.
@@ -375,8 +395,30 @@ impl Book {
         let now = ask["now"].as_f64().unwrap_or(0.0);
         self.unsealed()?;
         self.wake(now)?;
-        let text = self.text(i)?;
         let looks = self.styles.css.len();
+        let done = if ask["look"].is_object() {
+            self.dress_all(i, ask)
+        } else if ask["merge"].is_boolean() {
+            self.merge(i, ask)
+        } else if ask["size"].is_object() {
+            self.sizes(i, &ask["size"])
+        } else {
+            self.fill_in(i, ask, now)
+        };
+        if done.is_err() {
+            // 셈하던 값이 파일과 어긋났을 수 있어 다시 읽게 한다.
+            self.edit.model = None;
+        }
+        let mut o = done?;
+        if self.styles.css.len() != looks {
+            o["css"] = json!(self.styles.css);
+            o["fmts"] = json!(self.styles.alike);
+        }
+        Ok(o)
+    }
+
+    fn fill_in(&mut self, i: usize, ask: &Value, now: f64) -> Res<Value> {
+        let text = self.text(i)?;
         let puts = if let Some(l) = ask["cells"].as_array() {
             self.typed(i, &text, l, now)?
         } else if ask["copy"].is_object() {
@@ -390,17 +432,39 @@ impl Book {
         if puts.len() > MOST {
             return Err("한 번에 고치기에는 칸이 너무 많습니다.".into());
         }
-        let done = self.change(i, &text, puts);
-        if done.is_err() {
-            // 셈하던 값이 파일과 어긋났을 수 있어 다시 읽게 한다.
-            self.edit.model = None;
+        self.change(i, &text, puts)
+    }
+
+    /// 되돌릴 것을 쌓는다.
+    fn push(&mut self, step: Step) {
+        let e = &mut self.edit;
+        e.redo.clear();
+        if e.saved.is_some_and(|s| s > e.undo.len()) {
+            e.saved = None;
         }
-        let mut o = done?;
-        if self.styles.css.len() != looks {
-            o["css"] = json!(self.styles.css);
-            o["fmts"] = json!(self.styles.alike);
+        e.undo.push(step);
+        if e.undo.len() > STEPS {
+            e.undo.remove(0);
+            e.saved = e.saved.and_then(|s| s.checked_sub(1));
         }
-        Ok(o)
+    }
+
+    /// 칸만이 아니라 파트를 크게 바꾸는 일. `f`가 바꾼 파트를 모두 한 번에 되돌릴 수 있게 하고, 잘못되면 없던 일로 한다.
+    fn whole(&mut self, i: usize, at: [u32; 4], f: impl FnOnce(&mut Book) -> Res<()>) -> Res<Value> {
+        let was = self.pkg.parts.clone();
+        let (undo, redo, saved) = (std::mem::take(&mut self.edit.undo), std::mem::take(&mut self.edit.redo), self.edit.saved);
+        let done = f(self);
+        (self.edit.undo, self.edit.redo, self.edit.saved) = (undo, redo, saved);
+        self.edit.model = None;
+        if let Err(e) = done {
+            self.pkg.parts = was;
+            return Err(e);
+        }
+        // 스타일은 뒤에 더하기만 하므로 되돌리지 않는다. 다른 되돌리기가 그 번호를 쓴다.
+        let skip = self.style_part().map(|s| s.0);
+        let parts = self.pkg.parts.iter().filter(|(k, v)| Some(*k) != skip.as_ref() && was.get(*k) != Some(v)).map(|(k, _)| (k.clone(), was.get(k).map(|t| Packed::new(t)))).collect();
+        self.push(Step { sheet: i, at, cells: vec![], parts });
+        Ok(self.state(i, at))
     }
 
     fn unsealed(&self) -> Res<()> {
@@ -493,6 +557,7 @@ impl Book {
             return Ok(());
         }
         let mut m = Model::default();
+        self.edit.masters.clear();
         (m.date1904, m.now) = (self.date1904, now);
         m.sheets = self.sheets.iter().map(|s| s.name.clone()).collect();
         m.names = self.names.iter().filter(|n| !floats(n.1)).map(|(k, v)| (k.clone(), v.clone())).collect();
@@ -655,33 +720,6 @@ impl Book {
         self.new_style(s, set).unwrap_or(s)
     }
 
-    fn new_style(&mut self, s: u32, set: &[(&str, &str)]) -> Option<u32> {
-        let (path, text) = self.style_part()?;
-        let from = text.find("<cellXfs")?;
-        let (open, to) = (tag(&text, from)?, from + text[from..].find("</cellXfs>")?);
-        let (mut i, mut list) = (open.end, vec![]);
-        while let Some(n) = text[i..to].find("<xf") {
-            let t = tag(&text, i + n)?;
-            let end = if t.empty { t.end } else { close(&text, t.end, to, "</xf>").ok()?.1 };
-            list.push(&text[i + n..end]);
-            i = end;
-        }
-        let old = list.get(s as usize)?;
-        let head = tag(old, 0)?.end;
-        let new = set.iter().fold(old[..head].to_string(), |t, (k, v)| with_attr(&t, k, v)) + &old[head..];
-        if let Some(n) = list.iter().position(|x| **x == new) {
-            return Some(n as u32);
-        }
-        // 엑셀의 한도
-        let n = list.len();
-        if n >= 65_000 {
-            return None;
-        }
-        let head = with_attr(&text[from..open.end], "count", &(n + 1).to_string());
-        self.set_styles(path, [&text[..from], &head, &text[open.end..to], &new, &text[to..]].concat())?;
-        Some(n as u32)
-    }
-
     fn style_part(&self) -> Option<(String, String)> {
         let path = rel_of(&self.pkg.rels(&self.pkg.main_part()?), "styles")?.to_string();
         let text = self.pkg.text(&path)?;
@@ -694,13 +732,18 @@ impl Book {
         Some(())
     }
 
-    /// 표시 형식만 바꾼 서식
-    fn formatted(&mut self, s: u32, code: &str) -> u32 {
+    /// 표시 형식의 번호. 없으면 만든다.
+    fn code_id(&mut self, code: &str) -> Option<String> {
         // 보통 날짜는 나라마다 다르게 보이는 기본 형식(14번)으로 적는다.
         let known = ["0", "0.00", "#,##0", "#,##0.00", "0%", "0.00%", "0.00E+00", "yyyy-mm-dd", "h:mm AM/PM", "h:mm:ss AM/PM", "h:mm", "h:mm:ss", "yyyy-mm-dd h:mm", "[h]:mm:ss", "@"];
         let ids = ["1", "2", "3", "4", "9", "10", "11", "14", "18", "19", "20", "21", "22", "46", "49"];
-        let id = known.iter().position(|k| *k == code).map(|i| ids[i].to_string()).or_else(|| self.new_code(code));
-        id.map_or(s, |id| self.restyle(s, &[("numFmtId", &id), ("applyNumberFormat", "1")]))
+        if code == "General" { return Some("0".into()) }
+        known.iter().position(|k| *k == code).map(|i| ids[i].to_string()).or_else(|| self.new_code(code))
+    }
+
+    /// 표시 형식만 바꾼 서식
+    fn formatted(&mut self, s: u32, code: &str) -> u32 {
+        self.code_id(code).map_or(s, |id| self.restyle(s, &[("numFmtId", &id), ("applyNumberFormat", "1")]))
     }
 
     fn new_code(&mut self, code: &str) -> Option<String> {
@@ -842,16 +885,7 @@ impl Book {
         }
         self.pkg.parts.extend(new);
         self.edit.model = Some(m);
-        let e = &mut self.edit;
-        e.redo.clear();
-        if e.saved.is_some_and(|s| s > e.undo.len()) {
-            e.saved = None;
-        }
-        e.undo.push(Step { sheet: i, at, cells: old });
-        if e.undo.len() > STEPS {
-            e.undo.remove(0);
-            e.saved = e.saved.and_then(|s| s.checked_sub(1));
-        }
+        self.push(Step { sheet: i, at, cells: old, parts: vec![] });
         let mut o = self.state(i, at);
         if let Some((_, why)) = done.left.first() {
             o["left"] = json!([done.left.len(), why]);
@@ -882,8 +916,17 @@ impl Book {
             }
             self.edit.model = Some(m);
         }
+        let mut parts = vec![];
+        for (path, text) in &step.parts {
+            let new = text.as_ref().map(Packed::text).transpose()?;
+            let was = match new { Some(t) => self.pkg.parts.insert(path.clone(), t), None => self.pkg.parts.remove(path) };
+            parts.push((path.clone(), was.map(|t| Packed::new(&t))));
+        }
+        if !parts.is_empty() {
+            self.edit.model = None;
+        }
         let to = if again { &mut self.edit.undo } else { &mut self.edit.redo };
-        to.push(Step { cells: old, ..step });
+        to.push(Step { cells: old, parts, ..step });
         Ok(self.state(step.sheet, step.at))
     }
 

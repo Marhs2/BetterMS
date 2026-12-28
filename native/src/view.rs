@@ -7,6 +7,7 @@ mod notes;
 mod player;
 mod read;
 pub mod show;
+mod tools;
 
 use crate::cmd::{act, ctrl, keys, Cmd, Note, MAC};
 use crate::field::Field;
@@ -151,6 +152,8 @@ pub struct View {
     tally: Vec<(&'static str, String)>,
     book: book::Book,
     edit: edit::Edit,
+    /// 서식 도구 줄을 보인다.
+    tools: bool,
     read: read::Read,
     find: Option<Entity<Field>>,
     hunt: hunt::Hunt,
@@ -238,7 +241,7 @@ impl View {
         let book = back.as_ref().map_or_else(Default::default, |b| book::Book::with(b));
         let focus = cx.focus_handle();
         let edit = edit::Edit::new(&focus, cx);
-        let mut v = View { dark, tone: cx.try_global::<Prefs>().map_or(Tone::White, |p| p.tone), focus, edit, path, name, kind, peek: false, lost: false, told: false, share: 1.0, went: None, meta: None, sheet: None, pages: None, player: None, text: [0; 2], shots: Default::default(), tab: 0, wait: false, fail: None, about: About::default(), pass: None, ask: Ask::default(), fit: false, leap: false, reel: None, laying: (Look::default(), Task::ready(())), back, still: false, print: None, zoom: 1.0, scroll: [0.0; 2], goal: [0.0; 2], sel: [0; 4], ring: [0.0; 4], slide: 0.0, last: Instant::now(), drag: Drag::None, area: Bounds::default(), tally: vec![], book, read: Default::default(), find: None, hunt: Default::default(), hits: Default::default(), hit: 0, job: Task::ready(()), search: Task::ready(()) };
+        let mut v = View { dark, tools: cx.try_global::<Prefs>().is_none_or(|p| p.tools), tone: cx.try_global::<Prefs>().map_or(Tone::White, |p| p.tone), focus, edit, path, name, kind, peek: false, lost: false, told: false, share: 1.0, went: None, meta: None, sheet: None, pages: None, player: None, text: [0; 2], shots: Default::default(), tab: 0, wait: false, fail: None, about: About::default(), pass: None, ask: Ask::default(), fit: false, leap: false, reel: None, laying: (Look::default(), Task::ready(())), back, still: false, print: None, zoom: 1.0, scroll: [0.0; 2], goal: [0.0; 2], sel: [0; 4], ring: [0.0; 4], slide: 0.0, last: Instant::now(), drag: Drag::None, area: Bounds::default(), tally: vec![], book, read: Default::default(), find: None, hunt: Default::default(), hits: Default::default(), hit: 0, job: Task::ready(()), search: Task::ready(()) };
         v.open(window, cx);
         v
     }
@@ -249,7 +252,7 @@ impl View {
         let tone = cx.global::<Prefs>().tone;
         // 종이 색에 맞춰 그려 둔 그림은 다시 그려야 한다.
         if tone != self.tone { self.rest(window) }
-        (self.dark, self.tone) = (dark, tone);
+        (self.dark, self.tone, self.tools) = (dark, tone, cx.global::<Prefs>().tools);
         cx.notify();
     }
     /// 다른 탭에 가려지는 동안에는 그림을 놓는다. 돌아오면 다시 그린다.
@@ -1231,7 +1234,7 @@ impl View {
                 .on_key_down(cx.listener(Self::grid_key)).on_scroll(cx.listener(Self::wheel)).on_pinch(cx.listener(Self::pinch))
                 .on_mouse_down(MouseButton::Left, cx.listener(Self::down)).on_mouse_down(MouseButton::Right, cx.listener(Self::menu)))
             .children(self.player.clone()).children(self.ticks()).children(bar(0)).children(bar(1))
-            .children(line).children(self.note_card()).children(self.tip()).children(self.popped(cx))
+            .children(line).children(self.note_card()).children(self.tip()).children(self.popped(cx)).children(self.dye_box(cx))
             .children(self.find.as_ref().map(|f| self.find_box(f, cx)))
     }
 }
@@ -1254,7 +1257,7 @@ impl Render for View {
                 cx.notify();
             }));
         match (self.sheet.clone(), self.pages.clone()) {
-            (Some(s), _) => root.child(self.formula(&s, cx)).child(div().flex().flex_1().min_h_0().child(self.sheet_view(&s, window, cx)).children(self.beside(cx))).child(self.foot(cx)),
+            (Some(s), _) => root.children(self.tool_bar(window, cx)).child(self.formula(&s, cx)).child(div().flex().flex_1().min_h_0().child(self.sheet_view(&s, window, cx)).children(self.beside(cx))).child(self.foot(cx)),
             (_, Some(d)) => root.children(self.tells(cx).into_iter().enumerate().map(|(i, (say, run))| self.tell(i, say, run))).child(div().flex().flex_1().min_h_0().children(self.list_view(cx)).child(div().flex().flex_col().flex_1().min_w_0().h_full().child(self.page_view(&d, window, cx)).children(self.notes(cx))).children(self.memos(cx))).child(self.foot(cx)),
             _ => root.child(self.blank(cx)).children(self.meta.is_some().then(|| self.foot(cx))),
         }

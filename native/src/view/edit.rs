@@ -67,13 +67,15 @@ pub struct Edit {
     warned: bool,
     /// 저장하지 않은 동안 다른 프로그램이 파일을 바꾼 때
     pub clash: Option<(u64, u64)>,
+    /// 색 고르는 판
+    pub(super) dye: Option<tools::Dye>,
 }
 
 impl Edit {
     pub(super) fn new(focus: &FocusHandle, cx: &mut Context<View>) -> Edit {
         let pen = cx.new(|cx| { let mut f = Field::new(cx); (f.focus, f.guest, f.quiet) = (focus.clone(), true, true); f });
         let watch = cx.observe(&pen, |s: &mut View, _, cx| s.penned(cx));
-        Edit { pen, _watch: watch, at: None, jobs: VecDeque::new(), task: Task::ready(()), busy: false, left: 0, real: false, steps: [0; 2], clip: None, early: vec![], stale: false, turn: 0, moving: false, land: None, warned: false, clash: None }
+        Edit { pen, _watch: watch, at: None, jobs: VecDeque::new(), task: Task::ready(()), busy: false, left: 0, real: false, steps: [0; 2], clip: None, early: vec![], stale: false, turn: 0, moving: false, land: None, warned: false, clash: None, dye: None }
     }
 }
 
@@ -237,7 +239,7 @@ impl View {
 
     // ── 여러 칸 ──
 
-    fn put(&mut self, mut body: Value, one: Option<One>, land: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn put(&mut self, mut body: Value, one: Option<One>, land: bool, window: &mut Window, cx: &mut Context<Self>) {
         body["now"] = json!(now());
         self.edit.left += 1;
         self.pin_tab(cx);
@@ -313,9 +315,14 @@ impl View {
 
     // ── 저장 ──
 
+    /// 보면서 바꾼 열 너비와 행 높이를 파일에 적을 것에 넣는다.
+    pub(super) fn flush(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.can_edit() { for b in self.sizes() { self.put(b, None, false, window, cx) } }
+    }
     /// `then`: 저장이 끝나면 할 일
     pub fn save(&mut self, then: Option<Act>, window: &mut Window, cx: &mut Context<Self>) {
         self.commit(window, cx);
+        self.flush(window, cx);
         if !self.unsaved(cx) { return match then { Some(f) => window.defer(cx, move |w, cx| f(w, cx)), None => cx.emit(note("바뀐 것이 없습니다")) } }
         self.store(self.path.clone(), false, then, window, cx);
     }
@@ -325,6 +332,7 @@ impl View {
     }
     pub fn save_as(&mut self, then: Option<Act>, window: &mut Window, cx: &mut Context<Self>) {
         self.commit(window, cx);
+        self.flush(window, cx);
         let old = Path::new(&self.path).to_path_buf();
         let ask = cx.prompt_for_new_path(old.parent().unwrap_or(Path::new("")), Some(&self.name));
         cx.spawn_in(window, async move |me, cx| {
@@ -433,6 +441,7 @@ impl View {
                 if let Some(f) = then { window.defer(cx, move |w, cx| f(w, cx)) }
             }
             (Job::Save { then, .. }, Err(e)) => cx.emit(Say::Note(Note::new("edit", e).act("다른 이름으로 저장", act(&me, move |s, w, cx| s.save_as(then.clone(), w, cx))))),
+            (Job::Put { body, .. }, Err(_)) if body["size"].is_object() => self.unsized_(body["sheet"].as_u64().unwrap_or(0) as usize, &body["size"]),
             (Job::Put { one, .. }, Err(e)) => {
                 // 넣지 못한 것이 있으면 저장하고 닫는 일도 멈춘다.
                 self.edit.jobs.retain(|j| !matches!(j, Job::Save { .. }));
@@ -546,6 +555,7 @@ impl View {
             Cmd::new("아래로 채우기", "Ctrl+D", act(me, |s, w, cx| s.fill(0, w, cx))),
             Cmd::new("오른쪽으로 채우기", "", act(me, |s, w, cx| s.fill(1, w, cx))),
         ].into_iter().map(|c| c.of("고치기").own()).collect();
+        l.extend(self.look_commands(me));
         l.push(Cmd::new("저장", "Ctrl+S", act(me, |s, w, cx| s.save(None, w, cx))).of("파일"));
         l.push(Cmd::new("다른 이름으로 저장", "Ctrl+Shift+S", act(me, |s, w, cx| s.save_as(None, w, cx))).of("파일"));
         l
@@ -626,6 +636,36 @@ mod tests {
         v.read_with(cx, |v, cx| assert!(!v.unsaved(cx)));
         v.update_in(cx, |v, w, cx| v.open(w, cx));
         assert_eq!([text(&v, cx, 1, 1), text(&v, cx, 7, 5), text(&v, cx, 1, 2)], ["999", "=SUM(B2:B3)", ""]);
+        std::fs::remove_dir_all(Path::new(&path).parent().unwrap()).unwrap();
+    }
+
+    #[gpui::test]
+    fn dresses_and_keeps_sizes(cx: &mut TestAppContext) {
+        let (v, path, cx) = open("look", cx);
+        let look = |v: &Entity<View>, cx: &mut VisualTestContext, r: u32, c: u32| { cx.run_until_parked(); v.read_with(cx, |v, _| { let s = v.sheet.as_ref().unwrap(); s.at(r, c).map(|x| s.look(x.s).clone()).unwrap_or_default() }) };
+        v.update(cx, |v, _| v.sel = [1, 1, 2, 2]);
+        let was = look(&v, cx, 1, 1);
+        keys(cx, "ctrl-b");
+        assert!(!was.bold && look(&v, cx, 1, 1).bold && look(&v, cx, 2, 2).bold && !look(&v, cx, 3, 1).bold);
+        v.update_in(cx, |v, w, cx| v.wear(json!({ "fill": "FFE07A", "font": { "sz": "18" } }), w, cx));
+        let l = look(&v, cx, 2, 1);
+        assert_eq!((l.bg, l.size.round(), l.bold), (Some(0xffe07aff), 24.0, true));
+        // 열 전체는 비어 있던 칸까지 그 서식이 된다.
+        v.update(cx, |v, _| { let n = v.sheet.as_ref().unwrap().count[0]; v.sel = [0, 8, n - 1, 8] });
+        v.update_in(cx, |v, w, cx| v.wear(json!({ "font": { "i": "1" } }), w, cx));
+        cx.run_until_parked();
+        at(&v, cx, 9, 8);
+        cx.simulate_input("기울임");
+        cx.simulate_keystrokes("enter");
+        assert!(look(&v, cx, 9, 8).italic);
+        // 보면서 바꾼 너비는 저장할 때 파일에 적힌다.
+        v.update(cx, |v, cx| v.set_wide(0, 211.0, cx));
+        v.update_in(cx, |v, w, cx| v.save(None, w, cx));
+        cx.run_until_parked();
+        v.update_in(cx, |v, w, cx| { v.book = Default::default(); v.open(w, cx) });
+        cx.run_until_parked();
+        assert!(look(&v, cx, 1, 1).bold && look(&v, cx, 9, 8).italic);
+        v.read_with(cx, |v, _| assert_eq!(v.sheet.as_ref().unwrap().cols.size(0), 211.0));
         std::fs::remove_dir_all(Path::new(&path).parent().unwrap()).unwrap();
     }
 

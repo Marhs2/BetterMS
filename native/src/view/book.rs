@@ -313,12 +313,31 @@ impl View {
 
     // ── 너비, 고정, 숨기기 ──
 
+    /// 바꾼 열 너비와 행 높이를 꺼낸다. 이제 파일에 적는다.
+    pub(super) fn sizes(&mut self) -> Vec<serde_json::Value> {
+        let names = self.meta.as_ref().map_or(vec![], |m| m.names.clone());
+        self.book.mine.iter_mut().filter(|m| !(m.1.w.is_empty() && m.1.h.is_empty())).filter_map(|(n, m)| {
+            let i = names.iter().position(|k| k == n)?;
+            let [w, h] = [std::mem::take(&mut m.w), std::mem::take(&mut m.h)].map(|l| l.into_iter().collect::<Vec<_>>());
+            Some(serde_json::json!({ "sheet": i, "size": { "w": w, "h": h } }))
+        }).collect()
+    }
+    /// 파일에 적지 못한 크기는 보던 대로 둔다.
+    pub(super) fn unsized_(&mut self, i: usize, v: &serde_json::Value) {
+        let Some(n) = self.meta.as_ref().and_then(|m| m.names.get(i).cloned()) else { return };
+        let get = |k: &str| serde_json::from_value::<Vec<(u32, f64)>>(v[k].clone()).unwrap_or_default();
+        let m = self.book.mine.entry(n).or_default();
+        for (k, v) in get("w") { m.w.entry(k).or_insert(v); }
+        for (k, v) in get("h") { m.h.entry(k).or_insert(v); }
+    }
     fn mine(&mut self) -> &mut Mine { let n = self.book.name.clone(); self.book.mine.entry(n).or_default() }
     /// 고른 열들. 머리글로 여럿을 골랐고 `c`가 그 안에 있으면 모두, 아니면 `c`만
     fn wide(&self, c: u32) -> Vec<u32> {
         let (Some(s), n) = (&self.sheet, self.norm()) else { return vec![] };
         if self.sel[0] == 0 && n[2] + 1 == s.count[0] && (n[1]..=n[3]).contains(&c) { (n[1]..=n[3]).filter(|c| s.cols.size(*c) > 0.0).collect() } else { vec![c] }
     }
+    #[cfg(test)]
+    pub(super) fn set_wide(&mut self, c: u32, w: f64, cx: &mut Context<Self>) { self.set_cols(vec![(c, w)], cx) }
     fn set_cols(&mut self, l: Vec<(u32, f64)>, cx: &mut Context<Self>) {
         self.mine().w.extend(l.iter().copied());
         self.change(cx, |s| { s.size_col(l); Ok(()) });
@@ -670,9 +689,10 @@ impl View {
         self.picked(false, cx);
         true
     }
-    pub(super) fn popped_up(&self) -> bool { self.book.pop.is_some() }
+    pub(super) fn popped_up(&self) -> bool { self.book.pop.is_some() || self.edit.dye.is_some() }
     /// Esc로 맨 위의 것부터 닫는다. 닫았으면 참
     pub(super) fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.edit.dye.take().is_some() { cx.notify(); return true }
         if self.book.pop.is_some() { self.shut_filter(window, cx); return true }
         let had = self.book.side.take().is_some();
         if had { self.focus.focus(window, cx); cx.notify() }

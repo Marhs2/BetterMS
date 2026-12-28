@@ -64,8 +64,11 @@ impl Shell {
         l.push(Cmd::new("검색", "Ctrl+K", act(&me, |s, w, cx| s.palette(w, cx))).of("도움"));
         l.push(Cmd::new("단축키 보기", "F1", act(&me, |s, w, cx| s.help(w, cx))).of("도움"));
         l.push(Cmd::new("설정", "Ctrl+,", act(&me, |s, w, cx| s.settings(w, cx))).of("도움"));
+        // 칸이 직접 받는 키는 다른 기능에 적지 않는다.
+        let own: Vec<_> = l.iter().filter(|c| c.own).map(|c| c.key).collect();
+        for c in l.iter_mut().filter(|c| !c.own && own.contains(&c.key)) { c.key = "" }
         // 같은 묶음끼리 모은다.
-        let order = ["파일", "탭", "보기", "이동", "이 문서", "고치기", "시트", "발표", "도움"];
+        let order = ["파일", "탭", "보기", "이동", "이 문서", "고치기", "서식", "시트", "발표", "도움"];
         l.sort_by_key(|c| order.iter().position(|g| *g == c.group));
         l
     }
@@ -116,7 +119,7 @@ impl Shell {
 
     pub fn doc_menu(&mut self, mut items: Vec<Cmd>, pos: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         items.push(Cmd::line());
-        items.extend(self.commands(cx).into_iter().filter(|c| ["Ctrl+F", "Ctrl+P", "Ctrl+I"].contains(&c.key) && !c.off));
+        items.extend(self.commands(cx).into_iter().filter(|c| (["Ctrl+F", "Ctrl+P"].contains(&c.key) || c.name == "문서 정보") && !c.off));
         self.menu(items, pos, window, cx);
     }
 
@@ -195,7 +198,7 @@ impl Shell {
         for (g, name, key) in [("탭", "1~8번째 탭, 마지막 탭", "Ctrl+1~9"), ("보기", "확대와 축소", "Ctrl+휠"), ("시트", "글이 있는 칸의 끝으로", "Ctrl+화살표"), ("시트", "범위 넓혀 고르기", "Shift+화살표"), ("시트", "모두 고르기", "Ctrl+A"), ("시트", "복사", "Ctrl+C"), ("고치기", "고른 칸에 적기", "글자"), ("고치기", "칸 안에서 줄 바꾸기", "Alt+Enter"), ("고치기", "적던 것 버리기", "Escape"), ("시트", "행을 목록으로 보기", "Space"), ("시트", "열 전체, 행 전체 고르기", "Ctrl+Space Shift+Space"), ("이 문서", "그림: 창에 맞춤과 실제 크기", "두 번 누르기"), ("이 문서", "그림: 폴더의 앞뒤 그림", "←/→"), ("이 문서", "그림: 확대와 축소", "휠"), ("발표", "발표하는 중: 쓸 수 있는 키 모두 보기", "F1")] {
             l.push(Entry { cmd: Cmd { key, ..Cmd::head(name) }.of(g), sub: String::new(), plus: 0, more: false });
         }
-        let order = ["파일", "탭", "보기", "이동", "이 문서", "고치기", "시트", "발표", "도움"];
+        let order = ["파일", "탭", "보기", "이동", "이 문서", "고치기", "서식", "시트", "발표", "도움"];
         l.sort_by_key(|e| order.iter().position(|g| *g == e.cmd.group));
         self.panel(Kind::Keys(l), "단축키", "기능이나 키로 찾기", window, cx);
     }

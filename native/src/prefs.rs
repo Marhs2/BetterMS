@@ -63,6 +63,8 @@ pub struct Prefs {
     /// 글과 코드를 볼 때: [줄 바꿈, 줄 번호, 고정폭 글꼴]
     pub prose: [bool; 3],
     pub code: [bool; 3],
+    /// 시트의 서식 도구 줄
+    pub tools: bool,
     /// 문서 옆 목록의 폭
     pub side: f32,
     /// 발표에서 누를 때마다 하나씩 보인다.
@@ -72,7 +74,7 @@ pub struct Prefs {
 }
 
 impl Default for Prefs {
-    fn default() -> Prefs { Prefs { dark: None, tone: Tone::White, restore: false, reload: true, folder: false, by_date: false, ran: vec![], finds: vec![], place: None, max: false, prose: [true, false, false], code: [true, true, true], side: 212.0, stepped: true, notes: [170.0, 15.0, 26.0] } }
+    fn default() -> Prefs { Prefs { dark: None, tone: Tone::White, restore: false, reload: true, tools: true, folder: false, by_date: false, ran: vec![], finds: vec![], place: None, max: false, prose: [true, false, false], code: [true, true, true], side: 212.0, stepped: true, notes: [170.0, 15.0, 26.0] } }
 }
 impl Global for Prefs {}
 
