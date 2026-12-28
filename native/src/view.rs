@@ -9,6 +9,7 @@ mod read;
 pub mod show;
 mod tabs;
 mod tools;
+mod word;
 
 use crate::cmd::{act, ctrl, keys, Cmd, Note, MAC};
 use crate::field::Field;
@@ -54,18 +55,28 @@ fn read(path: &str, pass: Option<String>, tab: &str, ask: &Ask, csv: &[String; 2
     #[derive(serde::Deserialize)]
     struct Head { id: u64, kind: Option<String>, r#type: String, #[serde(default)] torn: bool }
     let mut v = serde_json::to_value(ask).map_err(|e| e.to_string())?;
-    (v["path"], v["password"]) = (path.into(), pass.into());
+    (v["path"], v["password"], v["seats"]) = (path.into(), pass.into(), true.into());
     let body = sheet::ask("/api/open", v)?;
     let h: Head = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
     let about = serde_json::from_slice(&body).unwrap_or_default();
-    let doc = match (h.r#type.as_str(), h.kind.as_deref()) {
+    // 도중에 그만두어도 엔진이 문서를 놓게 한다. 통합 문서는 `Meta`가 쥔다.
+    let open = matches!(h.r#type.as_str(), "pages" | "text" | "slides").then(|| Arc::new(sheet::Open(h.id)));
+    let mut doc = match (h.r#type.as_str(), h.kind.as_deref()) {
         ("book", _) => { let mut m = sheet::meta(&body)?; m.active = m.names.iter().position(|n| n == tab).unwrap_or(m.active); let mut first = Sheet::load(&m, m.active, csv)?; first.draw(maker); Ok(Opened::Book(m, first)) }
         ("pages", _) => maker.open(body).map(Opened::Pages),
         ("text", _) => maker.text(body, path, ask.raw).map(Opened::Pages),
         ("slides", _) => maker.slides(body).map(Opened::Pages),
         (kind, _) => { let _ = sheet::ask("/api/close", serde_json::json!({ "id": h.id })); match kind { "pdf" => pdf::open(path), "image" => photo::open(path, h.torn), _ => Err("이 형식은 아직 열 수 없습니다.".into()) }.map(Opened::Pages) }
     }?;
+    if let Opened::Pages(d) = &mut doc { d.open = open }
     Ok((doc, about))
+}
+
+/// 엔진이 쥔 문서의 지금 모습. 저장하지 않은 것까지 담는다.
+fn now(open: Arc<sheet::Open>, maker: Maker) -> Result<Doc, String> {
+    let mut d = maker.open(sheet::ask("/api/pages", serde_json::json!({ "id": open.0 }))?)?;
+    d.open = Some(open);
+    Ok(d)
 }
 
 /// 창에게 하는 말
@@ -685,10 +696,14 @@ impl View {
             return;
         }
         if let Some(d) = self.pages.clone() {
-            self.book.press = (e.click_count == 1 && !e.modifiers.shift).then_some(p);
-            let Some(at) = d.hit(self.sight(), p) else { return };
+            // 쪽을 다시 놓는 중이면 누른 자리를 알 수 없다.
+            if self.writing() && self.edit.stale { return self.edit.held.push_back(word::Held::Down(e.clone())) }
+            // 글을 고치는 동안에는 링크도 글이다.
+            self.book.press = (e.click_count == 1 && !e.modifiers.shift && (!self.writing() || ctrl(e.modifiers))).then_some(p);
+            let Some((at, tail)) = d.aim(self.sight(), p) else { return };
             self.text = match e.click_count { 2 => d.word(at), 3 => d.para(at), _ if e.modifiers.shift => [self.text[0], at], _ => [at, at] };
             self.drag = if e.click_count > 1 { Drag::None } else { Drag::Text };
+            self.aimed(tail, cx);
             return cx.notify();
         }
         let (Some(s), f) = (self.sheet.clone(), self.frame()) else { return };
@@ -738,7 +753,8 @@ impl View {
         }
         let q = [p[0].clamp(0.0, room[0]), p[1].clamp(0.0, room[1])];
         if let Some(d) = self.pages.clone() {
-            if let Some(at) = d.hit(self.sight(), q) { self.text[1] = at }
+            if self.writing() && self.edit.stale { return }
+            if let Some((at, tail)) = d.aim(self.sight(), q) { self.text[1] = at; self.aimed(tail, cx) }
             self.scroll_to([self.goal[0], self.goal[1] + p[1] - q[1]]);
             return cx.notify();
         }
@@ -777,6 +793,7 @@ impl View {
 
     /// 격자에 있을 때의 키
     fn grid_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.word_key(e, window, cx) { return }
         if let Some(d) = self.pages.clone() { return self.page_key(&d, e, cx) }
         if self.pen_key(e, window, cx) || self.edit_key(e, window, cx) || e.keystroke.modifiers.alt { return }
         if self.book_key(e, cx) { return cx.stop_propagation() }
@@ -908,6 +925,7 @@ impl View {
             l.push(Cmd::new("이전 시트", "Ctrl+PageUp", act(me, |s, w, cx| s.next_tab(-1, w, cx))).of("이 문서"));
         }
         l.extend(s.book_commands(me));
+        l.extend(s.word_commands(me));
         l.extend(s.read_commands(me));
         l.extend(s.deck_commands(me));
         if let Some(p) = s.plain() {
@@ -975,6 +993,11 @@ impl View {
             for n in ["그림 복사", "", "창에 맞춤 / 실제 크기", "왼쪽으로 돌리기", "오른쪽으로 돌리기", "", "다음 그림", "이전 그림"] {
                 if n.is_empty() { l.push(Cmd::line()) } else { l.extend(all.iter().find(|c| *c.name == *n).cloned().map(|c| Cmd { key: match n { "그림 복사" => "Ctrl+C", "다음 그림" => "Right", "이전 그림" => "Left", _ => c.key }, ..c })) }
             }
+        } else if self.is_word() {
+            l = self.word_menu(p, cx);
+            let [a, b] = self.picked_text();
+            picked = self.pages.as_ref().map_or(String::new(), |d| d.copy(a, b));
+            if a < b { l.push(Cmd::line()) }
         } else if let Some(d) = &self.pages {
             let [a, b] = self.picked_text();
             if a < b { picked = d.copy(a, b); let t = picked.clone(); l.push(Cmd::new("복사", "Ctrl+C", act(&me, move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(t.clone()))))) }
@@ -1017,9 +1040,10 @@ impl View {
         // 쪽 없이 읽거나 바뀐 곳을 표시한 글은 종이에 맞게 새로 놓는다.
         let way = self.read.way;
         let fresh = (way.marks || way.read).then(|| (self.path.clone(), self.pass.clone(), self.ask.clone()));
+        let word = self.pages.as_ref().filter(|_| self.is_word() && (fresh.is_some() || self.edit.stale)).and_then(|d| d.open.clone());
         if way.marks { cx.emit(Say::Note(Note::new("print", "바뀐 곳과 메모 표시는 빼고 인쇄합니다"))) }
         // 인쇄 창은 닫을 때까지 스레드를 붙잡는다. 화면은 그동안에도 그려야 한다.
-        let work = cx.background_spawn(async move { if let Some((path, pass, ask)) = fresh { if let Opened::Pages(d) = read(&path, pass, "", &ask, &Default::default(), Maker::new(ts.clone()))?.0 { what = What::Pages(Arc::new(d)) } } let job = print::Job::with(name, what, ts, svg)?.hand(per); std::thread::spawn(move || print::run(&job, owner)).join().unwrap_or_else(|_| Err("인쇄하지 못했습니다".into())) });
+        let work = cx.background_spawn(async move { if let Some(o) = word { what = What::Pages(Arc::new(now(o, Maker::new(ts.clone()))?)) } else if let Some((path, pass, ask)) = fresh { if let Opened::Pages(d) = read(&path, pass, "", &ask, &Default::default(), Maker::new(ts.clone()))?.0 { what = What::Pages(Arc::new(d)) } } let job = print::Job::with(name, what, ts, svg)?.hand(per); std::thread::spawn(move || print::run(&job, owner)).join().unwrap_or_else(|_| Err("인쇄하지 못했습니다".into())) });
         cx.spawn(async move |me, cx| {
             let done = work.await;
             let _ = me.update(cx, |s, cx| { s.print = done.err().map(|e| (e, true)); cx.notify() });
@@ -1039,6 +1063,7 @@ impl View {
         for i in [0, 1] { step(&mut self.scroll[i], self.goal[i], 18.0) }
         let to = self.target();
         for (now, to) in self.ring.iter_mut().zip(to) { step(now, to, 22.0) }
+        self.edit.caret.is_some().then(|| self.glide(&mut step));
         self.slide *= (-14.0 * dt).exp();
         if self.slide.abs() < 0.01 { self.slide = 0.0 } else { busy = true }
         busy
@@ -1199,7 +1224,8 @@ impl View {
             });
         });
         self.place_films(d, window.scale_factor(), cx);
-        self.stage(draw, cx).bg(rgba(self.theme().desk))
+        let over = self.word_box(d, window, cx);
+        self.stage(draw, cx).bg(rgba(self.theme().desk)).children(over)
     }
 
     fn sheet_view(&mut self, s: &Arc<Sheet>, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -1241,7 +1267,7 @@ impl View {
                 .on_key_down(cx.listener(Self::grid_key)).on_scroll(cx.listener(Self::wheel)).on_pinch(cx.listener(Self::pinch))
                 .on_mouse_down(MouseButton::Left, cx.listener(Self::down)).on_mouse_down(MouseButton::Right, cx.listener(Self::menu)))
             .children(self.player.clone()).children(self.ticks()).children(bar(0)).children(bar(1))
-            .children(line).children(self.note_card()).children(self.tip()).children(self.popped(cx)).children(self.dye_box(cx))
+            .children(line).children(self.note_card()).children(self.tip()).children(self.popped(cx)).children(self.dye_box(cx)).children(self.grid_box(cx))
             .children(self.find.as_ref().map(|f| self.find_box(f, cx)))
     }
 }
@@ -1265,7 +1291,7 @@ impl Render for View {
             }));
         match (self.sheet.clone(), self.pages.clone()) {
             (Some(s), _) => root.children(self.tool_bar(window, cx)).child(self.formula(&s, cx)).child(div().flex().flex_1().min_h_0().child(self.sheet_view(&s, window, cx)).children(self.beside(cx))).child(self.foot(cx)),
-            (_, Some(d)) => root.children(self.tells(cx).into_iter().enumerate().map(|(i, (say, run))| self.tell(i, say, run))).child(div().flex().flex_1().min_h_0().children(self.list_view(cx)).child(div().flex().flex_col().flex_1().min_w_0().h_full().child(self.page_view(&d, window, cx)).children(self.notes(cx))).children(self.memos(cx))).child(self.foot(cx)),
+            (_, Some(d)) => root.children(self.tool_bar(window, cx)).children(self.tells(cx).into_iter().enumerate().map(|(i, (say, run))| self.tell(i, say, run))).child(div().flex().flex_1().min_h_0().children(self.list_view(cx)).child(div().flex().flex_col().flex_1().min_w_0().h_full().child(self.page_view(&d, window, cx)).children(self.notes(cx))).children(self.memos(cx))).child(self.foot(cx)),
             _ => root.child(self.blank(cx)).children(self.meta.is_some().then(|| self.foot(cx))),
         }
     }

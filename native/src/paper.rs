@@ -105,8 +105,10 @@ impl Doc {
     }
 
     /// 화면 자리에서 가장 가까운 글자의 앞
-    pub fn hit(&self, s: Sight, p: [f64; 2]) -> Option<u32> {
-        if let Some(t) = &self.plain { return Some(t.hit(&self.text, s, p)) }
+    pub fn hit(&self, s: Sight, p: [f64; 2]) -> Option<u32> { self.aim(s, p).map(|a| a.0) }
+    /// `hit`과, 그 자리가 이어지는 줄의 끝인지. 줄의 끝과 다음 줄의 처음은 글에서는 같은 자리다.
+    pub fn aim(&self, s: Sight, p: [f64; 2]) -> Option<(u32, bool)> {
+        if let Some(t) = &self.plain { return Some((t.hit(&self.text, s, p), false)) }
         let y = ((p[1] + s.scroll[1]) / s.zoom) as f32;
         let away = |v: f32, a: f32, b: f32| (a - v).max(v - b).max(0.0);
         let row = self.row(self.pages.partition_point(|p| p.y - GAP / 2.0 <= y).max(1) - 1);
@@ -120,12 +122,42 @@ impl Doc {
         let x = q[0] - slice.x - l.x;
         let g: Vec<_> = self.glyphs(slice, l).collect();
         let next = |i: usize| g.get(i + 1).map_or(l.w, |g| g.x);
-        let Some(i) = (0..g.len()).find(|i| x < next(*i)).or(g.len().checked_sub(1)) else { return Some(l.text.start) };
+        let Some(i) = (0..g.len()).find(|i| x < next(*i)).or(g.len().checked_sub(1)) else { return Some((l.text.start, false)) };
         let at = |g: u16| l.text.start + g as u32;
         // 오른쪽에서 왼쪽으로 읽는 글자는 왼쪽 절반이 글자의 뒤다.
         let back = g.get(i + 1).map_or(i > 0 && g[i - 1].at > g[i].at, |n| n.at < g[i].at);
-        if (x < (g[i].x + next(i)) / 2.0) != back || self.text.as_bytes().get(at(g[i].at) as usize) == Some(&b'\n') { return Some(at(g[i].at)) }
-        Some(g.iter().map(|k| k.at).filter(|k| *k > g[i].at).min().map_or(l.text.end, at))
+        if (x < (g[i].x + next(i)) / 2.0) != back || self.text.as_bytes().get(at(g[i].at) as usize) == Some(&b'\n') { return Some((at(g[i].at), false)) }
+        Some(g.iter().map(|k| k.at).filter(|k| *k > g[i].at).min().map_or((l.text.end, true), |k| (at(k), false)))
+    }
+
+    /// `at`에 놓인 커서의 줄. `tail`이면 `at`에서 끝나는 줄이다.
+    fn row_at(&self, at: u32, tail: bool) -> Option<(&Page, &Slice, &Line)> {
+        let mut end = None;
+        for (p, s) in self.pages.iter().flat_map(|p| p.slices.iter().filter(|s| s.body).map(move |s| (p, s))) {
+            for l in self.lines(s) {
+                if l.text.contains(&at) { if tail && end.is_some() { break } return Some((p, s, l)) }
+                if l.text.end == at && (!tail || l.text.start < at) { end = Some((p, s, l)); if tail { return end } }
+            }
+        }
+        end
+    }
+    /// 커서가 놓인 줄의 글
+    pub fn row_text(&self, at: u32, tail: bool) -> Option<Range<u32>> { self.row_at(at, tail).map(|r| r.2.text.clone()) }
+    /// 커서가 놓이는 화면 자리: 왼쪽, 위, 아래
+    pub fn caret(&self, s: Sight, at: u32, tail: bool) -> Option<[f64; 3]> {
+        let (p, c, l) = self.row_at(at, tail)?;
+        let g: Vec<_> = self.glyphs(c, l).collect();
+        let end = |i: usize| g.get(i + 1).map_or(l.w, |g| g.x);
+        let k = Some(()).filter(|_| l.text.contains(&at)).and_then(|_| g.iter().position(|g| l.text.start + g.at as u32 >= at));
+        // 오른쪽에서 왼쪽으로 읽는 글자의 앞은 오른쪽이다.
+        let back = |i: usize| g.get(i + 1).map_or(i > 0 && g[i - 1].at > g[i].at, |n| n.at < g[i].at);
+        let x = k.map_or(l.w, |i| if back(i) { end(i) } else { g[i].x });
+        let runs = &self.canvases[c.canvas as usize].runs[l.runs.start as usize..l.runs.end as usize];
+        // 높이는 바로 앞 글자를 따른다.
+        let (size, drop) = g.iter().enumerate().filter(|(_, g)| l.text.start + (g.at as u32) < at).map(|g| g.0).max_by_key(|i| g[*i].at).or(k).and_then(|i| { let i = runs.first()?.glyphs.start + i as u32; runs.iter().find(|r| r.glyphs.contains(&i)) }).map_or((l.h / 1.5, 0.0), |r| (r.size, r.drop));
+        let (o, y) = (self.corner(p, s, self.size()[0]), c.y + l.y - c.zero() + l.base + drop);
+        let to = |n: f32, k: usize| o[k] + n as f64 * s.zoom;
+        Some([to(c.x + l.x + x, 0), to(y - size * 0.92, 1), to(y + size * 0.26, 1)])
     }
 
     /// 화면 자리를 쪽 안의 자리로 바꾼다.

@@ -369,7 +369,7 @@ impl Meta {
 
 /// 엔진이 열어 둔 문서. 여는 도중에 취소되어도 엔진이 놓게 한다.
 #[derive(Default)]
-struct Open(u64);
+pub struct Open(pub u64);
 impl Drop for Open {
     fn drop(&mut self) {
         if self.0 > 0 { let _ = ask("/api/close", serde_json::json!({ "id": self.0 })); }

@@ -66,6 +66,21 @@ impl Slice {
 pub struct Page { pub w: f32, pub h: f32, /** 문서의 가운데에서 왼쪽 끝까지 */ pub x: f32, /** 문서 맨 위에서의 거리 */ pub y: f32, pub slices: Vec<Slice> }
 impl Page { fn new(w: f32, h: f32, slices: Vec<Slice>) -> Page { Page { w, h, x: -w / 2.0, y: 0.0, slices } } }
 
+/// 글 속의 자리: 몇 번째 문단의 몇 번째 글자 앞인지. 엔진과 같은 말을 쓴다.
+pub type Pos = [u32; 2];
+
+/// 고칠 수 있는 글 한 도막: 문서 글에서의 자리, 문단에서의 첫 자리, `Doc::wears`에서의 번호
+#[derive(Clone)]
+pub struct Seat { pub text: Range<u32>, pub at: Pos, /** 그림처럼 나눌 수 없는 것이 차지하는 자리 수 */ pub solid: Option<u32>, pub wear: u32 }
+
+/// 글자의 서식. 크기는 포인트다.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Wear { pub font: String, pub size: f32, pub bold: bool, pub italic: bool, pub under: bool, pub strike: bool, pub color: u32, pub back: u32, /** 위 첨자 1, 아래 첨자 -1 */ pub up: i8 }
+
+/// 고칠 수 있는 문단: 번호, 스타일의 이름, 목록의 종류(`bullet`, `number`), 맞춤, 몇 번째 표의 칸 안인지(밖이면 0)
+#[derive(Clone, PartialEq, Debug)]
+pub struct Spot { pub para: u32, pub style: String, pub list: String, pub align: String, pub cell: u32 }
+
 /// 문서를 보는 방식: 바뀐 곳과 메모를 보일지, 쪽 없이 한 줄기로 읽을지, 두 쪽씩 놓을지
 #[derive(Clone, Copy, Default, PartialEq)]
 pub struct Way { pub marks: bool, pub read: bool, pub two: bool }
@@ -132,10 +147,57 @@ pub struct Doc {
     pub parts: Vec<(String, usize)>,
     /// 문서에 나오는 차례대로 놓은 메모의 번호
     pub order: Vec<u32>,
+    /// 고칠 수 있는 문서에만 있다.
+    pub seats: Vec<Seat>,
+    pub wears: Vec<Wear>,
+    pub spots: Vec<Spot>,
+    /// 엔진이 열어 둔 문서. 고칠 때마다 새로 놓은 것들이 함께 쥔다.
+    pub open: Option<Arc<crate::sheet::Open>>,
 }
 
-impl Drop for Doc {
-    fn drop(&mut self) { if self.id != 0 && self.pdf.is_none() { betterms::handle("/api/close", format!("{{\"id\":{}}}", self.id).as_bytes()); } }
+impl Doc {
+    /// 글의 `at`이 문서의 어디인지. 고칠 수 없는 곳이면 같은 문단에서 가장 가까운 자리다.
+    pub fn pos(&self, at: u32) -> Option<Pos> {
+        // 두 도막 사이는 앞 도막의 끝이다.
+        if let Some(s) = self.seats.iter().filter(|s| s.text.start <= at && at <= s.text.end).min_by_key(|s| (s.text.start == at, s.text.len())) {
+            let n = match s.solid { Some(n) => if at > s.text.start { n } else { 0 }, None => self.text[s.text.start as usize..at as usize].chars().count() as u32 };
+            return Some([s.at[0], s.at[1] + n]);
+        }
+        let one = |a: u32, b: u32| !self.text[a as usize..b as usize].contains('\n');
+        self.seats.iter().filter(|s| s.text.start > at).min_by_key(|s| s.text.start).filter(|s| one(at, s.text.start)).map(|s| s.at)
+            .or_else(|| self.seats.iter().filter(|s| s.text.end < at).max_by_key(|s| s.text.end).filter(|s| one(s.text.end, at)).map(|s| [s.at[0], s.at[1] + self.seat_len(s)]))
+    }
+    fn seat_len(&self, s: &Seat) -> u32 { s.solid.unwrap_or_else(|| self.text[s.text.start as usize..s.text.end as usize].chars().count() as u32) }
+    /// 문서의 자리가 글의 어디인지. 보이지 않는 자리는 바로 앞의 글 뒤다.
+    pub fn byte(&self, [para, off]: Pos) -> Option<u32> {
+        let own = || self.seats.iter().filter(|s| s.at[0] == para);
+        let next = own().filter(|s| s.at[1] == off).min_by_key(|s| s.text.start);
+        let Some(s) = own().filter(|s| s.at[1] < off).max_by_key(|s| s.at[1]) else { return next.or_else(|| own().min_by_key(|s| s.at[1])).map(|s| s.text.start) };
+        let n = off - s.at[1];
+        Some(match (s.solid, next) {
+            // 쪽 나누기 뒤는 다음 쪽이다.
+            (Some(_), Some(k)) => k.text.start,
+            (Some(k), _) => if n >= k { s.text.end } else { s.text.start },
+            _ => { let t = &self.text[s.text.start as usize..s.text.end as usize]; s.text.start + t.char_indices().nth(n as usize).map_or(t.len(), |c| c.0) as u32 }
+        })
+    }
+    /// 문단의 글자마다 (차지하는 자리, 글자). 나눌 수 없는 것은 `\u{fffc}` 하나다.
+    pub fn units(&self, para: u32) -> Vec<(Range<u32>, char)> {
+        let mut l: Vec<_> = self.seats.iter().filter(|s| s.at[0] == para).flat_map(|s| {
+            let o = s.at[1];
+            match s.solid { Some(n) => vec![(o..o + n, '\u{fffc}')], None => self.text[s.text.start as usize..s.text.end as usize].chars().enumerate().map(|(i, c)| (o + i as u32..o + i as u32 + 1, c)).collect() }
+        }).collect();
+        l.sort_by_key(|u| u.0.start);
+        l
+    }
+    /// 글의 `a`부터 `b`까지에 입힌 서식들. 고른 것이 없으면 커서 앞 글자의 것이다.
+    pub fn worn(&self, a: u32, b: u32) -> Vec<&Wear> {
+        let mut l: Vec<u32> = self.seats.iter().filter(|s| if a < b { s.text.start < b && a < s.text.end } else { s.text.start < a && a <= s.text.end }).map(|s| s.wear).collect();
+        if l.is_empty() { l.extend(self.seats.iter().filter(|s| s.text.start >= a).min_by_key(|s| s.text.start).map(|s| s.wear)) }
+        l.sort_unstable();
+        l.dedup();
+        l.into_iter().filter_map(|i| self.wears.get(i as usize)).collect()
+    }
 }
 
 // ───────────── 글 모양 ─────────────
@@ -351,13 +413,33 @@ struct Numbers { page: u32, label: String, total: String, section: String }
 /// 문단 하나. 제목 스타일이 없는 문서에서 제목을 짐작할 때 본다.
 struct Bit { no: u32, text: Range<u32>, size: f32, bold: bool, /** 표나 상자 안이 아니다 */ top: bool }
 
+/// 재어 둔 글의 모양: 앞서 놓을 때 쓴 것과 이번에 쓴 것. 고친 문서를 다시 놓을 때 바뀌지 않은 글은 다시 재지 않는다.
+#[derive(Default)]
+pub struct Shapes([HashMap<(Font, u32), HashMap<Box<str>, Arc<gpui::LineLayout>>>; 2]);
+
+impl Shapes {
+    /// 다시 놓기를 시작한다. 지난번에 쓰지 않은 것은 버린다.
+    pub fn turn(&mut self) { self.0.swap(0, 1); self.0[1].clear() }
+    fn get(&mut self, word: &str, font: Font, size: f32, make: impl FnOnce(Font) -> Arc<gpui::LineLayout>) -> Arc<gpui::LineLayout> {
+        let key = (font, size.to_bits());
+        if let Some(l) = self.0[1].get(&key).and_then(|m| m.get(word)) { return l.clone() }
+        let (w, l) = self.0[0].get_mut(&key).and_then(|m| m.remove_entry(word)).unwrap_or_else(|| (word.into(), make(key.0.clone())));
+        self.0[1].entry(key).or_default().insert(w, l.clone());
+        l
+    }
+}
+
 pub struct Maker {
     pub way: Way,
+    pub shapes: Option<Arc<std::sync::Mutex<Shapes>>>,
     bits: Vec<Bit>,
     /// 메모가 시작한 자리
     begun: HashMap<u32, usize>,
     /// 몇 겹 안인지. 본문은 1이다.
     deep: usize,
+    /// 지금 놓는 표 칸의 번호와 지금까지의 칸 수
+    cell: u32,
+    cells: u32,
     raw: Arc<TextSystem>,
     ts: WindowTextSystem,
     faces: HashMap<(String, bool, bool), Face>,
@@ -379,7 +461,7 @@ const SIDES: [&str; 4] = ["border-top", "border-right", "border-bottom", "border
 
 impl Maker {
     pub fn new(ts: Arc<TextSystem>) -> Maker {
-        Maker { way: Way::default(), bits: vec![], begun: HashMap::new(), deep: 0, ts: WindowTextSystem::new(ts.clone()), raw: ts, faces: HashMap::new(), doc: Doc::default(), f: Flow::default(), numbers: Numbers::default(), jobs: 0, hwp: false }
+        Maker { way: Way::default(), shapes: None, bits: vec![], begun: HashMap::new(), deep: 0, cell: 0, cells: 0, ts: WindowTextSystem::new(ts.clone()), raw: ts, faces: HashMap::new(), doc: Doc::default(), f: Flow::default(), numbers: Numbers::default(), jobs: 0, hwp: false }
     }
 
     /// 시트의 글 가운데 가장 긴 줄의 폭
@@ -474,7 +556,20 @@ impl Maker {
             else if t.is("sn") { let s = self.numbers.section.clone(); self.shape(&s, &i, p, false) }
             else { self.gather(&t.kids, &i, p) }
             self.tie(t, from);
+            if let Some(o) = t.a("data-o") { self.seat(o, from, t.name == "br", &i) }
         }
+    }
+
+    /// `from`부터 지금까지의 글을 고칠 수 있는 자리로 적어 둔다. 빈 문단의 줄 바꿈은 글이 아니다.
+    fn seat(&mut self, o: &str, from: usize, empty: bool, i: &Ink) {
+        let mut n = o.split(',').map(|n| n.parse::<u32>().ok());
+        let (Some(Some(para)), Some(Some(off)), solid) = (n.next(), n.next(), n.next().flatten()) else { return };
+        let up = -i.drop.partial_cmp(&0.0).map_or(0, |o| o as i8);
+        // 첨자는 엔진이 0.65배로 줄여 적는다.
+        let size = i.size * 0.75 / if up == 0 { 1.0 } else { 0.65 };
+        let w = Wear { font: i.family.split(',').next().unwrap_or("").trim_matches(['\'', '"']).into(), size: (size * 2.0).round() / 2.0, bold: i.bold, italic: i.italic, under: i.under, strike: i.strike, color: i.color, back: i.back, up };
+        let k = self.doc.wears.iter().rposition(|k| *k == w).unwrap_or_else(|| { self.doc.wears.push(w); self.doc.wears.len() - 1 });
+        self.doc.seats.push(Seat { text: from as u32..if empty { from } else { self.doc.text.len() } as u32, at: [para, off], solid, wear: k as u32 });
     }
 
     /// 화면에만 보이고 찾거나 복사할 수 없는 글
@@ -553,9 +648,12 @@ impl Maker {
                 let (f, half) = (p.inks[ink as usize].1.font.clone(), p.inks[ink as usize].1.half);
                 let start = self.doc.text.len();
                 self.doc.text += word;
-                let run = TextRun { len: word.len(), font: f, color: gpui::black(), background_color: None, underline: None, strikethrough: None };
-                let line = self.ts.layout_line(word, px(i.size), &[run], None);
-                self.jobs += 1;
+                let (ts, jobs) = (&self.ts, &mut self.jobs);
+                let mut make = |font| {
+                    *jobs += 1;
+                    ts.layout_line(word, px(i.size), &[TextRun { len: word.len(), font, color: gpui::black(), background_color: None, underline: None, strikethrough: None }], None)
+                };
+                let line = match self.shapes.as_ref().and_then(|s| s.lock().ok()) { Some(mut s) => s.get(word, f, i.size, make), None => make(f) };
                 let from = p.units.len();
                 for r in &line.runs {
                     for g in r.glyphs.iter() {
@@ -599,9 +697,20 @@ impl Maker {
         let from = self.doc.text.len();
         let ink = base.over(t);
         let mut p = Para::default();
+        let seats = self.doc.seats.len();
         self.gather(&t.kids, &ink, &mut p);
+        let ends = p.units.len() > 1 && p.units.last().unwrap().what == What::Break;
+        if let Some(name) = t.a("data-s") {
+            // 쪽이 나뉜 문단의 뒷부분이 비었어도 커서가 그 쪽에 놓이게 한다.
+            if t.rest && self.doc.seats.len() == seats { if let Some(s) = self.doc.seats.last().cloned() { self.doc.seats.push(Seat { text: from as u32..from as u32, at: [s.at[0], s.at[1] + self.doc.seat_len(&s)], solid: None, wear: s.wear }) } }
+            if let Some(n) = self.doc.seats.get(seats).map(|s| s.at[0]).filter(|n| self.doc.spots.last().is_none_or(|s| s.para != *n)) {
+                self.doc.spots.push(Spot { para: n, style: unescape(name).into(), list: t.a("data-l").unwrap_or("").into(), align: t.get("text-align").unwrap_or("left").into(), cell: self.cell });
+            }
+            // Word는 줄 바꿈으로 끝나는 문단에 빈 줄을 하나 더 보인다.
+            if ends { self.put(What::Break, "", &ink, &mut p) }
+        }
         // 줄 바꿈으로 끝나면 그 줄 바꿈은 새 줄을 만들지 않는다.
-        if p.units.len() > 1 && p.units.last().unwrap().what == What::Break { p.units.pop(); }
+        else if ends { p.units.pop(); }
         self.tie(t, from);
         let seen = || p.units.iter().filter(|u| u.what == What::Glyph).map(|u| &p.inks[u.ink as usize].0);
         self.bits.push(Bit { no: t.no, text: from as u32..self.doc.text.len() as u32, size: seen().map(|i| i.size).fold(0.0, f32::max), bold: seen().all(|i| i.bold), top: self.deep == 1 });
@@ -1102,8 +1211,11 @@ impl Maker {
                 let mark = self.f.mark();
                 (self.f.y, self.f.gap) = (y + b[0] + pad[0], 0.0);
                 self.deep += 1;
+                self.cells += 1;
+                let outer = std::mem::replace(&mut self.cell, self.cells);
                 self.blocks(&c.t.kids, base, cx + b[3] + pad[3], (cw - b[1] - b[3] - pad[1] - pad[3]).max(8.0));
                 self.deep -= 1;
+                self.cell = outer;
                 self.f.keep = None;
                 self.f.floats.clear();
                 let need = self.f.y + self.f.gap + pad[2] + b[2] - y;
@@ -1460,13 +1572,15 @@ impl Maker {
 
     /// 놓고 쪽을 나눈다. 글꼴이 달라 한글이 담은 쪽 수(`want`)를 조금 넘치면, 지금 앱처럼 넘친 만큼 줄여 다시 놓는다.
     fn fit(&mut self, n: &[Node], w: f32, height: f32, want: Option<usize>) -> (Flow, Vec<Vec<Piece>>) {
-        let old = (self.doc.text.len(), self.doc.canvases.len(), self.doc.pics.len(), self.doc.pins.len(), self.bits.len());
+        let old = (self.doc.text.len(), self.doc.canvases.len(), self.doc.pics.len(), self.doc.pins.len(), self.bits.len(), self.doc.seats.len(), self.doc.spots.len());
         let mut lay = |z: f32| {
             self.doc.text.truncate(old.0);
             self.doc.canvases.truncate(old.1);
             self.doc.pics.truncate(old.2);
             self.doc.pins.truncate(old.3);
             self.bits.truncate(old.4);
+            self.doc.seats.truncate(old.5);
+            self.doc.spots.truncate(old.6);
             let mut f = self.flow(n, w / z);
             if z != 1.0 { f.zoom(z) }
             let p = paginate(&mut f, height);

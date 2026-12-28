@@ -55,6 +55,8 @@ impl Field {
         self.clear();
         t
     }
+    /// 입력기가 글자를 조합하는 중인지
+    pub fn composing(&self) -> bool { self.mark.is_some() }
     pub fn caret(&self) -> usize { if self.back { self.pick.start } else { self.pick.end } }
     /// `r`에 있는 글을 바꾼다. 넣은 글이 놓인 자리를 돌려준다.
     pub fn swap(&mut self, r: Range<usize>, new: &str) -> Range<usize> { (self.pick, self.mark) = (r, None); self.put(None, new) }

@@ -7,6 +7,17 @@ use serde_json::{json, Value};
 
 /// 색 고르는 판: 글자색인지 채우기인지와 뜬 자리
 pub(super) struct Dye(bool, Point<Pixels>);
+/// 새 표의 크기를 고르는 판: 뜬 자리와 가리키는 [행, 열]
+pub(super) struct Grid(Point<Pixels>, [u32; 2]);
+
+/// Word의 형광펜 색
+pub(super) const MARKS: [(&str, u32); 15] = [
+    ("yellow", 0xffff00), ("green", 0x00ff00), ("cyan", 0x00ffff), ("magenta", 0xff00ff), ("blue", 0x0000ff), ("red", 0xff0000), ("lightGray", 0xc0c0c0), ("darkGray", 0x808080),
+    ("darkBlue", 0x000080), ("darkCyan", 0x008080), ("darkGreen", 0x008000), ("darkMagenta", 0x800080), ("darkRed", 0x800000), ("darkYellow", 0x808000), ("black", 0x000000),
+];
+/// 줄 간격과 문단 뒤의 간격(포인트)
+const LINES: [f64; 6] = [1.0, 1.15, 1.5, 1.6, 2.0, 3.0];
+const AFTER: [u32; 5] = [0, 6, 8, 12, 24];
 
 /// 엑셀의 표준 색을 세로로 옅은 것부터 짙은 것까지
 const DYES: [[u32; 9]; 5] = [
@@ -85,65 +96,99 @@ impl View {
 
     fn drop_list(&self, at: Point<Pixels>, l: Vec<Cmd>, cx: &mut Context<Self>) { cx.emit(Say::List(at, l)) }
 
+    fn pick_size(&self, at: Point<Pixels>, now: f32, cx: &mut Context<Self>) {
+        let me = cx.entity();
+        self.drop_list(at, SIZES.iter().map(|n| Cmd::new(n.to_string(), "", act(&me, move |s, w, cx| s.style_text(json!({ "font": { "sz": n.to_string() } }), json!({ "size": n }), w, cx))).on(*n as f32 == now)).collect(), cx)
+    }
+    /// 칸에는 `cell`, Word의 글에는 `text`를 입힌다.
+    fn style_text(&mut self, cell: Value, text: Value, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_word() { self.dress_text(text, cx); self.focus.focus(window, cx) } else { self.wear(cell, window, cx) }
+    }
+
     pub(super) fn tool_bar(&self, window: &Window, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
-        if !self.tools || !self.is_sheets() { return None }
-        let (t, l, me) = (self.theme(), self.worn(), cx.entity());
-        let cmds = self.look_commands(&me);
+        let word = self.is_word();
+        if !self.tools || !word && !self.is_sheets() { return None }
+        let me = cx.entity();
         // 펼친 목록을 설명이 가리지 않게 한다.
-        let calm = self.edit.dye.is_none() && self.focus.is_focused(window);
-        let tip = move |d: Stateful<Div>, say: &'static str| d.aria_label(say).when(calm, |d| d.tooltip(move |_, cx| cx.new(|_| crate::Tip(keys(say).into(), t)).into()));
-        let one = |id: &'static str, say: &'static str| tip(self.button(id, "").w(px(30.0)).px(px(0.0)), say);
-        // 이름으로 명령을 찾아 같은 일을 시킨다.
-        let tool = |name: &'static str, say: &'static str, face: gpui::AnyElement| {
-            let c = cmds.iter().find(|c| *c.name == *name).cloned();
-            let (on, run) = c.map_or((false, None), |c| (c.on == Some(true), c.run));
-            one(name, say).when(on, |d| d.bg(rgba(t.pick))).child(face).on_click(move |_, w, cx| if let Some(f) = &run { f(w, cx) })
-        };
-        let pic = |n: &'static str| line(n, t.ink, 16.0).into_any_element();
-        let word = |on: bool| div().text_size(px(14.5)).text_color(rgba(if on { t.mark } else { t.ink }));
-        let bar = || div().flex_none().w(px(1.0)).h(px(18.0)).mx(px(5.0)).bg(rgba(t.line));
-        let drop = |id: &'static str, say: &'static str, text: String, w: f32| tip(self.button(id, "").w(px(w)).px(px(8.0)), say).child(div().flex().items_center().justify_between().w_full().min_w_0().gap(px(4.0)).child(div().min_w_0().truncate().text_color(rgba(t.ink)).child(text)).child(line("down", t.ink2, 11.0)));
-        // 색 단추는 지금 색을 밑에 깔아 보인다.
-        let dye = |id: &'static str, say: &'static str, face: gpui::AnyElement, now: Option<u32>, ink: bool, cx: &mut Context<Self>| one(id, say).child(div().flex().flex_col().items_center().gap(px(1.0)).child(face).child(div().w(px(16.0)).h(px(3.5)).rounded(px(1.0)).map(|d| match now { Some(c) => d.bg(rgba(c)), None => d.border_1().border_color(rgba(t.ink2)) })))
-            .on_click(cx.listener(move |s, e: &gpui::ClickEvent, _, cx| { s.edit.dye = Some(Dye(ink, e.position())); cx.notify() }));
+        let calm = self.edit.dye.is_none() && self.edit.grid.is_none() && self.focus.is_focused(window);
+        let b = Bar { v: self, t: self.theme(), calm, cmds: if word { self.word_commands(&me) } else { self.look_commands(&me) } };
+        let root = div().id("tools").flex().flex_none().items_center().gap(px(1.0)).h(px(38.0)).px(px(8.0)).bg(rgba(b.t.surface)).border_b_1().border_color(rgba(b.t.line)).overflow_x_scroll();
+        Some(if word { self.word_bar(root, b, cx) } else { self.cell_bar(root, b, cx) })
+    }
+    fn cell_bar(&self, root: Stateful<Div>, b: Bar, cx: &mut Context<Self>) -> Stateful<Div> {
+        let l = self.worn();
         let (font, size) = (l.font.clone().unwrap_or_else(|| "기본 글꼴".into()), (l.size * 0.75 * 2.0).round() / 2.0);
-        Some(div().id("tools").flex().flex_none().items_center().gap(px(1.0)).h(px(38.0)).px(px(8.0)).bg(rgba(t.surface)).border_b_1().border_color(rgba(t.line)).overflow_x_scroll()
-            .child(drop("font", "글꼴", font, 132.0).on_click(cx.listener(|s, e: &gpui::ClickEvent, _, cx| s.fonts(e.position(), cx))))
-            .child(drop("size", "글자 크기", format!("{size}"), 58.0).on_click(cx.listener(move |s, e: &gpui::ClickEvent, _, cx| {
-                let me = cx.entity();
-                s.drop_list(e.position(), SIZES.iter().map(|n| Cmd::new(n.to_string(), "", act(&me, move |s, w, cx| s.wear(json!({ "font": { "sz": n.to_string() } }), w, cx))).on(*n as f32 == size)).collect(), cx)
-            })))
-            .child(bar())
-            .child(tool("굵게", "굵게 (Ctrl+B)", word(l.bold).font_weight(FontWeight::BOLD).child("가").into_any_element()))
-            .child(tool("기울임꼴", "기울임꼴 (Ctrl+I)", word(l.italic).italic().child("가").into_any_element()))
-            .child(tool("밑줄", "밑줄 (Ctrl+U)", word(l.under).underline().child("가").into_any_element()))
-            .child(tool("취소선", "취소선", word(l.strike).line_through().child("가").into_any_element()))
-            .child(dye("ink", "글자색", div().h(px(17.0)).line_height(px(17.0)).text_size(px(13.5)).text_color(rgba(t.ink)).child("가").into_any_element(), Some(l.fg.unwrap_or(0x000000ff)), true, cx))
-            .child(dye("fill", "채우기 색", div().h(px(17.0)).child(pic("pour")).into_any_element(), l.bg, false, cx))
-            .child(one("edges", "테두리").child(pic("edges")).on_click(cx.listener(|s, e: &gpui::ClickEvent, _, cx| { let l = s.look_commands(&cx.entity()).into_iter().filter(|c| EDGES.iter().any(|e| *c.name == *e.0)).collect(); s.drop_list(e.position(), l, cx) })))
-            .child(bar())
-            .child(tool("왼쪽 맞춤", "왼쪽 맞춤", pic("lefts"))).child(tool("가운데 맞춤", "가운데 맞춤", pic("mids"))).child(tool("오른쪽 맞춤", "오른쪽 맞춤", pic("rights")))
-            .child(tool("셀 안에서 줄 바꿈", "셀 안에서 줄 바꿈", pic("wrap"))).child(tool("칸 합치고 가운데 맞춤", "칸 합치고 가운데 맞춤", pic("merge")))
-            .child(bar())
-            .child(drop("code", "표시 형식", "표시 형식".into(), 98.0).on_click(cx.listener(|s, e: &gpui::ClickEvent, _, cx| {
+        b.faces(root, font, size, [l.bold, l.italic, l.under, l.strike], cx)
+            .child(b.dye("ink", "글자색", b.ink(), Some(l.fg.unwrap_or(0x000000ff)), true, cx))
+            .child(b.dye("fill", "채우기 색", div().h(px(17.0)).child(b.pic("pour")).into_any_element(), l.bg, false, cx))
+            .child(b.one("edges", "테두리").child(b.pic("edges")).on_click(cx.listener(|s, e: &gpui::ClickEvent, _, cx| { let l = s.look_commands(&cx.entity()).into_iter().filter(|c| EDGES.iter().any(|e| *c.name == *e.0)).collect(); s.drop_list(e.position(), l, cx) })))
+            .child(b.bar())
+            .child(b.tool("왼쪽 맞춤", "왼쪽 맞춤", b.pic("lefts"))).child(b.tool("가운데 맞춤", "가운데 맞춤", b.pic("mids"))).child(b.tool("오른쪽 맞춤", "오른쪽 맞춤", b.pic("rights")))
+            .child(b.tool("셀 안에서 줄 바꿈", "셀 안에서 줄 바꿈", b.pic("wrap"))).child(b.tool("칸 합치고 가운데 맞춤", "칸 합치고 가운데 맞춤", b.pic("merge")))
+            .child(b.bar())
+            .child(b.drop("code", "표시 형식", "표시 형식".into(), 98.0).on_click(cx.listener(|s, e: &gpui::ClickEvent, _, cx| {
                 let me = cx.entity();
                 s.drop_list(e.position(), CODES.iter().map(|(n, k)| Cmd::new(*n, "", act(&me, move |s, w, cx| s.wear(json!({ "code": k }), w, cx)))).collect(), cx)
             })))
-            .child(tool("소수 자릿수 늘리기", "소수 자릿수 늘리기", word(false).text_size(px(12.0)).child("+.0").into_any_element()))
-            .child(tool("소수 자릿수 줄이기", "소수 자릿수 줄이기", word(false).text_size(px(12.0)).child("−.0").into_any_element()))
-            .child(bar())
-            .child(tool("서식 지우기", "서식 지우기", pic("rub"))))
+            .child(b.tool("소수 자릿수 늘리기", "소수 자릿수 늘리기", b.word(false).text_size(px(12.0)).child("+.0").into_any_element()))
+            .child(b.tool("소수 자릿수 줄이기", "소수 자릿수 줄이기", b.word(false).text_size(px(12.0)).child("−.0").into_any_element()))
+            .child(b.bar())
+            .child(b.tool("서식 지우기", "서식 지우기", b.pic("rub")))
+    }
+    fn word_bar(&self, root: Stateful<Div>, b: Bar, cx: &mut Context<Self>) -> Stateful<Div> {
+        let (l, p) = (self.wears(), self.shaped());
+        let root = root.child(b.drop("style", "문단 스타일", word::style_name(&p.style), 104.0).on_click(cx.listener(|s, e: &gpui::ClickEvent, _, cx| s.drop_list(e.position(), s.styles(&cx.entity()), cx))));
+        let small = |up: bool| b.word(l.up == if up { 1 } else { -1 }).flex().items_center().child("가").child(div().text_size(px(9.5)).when(up, |d| d.mb(px(7.0))).when(!up, |d| d.mt(px(7.0))).child("2")).into_any_element();
+        b.faces(root, l.font.clone(), l.size, [l.bold, l.italic, l.under, l.strike], cx)
+            .child(b.tool("위 첨자", "위 첨자", small(true))).child(b.tool("아래 첨자", "아래 첨자", small(false)))
+            .child(b.dye("ink", "글자색", b.ink(), Some(l.color), true, cx))
+            .child(b.dye("fill", "형광펜", div().h(px(17.0)).child(b.pic("pen")).into_any_element(), Some(l.back).filter(|c| c & 255 > 0), false, cx))
+            .child(b.bar())
+            .child(b.tool("왼쪽 맞춤", "왼쪽 맞춤 (Ctrl+L)", b.pic("lefts"))).child(b.tool("가운데 맞춤", "가운데 맞춤 (Ctrl+E)", b.pic("mids"))).child(b.tool("오른쪽 맞춤", "오른쪽 맞춤 (Ctrl+Shift+R)", b.pic("rights"))).child(b.tool("양쪽 맞춤", "양쪽 맞춤 (Ctrl+J)", b.pic("fulls")))
+            .child(b.bar())
+            .child(b.tool("글머리 기호", "글머리 기호 (Ctrl+Shift+L)", b.pic("bullets"))).child(b.tool("번호 매기기", "번호 매기기", b.pic("numbers")))
+            .child(b.tool("내어쓰기", "내어쓰기", b.pic("less"))).child(b.tool("들여쓰기", "들여쓰기", b.pic("deeper")))
+            .child(b.one("space", "줄과 문단 간격").child(b.pic("space")).on_click(cx.listener(|s, e: &gpui::ClickEvent, _, cx| {
+                let me = cx.entity();
+                let to = |name: String, v: Value| Cmd::new(name, "", act(&me, move |s, _, cx| s.shape(v.clone(), cx)));
+                let l = LINES.iter().map(|n| to(format!("줄 간격 {n}"), json!({ "line": n }))).chain([Cmd::line()]).chain(AFTER.iter().map(|n| to(if *n == 0 { "문단 뒤 간격 없음".into() } else { format!("문단 뒤 간격 {n}pt") }, json!({ "after": n })))).collect();
+                s.drop_list(e.position(), l, cx)
+            })))
+            .child(b.bar())
+            .child(b.one("grid", "표").child(b.pic("edges")).on_click(cx.listener(|s, e: &gpui::ClickEvent, _, cx| { s.edit.grid = Some(Grid(e.position(), [0, 0])); cx.notify() })))
+            .child(b.tool("서식 지우기", "서식 지우기 (Ctrl+Space)", b.pic("rub")))
+    }
+
+    /// 표의 크기를 고르는 판
+    pub(super) fn grid_box(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let (Grid(at, on), t) = (self.edit.grid.as_ref()?, self.theme());
+        let on = *on;
+        let rows: Vec<_> = (1..=8u32).map(|r| div().flex().children((1..=8u32).map(|c| {
+            let lit = r <= on[0] && c <= on[1];
+            div().id(("size", (r * 10 + c) as usize)).p(px(1.5)).role(gpui::Role::Button).aria_label(format!("{r}행 {c}열")).cursor_pointer()
+                .child(div().size(px(20.0)).rounded(px(3.0)).border_1().border_color(rgba(if lit { t.mark } else { t.line })).when(lit, |d| d.bg(rgba(t.pick))))
+                .on_hover(cx.listener(move |s, over: &bool, _, cx| if let Some(g) = s.edit.grid.as_mut().filter(|_| *over) { g.1 = [r, c]; cx.notify() }))
+                .on_click(cx.listener(move |s, _, w, cx| { s.edit.grid = None; s.table(json!({ "do": "new", "rows": r, "cols": c }), cx); s.focus.focus(w, cx) }))
+        }).collect::<Vec<_>>())).collect();
+        let card = div().id("grid-box").occlude().flex().flex_col().p(px(11.0)).rounded(px(12.0)).border_1().border_color(rgba(t.line)).bg(rgba(t.surface)).text_color(rgba(t.ink)).text_size(px(13.0)).shadow_lg().role(gpui::Role::Dialog).aria_label("표 넣기")
+            .on_mouse_down_out(cx.listener(|s, _, _, cx| { s.edit.grid = None; cx.notify() }))
+            .child(div().pb(px(6.0)).child(if on[0] > 0 { format!("{}행 {}열 표", on[0], on[1]) } else { "표 크기를 고르세요".into() })).children(rows);
+        Some(self.pop(*at, "grid-in", card))
+    }
+    fn pop(&self, at: Point<Pixels>, id: &'static str, card: Stateful<Div>) -> gpui::AnyElement {
+        deferred(anchored().position(at + gpui::point(px(-14.0), px(14.0))).snap_to_window_with_margin(px(8.0)).child(card.with_animation(id, gpui::Animation::new(Duration::from_millis(150)).with_easing(gpui::ease_out_quint()), |d, k| d.opacity(k).mt(px(-6.0 * (1.0 - k)))))).with_priority(1).into_any_element()
     }
 
     /// 자주 쓰는 글꼴 가운데 이 컴퓨터에 있는 것과 이 문서가 쓰는 것
     fn fonts(&self, at: Point<Pixels>, cx: &mut Context<Self>) {
-        let (Some(s), me, now) = (&self.sheet, cx.entity(), self.worn().font) else { return };
+        let (me, now) = (cx.entity(), if self.is_word() { Some(self.wears().font) } else { self.worn().font });
         // shortcut: 컴퓨터의 모든 글꼴을 늘어놓지는 않는다. 바라는 사람이 있으면 찾기 칸이 있는 목록으로 바꾼다.
         let here = cx.text_system().all_font_names();
-        let mut l: Vec<String> = s.fonts();
+        let mut l: Vec<String> = self.sheet.as_ref().map_or(vec![], |s| s.fonts());
+        for w in self.pages.iter().flat_map(|d| &d.wears) { if l.len() < 8 && !l.contains(&w.font) { l.push(w.font.clone()) } }
         let own = l.len();
         l.extend(FONTS.iter().filter(|f| here.iter().any(|h| h == *f)).map(|f| f.to_string()).filter(|f| !l.contains(f)).collect::<Vec<_>>());
-        let mut o: Vec<Cmd> = l.into_iter().map(|f| { let on = now.as_ref() == Some(&f); Cmd::new(f.clone(), "", act(&me, move |s, w, cx| s.wear(json!({ "font": { "name": f } }), w, cx))).on(on) }).collect();
+        let mut o: Vec<Cmd> = l.into_iter().map(|f| { let on = now.as_ref() == Some(&f); Cmd::new(f.clone(), "", act(&me, move |s, w, cx| s.style_text(json!({ "font": { "name": f } }), json!({ "font": f }), w, cx))).on(on) }).collect();
         if own > 0 && own < o.len() { o.insert(own, Cmd::line()) }
         self.drop_list(at, o, cx);
     }
@@ -151,26 +196,66 @@ impl View {
     /// 색 고르는 판
     pub(super) fn dye_box(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let (Dye(ink, at), t) = (self.edit.dye.as_ref()?, self.theme());
-        let (ink, l) = (*ink, self.worn());
-        let now = if ink { l.fg } else { l.bg };
+        let (ink, word) = (*ink, self.is_word());
+        let now = if word { let w = self.wears(); Some(if ink { w.color } else { w.back }) } else { let l = self.worn(); if ink { l.fg } else { l.bg } };
         let wear = move |s: &mut View, c: Option<u32>, w: &mut Window, cx: &mut Context<View>| {
             let hex = c.map_or(String::new(), |c| format!("{c:06X}"));
             s.edit.dye = None;
-            s.wear(if ink { json!({ "font": { "color": hex } }) } else { json!({ "fill": hex }) }, w, cx)
+            let mark = c.and_then(|c| MARKS.iter().find(|m| m.1 == c)).map_or("", |m| m.0);
+            s.style_text(if ink { json!({ "font": { "color": hex } }) } else { json!({ "fill": hex }) }, if ink { json!({ "color": hex }) } else { json!({ "mark": mark }) }, w, cx)
         };
         let dot = |id: (&'static str, usize), c: u32, cx: &mut Context<Self>| div().id(id).size(px(24.0)).rounded(px(6.0)).bg(rgba(c << 8 | 0xff)).border_1().border_color(rgba(t.ink & !0xff | 0x26)).cursor_pointer()
             .hover(|s| s.border_color(rgba(t.ink))).role(gpui::Role::Button).aria_label(format!("#{c:06X}")).flex().items_center().justify_center()
             .when(now == Some(c << 8 | 0xff), |d| d.child(line("check", if c >> 8 & 255 > 0x90 { 0x000000ff } else { 0xffffffff }, 13.0)))
             .on_click(cx.listener(move |s, _, w, cx| wear(s, Some(c), w, cx)));
-        let used = self.sheet.as_ref().map_or(vec![], |s| s.dyes(ink));
-        let rows: Vec<_> = DYES.iter().enumerate().map(|(i, r)| div().flex().gap(px(4.0)).children(r.iter().enumerate().map(|(k, c)| dot(("dye", i * 9 + k), *c, cx)).collect::<Vec<_>>())).collect();
+        let mut used = self.sheet.as_ref().map_or(vec![], |s| s.dyes(ink));
+        for w in self.pages.iter().filter(|_| ink).flat_map(|d| &d.wears) { if used.len() < 9 && !used.contains(&(w.color >> 8)) { used.push(w.color >> 8) } }
+        // Word의 형광펜은 정해진 색뿐이다.
+        let marks: Vec<Vec<u32>> = MARKS.chunks(5).map(|r| r.iter().map(|m| m.1).collect()).collect();
+        let all: Vec<Vec<u32>> = if word && !ink { marks } else { DYES.iter().map(|r| r.to_vec()).collect() };
+        let rows: Vec<_> = all.iter().enumerate().map(|(i, r)| div().flex().gap(px(4.0)).children(r.iter().enumerate().map(|(k, c)| dot(("dye", i * 9 + k), *c, cx)).collect::<Vec<_>>())).collect();
         let own: Vec<_> = used.iter().take(9).enumerate().map(|(i, c)| dot(("own", i), *c, cx)).collect();
         let card = div().id("dyes").occlude().flex().flex_col().gap(px(4.0)).p(px(11.0)).rounded(px(12.0)).border_1().border_color(rgba(t.line)).bg(rgba(t.surface)).text_color(rgba(t.ink)).text_size(px(13.0)).shadow_lg()
-            .role(gpui::Role::Dialog).aria_label(if ink { "글자색" } else { "채우기 색" })
+            .role(gpui::Role::Dialog).aria_label(if ink { "글자색" } else if word { "형광펜" } else { "채우기 색" })
             .on_mouse_down_out(cx.listener(|s, _, _, cx| { s.edit.dye = None; cx.notify() }))
-            .child(self.button("bare", if ink { "자동 (검정)" } else { "채우기 없음" }).justify_start().on_click(cx.listener(move |s, _, w, cx| wear(s, None, w, cx))))
+            .child(self.button("bare", if ink { "자동 (검정)" } else if word { "형광펜 없음" } else { "채우기 없음" }).justify_start().on_click(cx.listener(move |s, _, w, cx| wear(s, None, w, cx))))
             .children(rows)
             .when(!own.is_empty(), |d| d.child(div().pt(px(5.0)).text_size(px(12.0)).text_color(rgba(t.ink2)).child("이 문서의 색")).child(div().flex().gap(px(4.0)).children(own)));
-        Some(deferred(anchored().position(*at + gpui::point(px(-14.0), px(14.0))).snap_to_window_with_margin(px(8.0)).child(card.with_animation("dyes-in", gpui::Animation::new(Duration::from_millis(150)).with_easing(gpui::ease_out_quint()), |d, k| d.opacity(k).mt(px(-6.0 * (1.0 - k)))))).with_priority(1).into_any_element())
+        Some(self.pop(*at, "dyes-in", card))
+    }
+}
+
+/// 도구 줄의 단추를 만드는 것
+struct Bar<'a> { v: &'a View, t: Theme, calm: bool, cmds: Vec<Cmd> }
+
+impl Bar<'_> {
+    fn tip(&self, d: Stateful<Div>, say: &'static str) -> Stateful<Div> { let t = self.t; d.aria_label(say).when(self.calm, |d| d.tooltip(move |_, cx| cx.new(|_| crate::Tip(keys(say).into(), t)).into())) }
+    fn one(&self, id: &'static str, say: &'static str) -> Stateful<Div> { self.tip(self.v.button(id, "").w(px(30.0)).px(px(0.0)), say) }
+    /// 이름으로 명령을 찾아 같은 일을 시킨다.
+    fn tool(&self, name: &'static str, say: &'static str, face: gpui::AnyElement) -> Stateful<Div> {
+        let (on, run) = self.cmds.iter().find(|c| *c.name == *name).cloned().map_or((false, None), |c| (c.on == Some(true), c.run));
+        self.one(name, say).when(on, |d| d.bg(rgba(self.t.pick))).child(face).on_click(move |_, w, cx| if let Some(f) = &run { f(w, cx) })
+    }
+    fn pic(&self, n: &'static str) -> gpui::AnyElement { line(n, self.t.ink, 16.0).into_any_element() }
+    fn word(&self, on: bool) -> Div { div().text_size(px(14.5)).text_color(rgba(if on { self.t.mark } else { self.t.ink })) }
+    fn ink(&self) -> gpui::AnyElement { div().h(px(17.0)).line_height(px(17.0)).text_size(px(13.5)).text_color(rgba(self.t.ink)).child("가").into_any_element() }
+    fn bar(&self) -> Div { div().flex_none().w(px(1.0)).h(px(18.0)).mx(px(5.0)).bg(rgba(self.t.line)) }
+    fn drop(&self, id: &'static str, say: &'static str, text: String, w: f32) -> Stateful<Div> {
+        self.tip(self.v.button(id, "").w(px(w)).px(px(8.0)), say).child(div().flex().items_center().justify_between().w_full().min_w_0().gap(px(4.0)).child(div().min_w_0().truncate().text_color(rgba(self.t.ink)).child(text)).child(line("down", self.t.ink2, 11.0)))
+    }
+    /// 색 단추는 지금 색을 밑에 깔아 보인다.
+    fn dye(&self, id: &'static str, say: &'static str, face: gpui::AnyElement, now: Option<u32>, ink: bool, cx: &mut Context<View>) -> Stateful<Div> {
+        self.one(id, say).child(div().flex().flex_col().items_center().gap(px(1.0)).child(face).child(div().w(px(16.0)).h(px(3.5)).rounded(px(1.0)).map(|d| match now { Some(c) => d.bg(rgba(c)), None => d.border_1().border_color(rgba(self.t.ink2)) })))
+            .on_click(cx.listener(move |s, e: &gpui::ClickEvent, _, cx| { s.edit.dye = Some(Dye(ink, e.position())); cx.notify() }))
+    }
+    /// 글꼴, 크기, 굵게·기울임꼴·밑줄·취소선
+    fn faces(&self, root: Stateful<Div>, font: String, size: f32, on: [bool; 4], cx: &mut Context<View>) -> Stateful<Div> {
+        root.child(self.drop("font", "글꼴", font, 132.0).on_click(cx.listener(|s, e: &gpui::ClickEvent, _, cx| s.fonts(e.position(), cx))))
+            .child(self.drop("size", "글자 크기", format!("{size}"), 66.0).on_click(cx.listener(move |s, e: &gpui::ClickEvent, _, cx| s.pick_size(e.position(), size, cx))))
+            .child(self.bar())
+            .child(self.tool("굵게", "굵게 (Ctrl+B)", self.word(on[0]).font_weight(FontWeight::BOLD).child("가").into_any_element()))
+            .child(self.tool("기울임꼴", "기울임꼴 (Ctrl+I)", self.word(on[1]).italic().child("가").into_any_element()))
+            .child(self.tool("밑줄", "밑줄 (Ctrl+U)", self.word(on[2]).underline().child("가").into_any_element()))
+            .child(self.tool("취소선", "취소선", self.word(on[3]).line_through().child("가").into_any_element()))
     }
 }

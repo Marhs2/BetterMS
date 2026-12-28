@@ -126,6 +126,8 @@ impl View {
     fn set_way(&mut self, way: Way, window: &mut Window, cx: &mut Context<Self>) {
         self.read.keep = self.anchor().map(|a| (a, way.read != self.read.way.read));
         (self.read.way, self.read.edit, self.read.tip) = (way, None, None);
+        // 파일을 다시 읽으면 고치던 것이 사라진다.
+        if self.is_word() && !self.edit.moving { return self.relay(cx) }
         self.open(window, cx);
     }
     fn two(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -195,7 +197,7 @@ impl View {
     /// 누른 자리에서 그대로 뗐다.
     pub(super) fn tap(&mut self, p: [f64; 2], cx: &mut Context<Self>) {
         let Some(d) = self.leaf().cloned() else { return };
-        if let Some((_, g)) = self.link(&d, p) { return self.follow_goal(&d, &g, cx) }
+        if let Some((_, g)) = self.link(&d, p) { self.leave_caret(cx); return self.follow_goal(&d, &g, cx) }
         let memo = self.read.way.marks.then(|| d.under(self.sight(), p)).flatten().and_then(|at| d.pinned(at).find_map(|p| match p.1 { Pin::Memo(m) => Some(m), _ => None }));
         if memo.is_some() { (self.read.memo, self.read.shut) = (memo, false); cx.notify() }
     }
@@ -205,7 +207,7 @@ impl View {
         let link = inside.then(|| self.link(&d, p)).flatten();
         let cursor = if link.is_some() { Some(CursorStyle::PointingHand) } else { (inside && d.under(self.sight(), p).is_some()).then_some(CursorStyle::IBeam) };
         let on = link.as_ref().and_then(|(r, g)| Some((r.clone(), match g {
-            Goal::Url(u) => u.chars().take(300).collect(),
+            Goal::Url(u) => u.chars().take(300).collect::<String>() + &if self.writing() { keys("\nCtrl+클릭으로 열기") } else { String::new() },
             Goal::Id(i) => d.pins.iter().find(|p| matches!(&p.1, Pin::Note(k) if k == i)).map(|p| d.copy(p.0.start, p.0.end).trim().chars().take(600).collect())?,
             Goal::App => "다른 앱으로 열기".into(),
             Goal::Play(_) => keys("재생 (Alt+P)"),

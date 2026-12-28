@@ -326,7 +326,9 @@ fn pages(v: Value) -> Res<String> {
     let doc = store().docs.get(&(v["id"].as_u64().unwrap_or(0) as u32)).cloned().ok_or("이미 닫힌 문서입니다.")?;
     let Doc::Word(w) = &*doc else { return Err("쪽이 없는 문서입니다.".into()) };
     let now = read(w).pkg.snap();
-    docx::open(&now, true).map(|v| v.to_string())
+    let mut o = docx::open(&now, true)?;
+    (o["id"], o["kind"]) = (v["id"].clone(), "docx".into());
+    Ok(o.to_string())
 }
 
 fn sheet(v: Value) -> Res<String> {

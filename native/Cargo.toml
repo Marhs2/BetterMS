@@ -22,6 +22,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 unicode-bidi = "0.3.18"
 unicode-linebreak = "0.1.5"
+unicode-segmentation = "1.14.0"
 gpui_platform = { version = "0.3.0", features = ["x11"] }
 
 # GPUI가 이미 쓰는 것. 인쇄 창과 프린터에 그리기.

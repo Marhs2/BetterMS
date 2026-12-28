@@ -902,15 +902,17 @@ impl<'a> Doc<'a> {
         }
         if let Some(h) = first(c, "highlight").and_then(|h| h.a("val")) {
             let v = match h {
-                "darkYellow" => "olive",
-                "lightGray" => "lightgray",
-                "darkGray" => "darkgray",
-                "darkBlue" => "darkblue",
-                "darkCyan" => "darkcyan",
-                "darkGreen" => "darkgreen",
-                "darkMagenta" => "darkmagenta",
-                "darkRed" => "darkred",
-                h @ ("yellow" | "green" | "cyan" | "magenta" | "blue" | "red" | "black" | "white") => h,
+                // Word의 이름은 CSS의 같은 이름과 색이 다르다.
+                "green" => "#00ff00",
+                "lightGray" => "#c0c0c0",
+                "darkGray" => "#808080",
+                "darkBlue" => "#000080",
+                "darkCyan" => "#008080",
+                "darkGreen" => "#008000",
+                "darkMagenta" => "#800080",
+                "darkRed" => "#800000",
+                "darkYellow" => "#808000",
+                h @ ("yellow" | "cyan" | "magenta" | "blue" | "red" | "black" | "white") => h,
                 _ => "transparent",
             };
             let _ = write!(s, "background:{v};");

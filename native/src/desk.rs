@@ -65,7 +65,7 @@ impl Shell {
         l.push(Cmd::new("단축키 보기", "F1", act(&me, |s, w, cx| s.help(w, cx))).of("도움"));
         l.push(Cmd::new("설정", "Ctrl+,", act(&me, |s, w, cx| s.settings(w, cx))).of("도움"));
         // 칸이 직접 받는 키는 다른 기능에 적지 않는다.
-        let own: Vec<_> = l.iter().filter(|c| c.own).map(|c| c.key).collect();
+        let own: Vec<_> = l.iter().filter(|c| c.own && !c.off).map(|c| c.key).collect();
         for c in l.iter_mut().filter(|c| !c.own && own.contains(&c.key)) { c.key = "" }
         // 같은 묶음끼리 모은다.
         let order = ["파일", "탭", "보기", "이동", "이 문서", "고치기", "서식", "시트", "발표", "도움"];

@@ -740,14 +740,14 @@ impl View {
         self.picked(false, cx);
         true
     }
-    pub(super) fn popped_up(&self) -> bool { self.book.pop.is_some() || self.edit.dye.is_some() }
+    pub(super) fn popped_up(&self) -> bool { self.book.pop.is_some() || self.edit.dye.is_some() || self.edit.grid.is_some() }
     /// Esc로 맨 위의 것부터 닫는다. 닫았으면 참
     pub(super) fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.edit.dye.take().is_some() { cx.notify(); return true }
+        if self.edit.dye.take().is_some() || self.edit.grid.take().is_some() { cx.notify(); return true }
         if self.book.pop.is_some() { self.shut_filter(window, cx); return true }
         let had = self.book.side.take().is_some();
         if had { self.focus.focus(window, cx); cx.notify() }
-        had
+        had || self.leave_caret(cx)
     }
     /// 필터 상자에서 Enter: 찾은 값만 남기고 닫는다.
     pub(super) fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {

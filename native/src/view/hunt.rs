@@ -188,6 +188,8 @@ impl View {
         if let Some(d) = self.pages.clone() {
             let (a, e) = self.hits[i];
             self.text = [a, a];
+            // 글을 고치는 중이면 찾은 글을 골라, 찾기를 닫고 바로 고치게 한다.
+            if self.writing() && !self.edit.stale { self.text = [a, e]; self.aimed(false, cx) }
             let (z, room) = (self.zoom, self.room());
             if let Some(p) = &d.plain {
                 let x = p.across(&d.text, a) as f64 * z;

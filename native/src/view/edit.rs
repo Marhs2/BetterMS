@@ -52,9 +52,9 @@ pub struct Edit {
     busy: bool,
     /// 아직 끝나지 않은 고치기의 수와, 엔진이 알려 준 저장할 것이 있는지
     left: usize,
-    real: bool,
+    pub(super) real: bool,
     /// 되돌릴 수 있는 수와 다시 할 수 있는 수
-    steps: [u64; 2],
+    pub(super) steps: [u64; 2],
     clip: Option<Clip>,
     /// 답이 오기 전에 미리 보일 글과, 엔진이 셈을 마쳤는지
     pub(super) early: Vec<(One, bool)>,
@@ -77,17 +77,31 @@ pub struct Edit {
     pub(super) tag: Option<(String, Entity<Field>)>,
     /// 색 고르는 판
     pub(super) dye: Option<tools::Dye>,
+    /// 마지막으로 저장을 시킨 때의 `turn`
+    kept: usize,
+    /// Word: 커서, 쪽을 다시 놓은 뒤에 할 일, 다시 놓기, 놓은 뒤 커서를 따라가고 그림을 새로 그릴지, 조합하며 넣은 글, 표의 크기를 고르는 판
+    pub(super) caret: Option<word::Caret>,
+    pub(super) held: VecDeque<word::Held>,
+    pub(super) lay: Task<()>,
+    /// 다시 놓을 때 쓰려고 재어 둔 글
+    pub(super) shapes: std::sync::Arc<std::sync::Mutex<crate::page::Shapes>>,
+    pub(super) laying: bool,
+    pub(super) loose: bool,
+    pub(super) follow: bool,
+    pub(super) repic: bool,
+    pub(super) sent: String,
+    pub(super) grid: Option<tools::Grid>,
 }
 
 impl Edit {
     pub(super) fn new(focus: &FocusHandle, cx: &mut Context<View>) -> Edit {
         let pen = cx.new(|cx| { let mut f = Field::new(cx); (f.focus, f.guest, f.quiet) = (focus.clone(), true, true); f });
         let watch = cx.observe(&pen, |s: &mut View, _, cx| s.penned(cx));
-        Edit { pen, _watch: watch, at: None, jobs: VecDeque::new(), task: Task::ready(()), busy: false, left: 0, real: false, steps: [0; 2], clip: None, early: vec![], stale: false, turn: 0, moving: false, moved: vec![], land: None, warned: false, clash: None, later: None, tag: None, dye: None }
+        Edit { pen, _watch: watch, at: None, jobs: VecDeque::new(), task: Task::ready(()), busy: false, left: 0, real: false, steps: [0; 2], clip: None, early: vec![], stale: false, turn: 0, moving: false, moved: vec![], land: None, warned: false, clash: None, later: None, tag: None, dye: None, kept: 0, caret: None, held: VecDeque::new(), lay: Task::ready(()), shapes: Default::default(), laying: false, loose: false, follow: false, repic: false, sent: String::new(), grid: None }
     }
 }
 
-fn note(text: impl Into<String>) -> Say { Say::Note(Note::new("edit", text)) }
+pub(super) fn note(text: impl Into<String>) -> Say { Say::Note(Note::new("edit", text)) }
 fn mark(text: &str) -> u64 { BuildHasherDefault::<DefaultHasher>::default().hash_one(text.trim_end_matches('\n')) }
 
 /// 오늘을 엑셀이 세는 날수로
@@ -139,6 +153,7 @@ fn name(a: [u32; 2], b: [u32; 2]) -> String {
 
 impl View {
     fn penned(&mut self, cx: &mut Context<Self>) {
+        if self.is_word() { return self.typed(cx) }
         if self.edit.at.is_none() && !self.edit.pen.read(cx).text.is_empty() { self.start(true, false, cx) }
         cx.notify();
     }
@@ -177,7 +192,7 @@ impl View {
         self.picked(true, cx);
     }
     /// 고치는 문서는 미리 보기 탭으로 두지 않는다.
-    fn pin_tab(&mut self, cx: &mut Context<Self>) { if std::mem::take(&mut self.peek) { cx.emit(Say::Ready) } }
+    pub(super) fn pin_tab(&mut self, cx: &mut Context<Self>) { if std::mem::take(&mut self.peek) { cx.emit(Say::Ready) } }
 
     fn cancel(&mut self, cx: &mut Context<Self>) {
         self.edit.at = None;
@@ -365,6 +380,7 @@ impl View {
     /// `then`: 저장이 끝나면 할 일
     pub fn save(&mut self, then: Option<Act>, window: &mut Window, cx: &mut Context<Self>) {
         self.commit(window, cx);
+        self.stop_pen(cx);
         self.flush(window, cx);
         if !self.unsaved(cx) { return match then { Some(f) => window.defer(cx, move |w, cx| f(w, cx)), None => cx.emit(note("바뀐 것이 없습니다")) } }
         self.store(self.path.clone(), false, false, then, window, cx);
@@ -375,6 +391,7 @@ impl View {
     }
     pub fn save_as(&mut self, then: Option<Act>, window: &mut Window, cx: &mut Context<Self>) {
         self.commit(window, cx);
+        self.stop_pen(cx);
         self.flush(window, cx);
         let old = Path::new(&self.path).to_path_buf();
         let ask = cx.prompt_for_new_path(old.parent().unwrap_or(Path::new("")), Some(&self.name));
@@ -396,19 +413,19 @@ impl View {
 
     /// 밀린 일을 뒤에서 차례로 하고, 다 하면 시트를 다시 읽는다.
     pub(super) fn work(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.edit.busy || self.meta.is_none() { return }
+        if self.edit.busy || self.meta.is_none() && !self.is_word() { return }
         self.edit.busy = true;
         self.edit.task = cx.spawn_in(window, async move |me, cx| {
             loop {
                 // 저장은 혼자 한다. 앞의 저장이 남긴 때를 알아야 한다.
                 let Ok(jobs) = me.update(cx, |s, _| {
+                    s.edit.kept = s.edit.turn;
                     let j = &mut s.edit.jobs;
                     let n = j.iter().take_while(|j| !matches!(j, Job::Save { .. })).count().max(1).min(j.len());
                     j.drain(..n).collect::<Vec<_>>()
                 }) else { return };
                 if !jobs.is_empty() {
-                    let Ok((stamp, Some(m))) = me.read_with(cx, |s, _| (s.about.stamp, s.meta.clone())) else { return };
-                    let id = m.id;
+                    let Ok((stamp, m, Some(id))) = me.read_with(cx, |s, _| (s.about.stamp, s.meta.clone(), s.meta.as_ref().map(|m| m.id).or(s.pages.as_ref().map(|d| d.id)))) else { return };
                     let asks: Vec<_> = jobs.iter().map(|j| match j {
                         Job::Put { body, .. } => { let mut b = body.clone(); b["id"] = json!(id); ("/api/edit", b) }
                         Job::Turn(again) => ("/api/undo", json!({ "id": id, "again": again })),
@@ -417,7 +434,7 @@ impl View {
                     let done = cx.background_spawn(async move {
                         asks.into_iter().map(|(to, b)| {
                             let r = sheet::ask(to, b).and_then(|b| serde_json::from_slice::<Value>(&b).map_err(|e| e.to_string()));
-                            if let Ok(v) = &r { m.restyle(v) }
+                            if let (Ok(v), Some(m)) = (&r, &m) { m.restyle(v) }
                             r
                         }).collect::<Vec<_>>()
                     }).await;
@@ -491,7 +508,8 @@ impl View {
             (Job::Save { path, utf8, then, .. }, Ok(v)) => {
                 // 고른 인코딩으로 다시 읽으면 글자가 깨진다.
                 if utf8 { self.book.read[0].clear(); self.edit.stale = true }
-                (self.edit.real, self.edit.clash, self.lost) = (false, None, false);
+                // Word는 저장하는 동안에도 고칠 수 있다.
+                (self.edit.real, self.edit.clash, self.lost) = (self.edit.turn != self.edit.kept, None, false);
                 self.about.stamp = serde_json::from_value(v["stamp"].clone()).unwrap_or(None);
                 if path != self.path { (self.name, self.kind) = name_of(&path); self.path = path; cx.emit(Say::Ready) }
                 cx.emit(Say::Note(Note::new("edit", format!("저장했습니다: {}", self.name))));
@@ -627,9 +645,11 @@ impl View {
             Cmd::new("열 삭제", "", act(me, |s, w, cx| s.remove(1, w, cx))).off(all[1]),
         ].into_iter().chain(self.tab_commands(me)).map(|c| c.of("고치기").own()).collect();
         if self.is_sheets() { l.extend(self.look_commands(me)) }
-        l.push(Cmd::new("저장", "Ctrl+S", act(me, |s, w, cx| s.save(None, w, cx))).of("파일"));
-        l.push(Cmd::new("다른 이름으로 저장", "Ctrl+Shift+S", act(me, |s, w, cx| s.save_as(None, w, cx))).of("파일"));
+        l.extend(self.save_commands(me));
         l
+    }
+    pub(super) fn save_commands(&self, me: &Entity<View>) -> [Cmd; 2] {
+        [Cmd::new("저장", "Ctrl+S", act(me, |s, w, cx| s.save(None, w, cx))).of("파일"), Cmd::new("다른 이름으로 저장", "Ctrl+Shift+S", act(me, |s, w, cx| s.save_as(None, w, cx))).of("파일")]
     }
     /// 고른 칸에 하는 일의 키. 받았으면 참
     pub(super) fn edit_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
