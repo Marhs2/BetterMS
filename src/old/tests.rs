@@ -100,6 +100,32 @@ fn locked_excel97_asks_for_the_password() {
     has(&part(&b, "xl/sharedStrings.xml"), &["가나abc"]);
 }
 
+/// 빨리 저장한 파일: 글이 두 조각으로 뒤바뀌어 있고 꾸밈이 조각에도 붙는다.
+#[test]
+fn fast_saved_word97_becomes_docx() {
+    let (mut main, mut table) = (vec![0u8; 3072], vec![]);
+    let put = |b: &mut Vec<u8>, at: usize, v: &[u8]| b[at..at + v.len()].copy_from_slice(v);
+    put(&mut main, 0, &le(&[0xa5ec, 0xc1, 0, 0, 0, 0x200]));
+    put(&mut main, 76, &9u32.to_le_bytes());
+    put(&mut main, 1024, &utf("둘째\r"));
+    put(&mut main, 2048, b"one\x93x\r");
+    // 글자 꾸밈 한 쪽: 2048부터 세 글자가 굵다.
+    put(&mut main, 2560, &[2048u32.to_le_bytes(), 2051u32.to_le_bytes()].concat());
+    put(&mut main, 2568, &[20]);
+    put(&mut main, 2600, &[3, 0x35, 8, 1]);
+    main[2560 + 511] = 1;
+    let mut add = |n: usize, b: Vec<u8>| { let at = table.len() as u32; put(&mut main, 154 + n * 8, &[at.to_le_bytes(), (b.len() as u32).to_le_bytes()].concat()); table.extend(b) };
+    let mut pieces: Vec<u8> = [0u32, 6, 9].iter().flat_map(|v| v.to_le_bytes()).collect();
+    pieces.extend([&[0u8, 0][..], &(4096u32 | 1 << 30).to_le_bytes(), &[0, 0], &[0, 0], &1024u32.to_le_bytes(), &[1, 0]].concat());
+    add(33, [&[1u8, 3, 0, 0x36, 8, 1, 2][..], &(pieces.len() as u32).to_le_bytes(), &pieces].concat());
+    add(12, [2048u32, 2051, 5].iter().flat_map(|v| v.to_le_bytes()).collect());
+    let (b, _) = convert(build(&[("WordDocument", main.clone()), ("1Table", table.clone())]), "doc", None).unwrap();
+    has(&part(&b, "word/document.xml"), &["<w:r><w:rPr><w:b/></w:rPr><w:t xml:space=\"preserve\">one</w:t></w:r><w:r><w:t xml:space=\"preserve\">\u{201c}x</w:t></w:r></w:p>", "<w:i/></w:rPr><w:t xml:space=\"preserve\">둘째</w:t>"]);
+    // 암호가 걸렸는데 방식을 모르면 말로 끝난다.
+    main[11] |= 0x81;
+    assert_eq!(convert(build(&[("WordDocument", main), ("1Table", table)]), "doc", None).unwrap_err(), crypt::UNKNOWN);
+}
+
 #[test]
 fn other_files_with_old_names_are_explained() {
     for (b, word) in [(&b"<html><table>"[..], "HTML"), (b"{\\rtf1 a}", "rtf"), (b"\x09\x04\x06\x00", "Excel 4"), (b"abc", "손상")] {
