@@ -1,7 +1,7 @@
 //! 파일 안의 파트를 더하고 잇고 복사하기. 발표와 통합 문서가 함께 쓴다.
 
 use crate::ooxml::*;
-use crate::raw::{append, tree, with_attr, Node, ODD};
+use crate::raw::{append, clean, tree, with_attr, Node, ODD};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
@@ -119,6 +119,47 @@ pub fn address(raw: &str) -> Res<String> {
     Ok(if s.contains('@') && !s.contains('/') { format!("mailto:{s}") } else { format!("https://{s}") })
 }
 /// 링크를 걸 글이 없을 때 대신 적을 글
+/// 메모에 적을 글
+pub fn said(v: &Value) -> Res<String> {
+    let t = clean(v.as_str().unwrap_or("")).replace('\u{c}', " ");
+    if t.trim().is_empty() { return Err("메모에 적을 글이 없습니다.".into()) }
+    if t.chars().count() > 30_000 { return Err("메모가 너무 깁니다.".into()) }
+    Ok(t)
+}
+
+/// 1970년부터 센 지금의 초
+pub fn now() -> i64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.as_secs() as i64) }
+/// 컴퓨터의 시간대가 세계 시각보다 앞선 초. Word와 한글은 적은 사람의 시각을 그대로 적는다.
+pub fn zone() -> i64 {
+    #[cfg(unix)]
+    {
+        extern "C" { fn localtime_r(t: *const i64, tm: *mut [i64; 8]) -> *mut u8; }
+        // `struct tm`은 int 아홉 개 뒤에 시간대의 차이를 long으로 둔다.
+        let mut tm = [0i64; 8];
+        // SAFETY: 64비트의 리눅스와 macOS에서 `struct tm`은 56바이트라 넘치지 않는다.
+        if unsafe { localtime_r(&now(), &mut tm) }.is_null() { 0 } else { tm[5] }
+    }
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        extern "system" { fn GetTimeZoneInformation(z: *mut [i32; 43]) -> u32; }
+        // 차이가 0번째, 표준 시간과 여름 시간에 더할 것이 21번째와 42번째에 있다. 모두 분이다.
+        let mut z = [0i32; 43];
+        // SAFETY: `TIME_ZONE_INFORMATION`은 172바이트다.
+        match unsafe { GetTimeZoneInformation(&mut z) } { 1 => -60 * (z[0] + z[21]) as i64, 2 => -60 * (z[0] + z[42]) as i64, 0 => -60 * z[0] as i64, _ => 0 }
+    }
+}
+/// 1970년부터 센 초 → `2026-01-02T03:04:05Z`
+pub fn utc(s: i64) -> String {
+    // 3월에 시작하는 해로 세면 윤일이 해의 끝에 온다.
+    let day = s.div_euclid(86_400) + 719_468;
+    let (era, d) = (day.div_euclid(146_097), day.rem_euclid(146_097));
+    let y = (d - d / 1460 + d / 36_524 - d / 146_096) / 365;
+    let doy = d - (365 * y + y / 4 - y / 100);
+    let m = (5 * doy + 2) / 153;
+    let (dd, mm) = (doy - (153 * m + 2) / 5 + 1, if m < 10 { m + 3 } else { m - 9 });
+    format!("{:04}-{mm:02}-{dd:02}T{:02}:{:02}:{:02}Z", y + era * 400 + (mm < 3) as i64, s.rem_euclid(86_400) / 3600, s.rem_euclid(3600) / 60, s.rem_euclid(60))
+}
 pub fn shown(url: &str) -> &str { url.strip_prefix("mailto:").unwrap_or(url) }
 
 impl Package {

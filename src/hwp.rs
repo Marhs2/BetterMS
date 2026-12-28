@@ -228,6 +228,9 @@ pub enum Item {
     Br,
     Obj(Box<Obj>),
     Note(Box<Note>),
+    /// 메모의 시작과, 번호로 짝을 찾는 끝
+    Memo(Box<Memo>),
+    Said(String),
     /// 하이퍼링크의 시작. 다른 필드는 주소가 없다.
     Open(Option<String>),
     Close,
@@ -261,9 +264,20 @@ pub struct Num {
 }
 
 pub struct Note {
-    /// 0 각주, 1 미주, 2 메모
+    /// 0 각주, 1 미주
     pub kind: u8,
     pub num: Num,
+    pub paras: Vec<Para>,
+}
+
+#[derive(Default)]
+pub struct Memo {
+    /// 비었으면 고칠 수 없다. 같은 것이 또 나오면 처음 것에 글을 보탠다.
+    pub id: String,
+    pub who: String,
+    pub when: Option<String>,
+    /// 끝이 따로 적혀 있는지
+    pub open: bool,
     pub paras: Vec<Para>,
 }
 
@@ -445,8 +459,10 @@ pub struct Render<'a> {
     outline: Cell<u32>,
     counts: RefCell<HashMap<(bool, u32), [i64; 10]>>,
     notes: RefCell<Vec<(u8, String)>>,
+    /// 메모와, 이름과 메모 번호의 짝
+    memos: RefCell<(Vec<Value>, Vec<String>, HashMap<String, usize>)>,
     heads: Cell<u32>,
-    /// 각주나 메모를 적는 동안에는 글의 자리를 적지 않는다.
+    /// 각주를 적는 동안에는 글의 자리를 적지 않는다.
     mute: Cell<bool>,
     plain: (Char, ParaPr),
     size: Size,
@@ -456,7 +472,7 @@ pub struct Render<'a> {
 pub fn view(doc: &Doc) -> Res<Value> {
     let r = Render {
         doc, css: RefCell::default(), geo: Cell::default(), tab: Cell::new(0.0), outline: Cell::new(0), counts: RefCell::default(),
-        notes: RefCell::default(), heads: Cell::new(0), mute: Cell::new(false), plain: Default::default(), size: Size::default(),
+        notes: RefCell::default(), memos: RefCell::default(), heads: Cell::new(0), mute: Cell::new(false), plain: Default::default(), size: Size::default(),
     };
     let mut out: Vec<Value> = vec![];
     let mut hold = Hold::default();
@@ -467,13 +483,22 @@ pub fn view(doc: &Doc) -> Res<Value> {
     let Some(last) = out.last_mut() else { return Err("문서에 표시할 내용이 없습니다.".into()) };
     // shortcut: 각주는 쪽 아래가 아니라 문서 끝에 모은다. 쪽 아래에 두려면 쪽 나누기를 직접 계산해야 한다.
     let notes = r.notes.take();
-    for kind in 0..3 {
+    for kind in 0..2 {
         let list: String = notes.iter().filter(|n| n.0 == kind).map(|n| n.1.as_str()).collect();
         if !list.is_empty() {
             last["html"] = json!(format!("{}<div class=\"notes\">{list}</div>", last["html"].as_str().unwrap_or("")));
         }
     }
-    Ok(json!({ "type": "pages", "sections": out }))
+    let mut o = json!({ "type": "pages", "sections": out });
+    let (memos, people, _) = r.memos.take();
+    if !memos.is_empty() { o["review"] = json!({ "people": people, "changes": [], "memos": memos }) }
+    Ok(o)
+}
+
+/// 서식을 뺀 글
+fn said(l: &[Para]) -> String {
+    let one = |p: &Para| p.runs.iter().map(|r| match &r.1 { Item::Text(t) => t.as_str(), Item::Tab => "\t", Item::Br => "\n", Item::Obj(b) => if matches!(b.what, What::Table(_)) { "(표)" } else { "(그림)" }, _ => "" }).collect::<String>();
+    l.iter().map(one).collect::<Vec<_>>().join("\n")
 }
 
 /// 다시 정할 때까지 이어지는 머리말·꼬리말·쪽 번호.
@@ -551,6 +576,8 @@ impl<'a> Render<'a> {
         let mut g = Geo {
             w, h, ml: side(p.left + p.gutter), mr: side(p.right), mt: side(p.top + p.head), mb: side(p.bottom + p.foot), hd: side(p.top), ft: side(p.bottom), lead: 0.0,
         };
+        // 파일에 적힌 여백: 위, 아래, 왼쪽, 오른쪽
+        let edge = [p.top, p.bottom, p.left, p.right].map(side);
         if g.ml + g.mr > w - 40.0 {
             (g.ml, g.mr) = (20.0, 20.0);
         }
@@ -615,7 +642,7 @@ impl<'a> Render<'a> {
             }
             let (html, pages) = self.flow(paras, &mut cols);
             out.push(json!({
-                "w": w, "h": h, "mt": g.mt - g.lead, "mb": g.mb - g.lead, "ml": g.ml, "mr": g.mr, "hd": g.hd, "ft": g.ft,
+                "w": w, "h": h, "mt": g.mt - g.lead, "mb": g.mb - g.lead, "ml": g.ml, "mr": g.mr, "hd": g.hd, "ft": g.ft, "edge": edge,
                 "titlePg": hide != s.rest, "start": start, "hf": hf, "html": html, "pages": pages,
             }));
         }
@@ -847,7 +874,7 @@ impl<'a> Render<'a> {
         self.fence(&fixed, cx, o);
         self.stacked(&stack, pr, cx, o);
 
-        let shown = |i: &Item| !matches!(i, Item::Band(..) | Item::PageNo(_) | Item::Restart(_) | Item::Hide(_) | Item::Cols(_) | Item::Mark(_) | Item::Open(_) | Item::Close | Item::Pen(_) | Item::Del(_));
+        let shown = |i: &Item| !matches!(i, Item::Band(..) | Item::PageNo(_) | Item::Restart(_) | Item::Hide(_) | Item::Cols(_) | Item::Mark(_) | Item::Open(_) | Item::Close | Item::Memo(_) | Item::Said(_) | Item::Pen(_) | Item::Del(_));
         let mut inner = p.runs.iter().filter(|(_, i)| shown(i) && !matches!(i, Item::Obj(b) if !b.inline)).peekable();
         // 자리를 차지하는 개체만 있는 문단에는 제 줄이 없다.
         if !stack.is_empty() && inner.peek().is_none() && body.is_empty() {
@@ -955,7 +982,7 @@ impl<'a> Render<'a> {
             body += m;
         }
         let bare = body.len();
-        let seat = p.seat.filter(|_| self.seated(cx));
+        let seat = p.seat.filter(|_| self.seated());
         self.inline(p, pr, cx, &mut body);
         let own = seat.is_none_or(|s| body[bare..].contains(&format!(" data-o=\"{s},")));
         if body[bare..].contains("class=\"ts") {
@@ -976,8 +1003,8 @@ impl<'a> Render<'a> {
         let _ = write!(o, "<div class=\"p\"{}{info} style=\"{css}\">{body}</div>", head.unwrap_or_default());
     }
 
-    fn seated(&self, cx: Cx) -> bool {
-        cx.band.is_none() && !self.mute.get()
+    fn seated(&self) -> bool {
+        !self.mute.get()
     }
 
     /// 탭 위치 목록. 정한 자리 뒤로는 기본 간격으로 이어진다.
@@ -1044,7 +1071,7 @@ impl<'a> Render<'a> {
     fn inline(&self, p: &Para, pr: &ParaPr, cx: Cx, o: &mut String) {
         let mut links: Vec<bool> = vec![];
         let (mut pen, mut del, from) = (None, false, o.len());
-        let seat = p.seat.filter(|_| self.seated(cx));
+        let seat = p.seat.filter(|_| self.seated());
         for (n, (id, item)) in p.runs.iter().enumerate() {
             if self.size.full(o.len() - from) {
                 break;
@@ -1054,7 +1081,7 @@ impl<'a> Render<'a> {
             let whole = at.filter(|(_, a)| match item {
                 Item::Text(t) => t.chars().count() != a[1] as usize,
                 Item::Obj(b) => b.inline,
-                Item::Open(_) | Item::Close => false,
+                Item::Open(_) | Item::Close | Item::Memo(_) | Item::Said(_) => false,
                 _ => true,
             });
             if let Some((s, [off, n])) = whole {
@@ -1085,6 +1112,8 @@ impl<'a> Render<'a> {
                 }
                 Item::Obj(_) => {}
                 Item::Note(n) => self.note(n, *id, o),
+                Item::Memo(m) => self.memo(m, o),
+                Item::Said(k) => if let Some(i) = self.memos.borrow().2.get(k) { let _ = write!(o, "<i class=\"cz\" data-c=\"{i}\"></i><i class=\"cr\" data-c=\"{i}\"></i>"); },
                 Item::Open(href) => {
                     if let Some(h) = href {
                         let _ = write!(o, "<a href=\"{}\">", esc(&self.link(h)));
@@ -1141,13 +1170,28 @@ impl<'a> Render<'a> {
         }
     }
 
+    /// 꼴은 `docx::memos`와 같다.
+    fn memo(&self, m: &Memo, o: &mut String) {
+        let (list, people, by) = &mut *self.memos.borrow_mut();
+        let text = said(&m.paras);
+        self.size.add(text.len());
+        if let Some(i) = by.get(&m.id).filter(|_| !m.id.is_empty()) {
+            if list[*i]["text"] == "" { list[*i]["text"] = json!(text) }
+            return;
+        }
+        let who = people.iter().position(|p| *p == m.who).unwrap_or_else(|| { people.push(m.who.clone()); people.len() - 1 });
+        let _ = write!(o, "<i class=\"{}\" data-c=\"{}\"></i>", if m.open { "ca" } else { "cr" }, list.len());
+        by.insert(m.id.clone(), list.len());
+        list.push(json!({ "id": Some(&m.id).filter(|i| !i.is_empty()), "who": who, "at": m.when, "text": text, "done": false, "replies": [] }));
+    }
+
     fn note(&self, n: &Note, id: u32, o: &mut String) {
-        let (at, before) = {
+        let at = {
             let mut all = self.notes.borrow_mut();
             all.push((n.kind, String::new()));
-            (all.len() - 1, all.iter().filter(|m| m.0 == n.kind).count())
+            all.len() - 1
         };
-        let label = if n.kind == 2 { format!("[메모 {before}]") } else { format!("{}{}{}", esc(&n.num.pre), count(n.num.n, n.num.fmt), esc(&n.num.post)) };
+        let label = format!("{}{}{}", esc(&n.num.pre), count(n.num.n, n.num.fmt), esc(&n.num.post));
         let _ = write!(o, "<span style=\"{}\"><sup><a href=\"#n{}-{at}\">{label}</a></sup></span>", self.run_css(id, 1), self.doc.id);
         // 각주 본문은 대개 제 번호로 시작한다. 없을 때만 붙인다.
         let own = n.paras.iter().flat_map(|p| &p.runs).any(|r| matches!(&r.1, Item::Num(k) if matches!(k.kind, 1 | 2)));

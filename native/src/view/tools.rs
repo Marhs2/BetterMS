@@ -168,6 +168,7 @@ impl View {
 
     pub(super) fn tool_bar(&self, window: &Window, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let word = self.is_word();
+        if self.is_pdf() && self.tools { return Some(self.ink_bar(window, cx)) }
         if !self.tools || !word && !self.is_sheets() && !self.is_md() { return None }
         let me = cx.entity();
         // 펼친 목록을 설명이 가리지 않게 한다.
@@ -187,6 +188,18 @@ impl View {
             .child(b.tool("기울임꼴", "기울임꼴 (Ctrl+I)", b.word(false).italic().child("가").into_any_element()))
             .child(b.tool("코드", "코드 (Ctrl+E)", b.pic("code"))).child(b.tool("링크 넣기", "링크 (Ctrl+Shift+K)", b.pic("link")))
             .child(b.tool("글머리 목록", "글머리 목록 (Ctrl+Shift+L)", b.pic("bullets"))).child(b.tool("번호 목록", "번호 목록", b.pic("numbers"))))
+    }
+    fn ink_bar(&self, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        let b = Bar { v: self, t: self.theme(), calm: self.focus.is_focused(window), cmds: self.ink_commands(&cx.entity()) };
+        let n = self.pages.as_ref().map_or(0, |d| d.marks.len());
+        let on = self.read.ink.list;
+        div().id("tools").flex().flex_none().items_center().gap(px(1.0)).h(px(38.0)).px(px(8.0)).bg(rgba(b.t.surface)).border_b_1().border_color(rgba(b.t.line)).overflow_x_scroll()
+            .children(ink::INKS.map(|(name, say, c)| b.tool(name, say, div().size(px(17.0)).rounded(px(4.0)).border_1().border_color(rgba(b.t.ink & !0xff | 0x30)).bg(rgba(u32::from_be_bytes([c[0], c[1], c[2], 255]))).into_any_element())))
+            .child(b.tool("밑줄", "밑줄 (Ctrl+U)", b.word(false).underline().child("가").into_any_element())).child(b.tool("취소선", "취소선", b.word(false).line_through().child("가").into_any_element()))
+            .child(b.bar())
+            .child(b.one("note", "메모 (Shift+F2)").child(b.pic("note")).on_click(cx.listener(|s, _, _, cx| s.ask_ink(cx)))).child(b.tool("메모나 표시 지우기", "고른 메모나 표시 지우기 (Delete)", b.pic("rub")))
+            .child(b.bar())
+            .child(b.tip(self.button("inks", format!("메모와 표시 {}", number(n as f64))), "메모와 표시 목록 (Ctrl+Shift+M)").when(on, |d| d.bg(rgba(b.t.pick)).text_color(rgba(b.t.mark))).on_click(cx.listener(|s, _, _, cx| { s.read.ink.list = !s.read.ink.list; cx.notify() })))
     }
     fn cell_bar(&self, root: Stateful<Div>, b: Bar, cx: &mut Context<Self>) -> Stateful<Div> {
         let l = self.worn();

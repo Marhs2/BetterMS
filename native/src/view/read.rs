@@ -22,6 +22,8 @@ pub struct Anchor { /** 문단의 번호. 0이면 쪽으로 찾는다. */ para: 
 #[derive(Default)]
 pub struct Read {
     pub way: Way,
+    /// PDF의 메모와 표시
+    pub ink: ink::Ink,
     /// 옆 목록을 열었는지
     pub open: Option<bool>,
     /// 끌어서 바꾸는 중인 옆 목록의 폭
@@ -47,7 +49,7 @@ pub struct Read {
     keep: Option<(Anchor, bool)>,
     /// 다시 놓은 뒤 갈 바뀐 곳: 다음 1, 이전 -1
     then: i64,
-    edit: Option<u32>,
+    pub(super) edit: Option<u32>,
     memo: Option<u32>,
     /// 메모 목록을 닫았다.
     shut: bool,
@@ -55,7 +57,13 @@ pub struct Read {
     tip: Option<(Range<u32>, Point<Pixels>, Option<String>, Task<()>)>,
 }
 
+impl Read {
+    pub(super) fn show_memos(&mut self) { (self.memo, self.shut) = (None, false) }
+}
+
 enum List { Heads, Thumbs }
+
+impl Read { pub(super) fn tip_off(&mut self) { self.tip = None } }
 
 fn note(key: &str, text: impl Into<String>) -> Say { Say::Note(Note::new(key, text)) }
 
@@ -123,7 +131,9 @@ impl View {
 
     // ── 보는 방식 ──
 
-    fn set_way(&mut self, way: Way, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn set_way(&mut self, way: Way, window: &mut Window, cx: &mut Context<Self>) {
+        // 쪽이 없는 모양에는 머리글이 놓이지 않는다.
+        let way = Way { band: way.band.filter(|_| !way.read), ..way };
         self.read.keep = self.anchor().map(|a| (a, way.read != self.read.way.read));
         (self.read.way, self.read.edit, self.read.tip) = (way, None, None);
         // 파일을 다시 읽으면 고치던 것이 사라진다.
@@ -133,6 +143,8 @@ impl View {
     fn two(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (a, way) = (self.anchor(), Way { two: !self.read.way.two, ..self.read.way });
         // 뒤에서 이 문서를 쓰고 있으면 새로 읽는다.
+        // PDF를 다시 읽으면 저장하지 않은 메모가 사라진다.
+        if self.is_pdf() { self.pages = self.pages.as_ref().map(|d| Arc::new(pdf::twin(d))) }
         let Some(d) = self.pages.as_mut().and_then(Arc::get_mut) else { self.set_way(way, window, cx); if let Some(k) = &mut self.read.keep { k.1 = true } return };
         d.stack(way.two);
         (self.read.way, self.read.auto) = (way, true);
@@ -198,7 +210,9 @@ impl View {
     /// 누른 자리에서 그대로 뗐다.
     pub(super) fn tap(&mut self, p: [f64; 2], cx: &mut Context<Self>) {
         let Some(d) = self.leaf().cloned() else { return };
+        if self.aiming() { return self.tap_ink(&d, p, cx) }
         if let Some((_, g)) = self.link(&d, p) { self.leave_caret(cx); if !matches!(g, Goal::Play(_) | Goal::App) { self.drop_picks(cx); } return self.follow_goal(&d, &g, cx) }
+        if d.pdf.is_some() { return self.tap_ink(&d, p, cx) }
         let memo = self.read.way.marks.then(|| d.under(self.sight(), p)).flatten().and_then(|at| d.pinned(at).find_map(|p| match p.1 { Pin::Memo(m) => Some(m), _ => None }));
         if memo.is_some() { (self.read.memo, self.read.shut) = (memo, false); cx.notify() }
     }
@@ -208,14 +222,14 @@ impl View {
         let inside = p[0] >= 0.0 && p[1] >= 0.0 && p[0] < room[0] && p[1] < room[1];
         let link = inside.then(|| self.link(&d, p)).flatten();
         let cursor = if link.is_some() { Some(CursorStyle::PointingHand) } else { (inside && d.under(self.sight(), p).is_some()).then_some(CursorStyle::IBeam) };
-        let cursor = self.shape_cursor(&d, p).filter(|_| inside).unwrap_or(cursor);
+        let cursor = self.shape_cursor(&d, p).filter(|_| inside).unwrap_or(if inside && self.aiming() { Some(CursorStyle::Crosshair) } else { cursor });
         let on = link.as_ref().and_then(|(r, g)| Some((r.clone(), match g {
             Goal::Url(u) => u.chars().take(300).collect::<String>() + &if self.writing() { keys("\nCtrl+클릭으로 열기") } else { String::new() },
             Goal::Id(i) => d.pins.iter().find(|p| matches!(&p.1, Pin::Note(k) if k == i)).map(|p| d.copy(p.0.start, p.0.end).trim().chars().take(600).collect())?,
             Goal::App => "다른 앱으로 열기".into(),
             Goal::Play(_) => keys("재생 (Alt+P)"),
             Goal::At(..) | Goal::Show(_) => return None,
-        }))).or_else(|| {
+        }))).or_else(|| if inside { self.ink_tip(&d, p) } else { None }).or_else(|| {
             let at = Some(()).filter(|_| inside && self.read.way.marks).and_then(|_| d.under(self.sight(), p))?;
             let open = !self.read.shut;
             d.pinned(at).find_map(|(r, k)| match k {
@@ -296,12 +310,13 @@ impl View {
 
     /// 문서 위의 줄에 적을 말
     pub(super) fn reviewed(&self, cx: &mut Context<Self>) -> Option<(String, Option<(&'static str, crate::cmd::Act)>)> {
-        let v = self.leaf()?.review.as_ref()?;
+        let rec = self.tracking();
+        let Some(v) = self.leaf()?.review.as_ref() else { return rec.then(|| ("변경 내용을 기록하고 있습니다.".into(), None)) };
         let fmt = v.changes.iter().filter(|c| c.0 == "fmt").count();
         let l: Vec<String> = [("바뀐 곳", v.changes.len() - fmt), ("서식만 바뀐 곳", fmt), ("메모", v.memos.len())].iter().filter(|n| n.1 > 0).map(|(k, n)| format!("{k} {}개", number(*n as f64))).collect();
-        if l.is_empty() { return None }
+        if l.is_empty() { return rec.then(|| ("변경 내용을 기록하고 있습니다.".into(), None)) }
         let on = self.read.way.marks;
-        Some((format!("{}{}", l.join(", "), if on { ". 지운 글까지 모두 보입니다. F8로 하나씩 볼 수 있습니다." } else if v.changes.len() > 0 { ". 모두 반영한 글입니다." } else { "가 있습니다." }), Some((if on { "표시 끄기" } else { "표시하기" }, act(&cx.entity(), Self::mark)))))
+        Some((format!("{}{}{}", if rec { "변경 내용을 기록하고 있습니다. " } else { "" }, l.join(", "), if on { ". 지운 글까지 모두 보입니다. F8로 하나씩 볼 수 있습니다." } else if v.changes.len() > 0 { ". 모두 반영한 글입니다." } else { "가 있습니다." }), Some((if on { "표시 끄기" } else { "표시하기" }, act(&cx.entity(), Self::mark)))))
     }
 
     /// 글 뒤에 칠할 것
@@ -329,8 +344,8 @@ impl View {
             let small = |s: String, c: u32| div().text_size(px(12.0)).text_color(rgba(c)).child(s);
             Some(div().id(("memo", i as usize)).role(gpui::Role::Button).aria_label(format!("메모 {}", n + 1)).flex().flex_col().px(px(10.0)).py(px(8.0)).mb(px(6.0)).rounded(px(9.0)).border_1().border_color(rgba(if on { t.mark } else { t.line })).hover(|s| s.bg(rgba(t.ink & !0xff | 0x0f)))
                 .child(div().flex().gap(px(8.0)).child(small(format!("메모 {}", n + 1), t.mark)).children(m.done.then(|| small("해결됨".into(), t.ink2))))
-                .children(self.thread(&[said(m)]))
-                .children((!m.replies.is_empty()).then(|| div().mt(px(6.0)).pl(px(10.0)).border_l_2().border_color(rgba(t.line)).children(self.thread(&m.replies.iter().map(said).collect::<Vec<_>>()))))
+                .children(self.thread(&[said(m)])).children(self.memo_tools(m, true, cx))
+                .children((!m.replies.is_empty()).then(|| div().mt(px(6.0)).pl(px(10.0)).border_l_2().border_color(rgba(t.line)).children(m.replies.iter().map(|r| div().children(self.thread(&[said(r)])).children(self.memo_tools(r, false, cx))).collect::<Vec<_>>())))
                 .children(lost.then(|| small("메모가 붙은 글이 문서에 없습니다.".into(), t.ink2)))
                 .on_click(cx.listener(move |s, _, _, cx| s.pick_memo(i, cx))).into_any_element())
         }).collect();

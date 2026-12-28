@@ -78,7 +78,7 @@ impl Doc {
     }
 
     /// 쪽의 왼쪽 위가 놓이는 화면 자리
-    fn corner(&self, p: &Page, s: Sight, wide: f64) -> [f64; 2] {
+    pub(crate) fn corner(&self, p: &Page, s: Sight, wide: f64) -> [f64; 2] {
         let h = p.h as f64 * s.zoom;
         [(wide * s.zoom).max(s.room[0]) / 2.0 + p.x as f64 * s.zoom - s.scroll[0], if self.photo.is_some() { (h.max(s.room[1]) - h) / 2.0 } else { p.y as f64 * s.zoom } - s.scroll[1]]
     }
@@ -121,6 +121,28 @@ impl Doc {
         let next = g.clone().skip(1).map(|g| g.x).chain([l.w]);
         // shortcut: 두 방향이 섞인 줄에서 일부만 고르면 그 사이까지 칠한다. 정확히 하려면 조각마다 칠해야 한다.
         g.zip(next).filter(|(g, _)| (a..e).contains(&(l.text.start + g.at as u32))).map(|(g, n)| [g.x, n]).reduce(|p, q| [p[0].min(q[0]), p[1].max(q[1])]).unwrap_or_default()
+    }
+
+    /// 글의 `a`부터 `e` 앞까지가 덮는 줄마다의 자리: 쪽, 쪽 안의 [왼쪽, 위, 오른쪽, 아래]
+    pub fn bands(&self, a: u32, e: u32) -> Vec<(usize, [f32; 4])> {
+        self.pages.iter().enumerate().flat_map(|(i, p)| p.slices.iter().filter(|s| s.body).map(move |s| (i, s))).flat_map(|(i, s)| self.lines(s).filter(|l| l.text.start < e && l.text.end > a).map(move |l| {
+            let ([x, r], y) = (self.reach(s, l, a, e), s.y + l.y - s.zero());
+            (i, [s.x + l.x + x, y, s.x + l.x + r, y + l.h])
+        })).filter(|(_, r)| r[2] - r[0] > 0.1).collect()
+    }
+
+    /// 쪽의 `quads` 안에 놓인 글
+    pub fn covered(&self, page: usize, quads: &[[f32; 4]]) -> String {
+        let l = self.pages[page].slices.iter().filter(|s| s.body).flat_map(|s| self.lines(s).flat_map(move |l| quads.iter().filter_map(move |q| {
+            let (y, x) = (s.y + l.y - s.zero() + l.h / 2.0, s.x + l.x);
+            if y < q[1] || y > q[3] { return None }
+            let g = self.glyphs(s, l);
+            let next = g.clone().skip(1).map(|g| g.x).chain([l.w]);
+            let at = g.zip(next).filter(|(g, n)| (q[0]..q[2]).contains(&(x + (g.x + n) / 2.0))).map(|(g, _)| l.text.start as usize + g.at as usize);
+            let (a, b) = at.fold((usize::MAX, 0), |(a, b), i| (a.min(i), b.max(i)));
+            Some(self.text.get(a..)?.get(..b - a + self.text.get(b..)?.chars().next()?.len_utf8())?.trim())
+        })));
+        l.filter(|t| !t.is_empty()).take(20).collect::<Vec<_>>().join(" ")
     }
 
     /// 화면 자리에서 가장 가까운 글자의 앞

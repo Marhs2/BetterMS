@@ -781,7 +781,7 @@ impl View {
         if had { self.focus.focus(window, cx); cx.notify() }
         // 쪽을 다시 놓기를 기다리는 글이 있으면 그것부터 적고 그만둔다.
         if !had && self.edit.stale && (self.writing() || self.is_deck()) { self.hold(word::Held::Esc, cx); return true }
-        had || self.leave_fig(cx) || self.leave_caret(cx) || self.drop_picks(cx)
+        had || self.leave_fig(cx) || self.leave_caret(cx) || self.drop_picks(cx) || self.drop_ink(cx)
     }
     /// 필터 상자에서 Enter: 찾은 값만 남기고 닫는다.
     pub(super) fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {

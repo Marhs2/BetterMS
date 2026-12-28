@@ -25,8 +25,10 @@ pub const GAP: u16 = u16::MAX;
 #[derive(Clone, Copy)]
 pub struct Glyph { pub id: u16, /** 줄의 글에서 몇 번째 바이트인지 */ pub at: u16, /** 줄 왼쪽에서의 거리 */ pub x: f32 }
 
+#[derive(Clone)]
 pub struct Run { pub font: FontId, pub size: f32, pub color: u32, /** 기준선에서 내린 만큼 */ pub drop: f32, pub emoji: bool, pub glyphs: Range<u32> }
 
+#[derive(Clone)]
 pub struct Line {
     pub x: f32, pub y: f32, pub w: f32, pub h: f32,
     /// 줄 위에서 기준선까지
@@ -42,9 +44,10 @@ pub enum Kind { Fill, Dots, Solid, Dashed, Dotted, Double, /** 표의 칸이 놓
 #[derive(Clone, Copy)]
 pub struct Rect { pub x: f32, pub y: f32, pub w: f32, pub h: f32, pub color: u32, pub kind: Kind, /** 글상자 안이라 그림 위에 그린다 */ pub over: bool }
 
+#[derive(Clone)]
 pub struct Pic { pub x: f32, pub y: f32, pub w: f32, pub h: f32, pub src: u32 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Canvas { pub glyphs: Vec<Glyph>, pub runs: Vec<Run>, pub lines: Vec<Line>, pub rects: Vec<Rect>, pub pics: Vec<Pic> }
 
 /// 띠의 `from`~`to`를 종이의 (x, y)에 놓는다.
@@ -63,8 +66,9 @@ impl Slice {
     pub fn has(&self, y: f32) -> bool { y > self.from && y <= self.to }
 }
 
-pub struct Page { pub w: f32, pub h: f32, /** 문서의 가운데에서 왼쪽 끝까지 */ pub x: f32, /** 문서 맨 위에서의 거리 */ pub y: f32, pub slices: Vec<Slice> }
-impl Page { fn new(w: f32, h: f32, slices: Vec<Slice>) -> Page { Page { w, h, x: -w / 2.0, y: 0.0, slices } } }
+pub struct Page { pub w: f32, pub h: f32, /** 문서의 가운데에서 왼쪽 끝까지 */ pub x: f32, /** 문서 맨 위에서의 거리 */ pub y: f32, pub slices: Vec<Slice>,
+    /** 본문이 놓이는 높이. 그 위와 아래는 머리글과 바닥글의 자리다. */ pub body: [f32; 2], /** 파일에 적힌 여백: 위, 아래, 왼쪽, 오른쪽 */ pub edge: [f32; 4], /** 따르는 머리글: default, first, even */ pub kind: &'static str, /** 첫 쪽이 다른 구역 */ pub title: bool }
+impl Page { fn new(w: f32, h: f32, slices: Vec<Slice>) -> Page { Page { w, h, x: -w / 2.0, y: 0.0, slices, body: [0.0, h], edge: [0.0; 4], kind: "default", title: false } } }
 
 /// 글 속의 자리: 몇 번째 문단의 몇 번째 글자 앞인지. 엔진과 같은 말을 쓴다.
 pub type Pos = [u32; 2];
@@ -115,7 +119,10 @@ pub struct Still {
 
 /// 문서를 보는 방식: 바뀐 곳과 메모를 보일지, 쪽 없이 한 줄기로 읽을지, 두 쪽씩 놓을지
 #[derive(Clone, Copy, Default, PartialEq)]
-pub struct Way { pub marks: bool, pub read: bool, pub two: bool }
+pub struct Way { pub marks: bool, pub read: bool, pub two: bool, /** 고치고 있는 머리글: (쪽, 바닥글인지) */ pub band: Option<(u32, bool)> }
+
+/// 쪽에 놓인 머리글이나 바닥글과 그 문단들
+pub struct Band { pub page: u32, pub foot: bool, pub paras: [u32; 2] }
 
 /// 링크가 가리키는 곳
 #[derive(Clone, PartialEq, Debug)]
@@ -133,7 +140,7 @@ pub struct Head { pub page: u32, /** 쪽 안의 높이 */ pub y: f32, pub level:
 
 /// 메모 하나. 때는 적은 사람의 시각 그대로다.
 #[derive(Deserialize)]
-pub struct Memo { #[serde(default)] pub who: usize, #[serde(default)] pub at: Option<String>, pub text: String, #[serde(default)] pub done: bool, #[serde(default)] pub replies: Vec<Memo> }
+pub struct Memo { /** 고칠 때 부를 번호. 없으면 고칠 수 없다. */ #[serde(default)] pub id: Option<String>, #[serde(default)] pub who: usize, #[serde(default)] pub at: Option<String>, pub text: String, #[serde(default)] pub done: bool, #[serde(default)] pub replies: Vec<Memo> }
 
 /// 바뀐 곳은 [종류, 사람, 때]
 #[derive(Deserialize)]
@@ -173,7 +180,12 @@ pub struct Doc {
     pub heads: Vec<Head>,
     /// PDF에서 링크가 놓인 자리: 쪽, 쪽 안의 [왼쪽, 위, 오른쪽, 아래]
     pub areas: Vec<(u32, [f32; 4], Goal)>,
+    /// PDF의 메모와 표시, 서명한 PDF인지
+    pub marks: Vec<pdf::ink::Mark>,
+    pub signed: bool,
     pub review: Option<Review>,
+    /// 고치는 것을 변경 내용으로 기록하는 문서
+    pub track: bool,
     /// 슬라이드마다 하나씩
     pub talk: Vec<talk::Talk>,
     /// 슬라이드를 묶은 이름과 그 첫 슬라이드
@@ -185,6 +197,9 @@ pub struct Doc {
     pub wears: Vec<Wear>,
     pub spots: Vec<Spot>,
     pub cells: Vec<Cell>,
+    pub bands: Vec<Band>,
+    /// 고치고 있는 머리글의 문단들과 글. 이것만 본문처럼 고를 수 있다.
+    pub band: Option<([u32; 2], Range<u32>)>,
     /// 도형을 놓인 차례대로
     pub frames: Vec<Frame>,
     /// 고칠 수 있는 슬라이드의 레이아웃 이름들
@@ -1574,6 +1589,8 @@ struct Section {
     nums: Option<Vec<String>>,
     #[serde(default)]
     hf: HashMap<String, String>,
+    #[serde(default)]
+    edge: [f32; 4],
     html: String,
     /// 한글이 이 구역을 나눈 쪽 수
     #[serde(default)]
@@ -1581,7 +1598,7 @@ struct Section {
 }
 
 #[derive(Deserialize)]
-struct Reply { id: u64, #[serde(default)] kind: String, sections: Vec<Section>, #[serde(default)] review: Option<Review>, #[serde(default)] styles: Vec<String> }
+struct Reply { id: u64, #[serde(default)] kind: String, sections: Vec<Section>, #[serde(default)] review: Option<Review>, #[serde(default)] track: bool, #[serde(default)] styles: Vec<String> }
 
 impl Maker {
     /// 띠를 쪽의 (x, y)에 놓고, 떠 있는 그림도 종이에 맞춰 놓는다.
@@ -1625,22 +1642,33 @@ impl Maker {
         }
     }
 
-    fn head(&mut self, html: &str, w: f32) -> Flow {
+    /// 머리글을 놓는다. `own`이면 고치고 있는 것이라 본문처럼 놓는다. 고칠 수 있는 것이면 그 문단들도 준다.
+    fn head(&mut self, html: &str, w: f32, own: bool) -> (Flow, Option<[u32; 2]>) {
         // 머리글의 글은 본문을 찾을 때 끼지 않는다.
-        let old = (self.doc.pins.len(), self.bits.len());
+        let old = (self.doc.pins.len(), self.bits.len(), self.doc.seats.len(), self.doc.spots.len());
         let side = std::mem::take(&mut self.doc.side);
         let cells = self.doc.cells.len();
-        let text = std::mem::replace(&mut self.doc.text, side);
+        let text = if own { String::new() } else { std::mem::replace(&mut self.doc.text, side) };
         let mut n = parse(html);
         settle(&mut n, false, self.way.marks);
         let mut f = self.flow(&n, w);
-        self.doc.pins.truncate(old.0);
         self.bits.truncate(old.1);
+        let on = || self.doc.seats[old.2..].iter().map(|s| s.at[0]);
+        let paras = on().min().zip(on().max()).map(|(a, b)| [a, b]);
         // 본문 끝의 여백은 쪽을 넘기지 않지만, 머리글의 여백은 본문을 민다.
         f.y += f.gap;
+        if own {
+            // 한글의 쪽 번호처럼 문단이 아닌 글은 고를 수 없다.
+            let text = self.doc.seats[old.2..].iter().fold(u32::MAX..0, |t, s| t.start.min(s.text.start)..t.end.max(s.text.end + 1));
+            self.doc.band = paras.map(|p| (p, text.start..text.end.min(self.doc.text.len() as u32)));
+            return (f, paras);
+        }
+        self.doc.pins.truncate(old.0);
+        self.doc.seats.truncate(old.2);
+        self.doc.spots.truncate(old.3);
         self.doc.side = std::mem::replace(&mut self.doc.text, text);
         for c in &mut self.doc.cells[cells..] { c.text = u32::MAX..u32::MAX }
-        f
+        (f, paras)
     }
 
     /// 놓고 쪽을 나눈다. 글꼴이 달라 한글이 담은 쪽 수(`want`)를 조금 넘치면, 지금 앱처럼 넘친 만큼 줄여 다시 놓는다.
@@ -1686,6 +1714,7 @@ impl Maker {
             for c in said.chain(0..v.memos.len() as u32) { if (c as usize) < v.memos.len() && !self.doc.order.contains(&c) { self.doc.order.push(c) } }
         }
         self.doc.review = r.review;
+        self.doc.track = r.track;
         self.doc.styles = r.styles;
         let mut nth = 0;
         if self.way.read {
@@ -1705,7 +1734,7 @@ impl Maker {
             let w = (s.w - s.ml - s.mr).max(20.0);
             let mut tall = [0.0_f32; 2];
             let old = (self.doc.canvases.len(), self.doc.pics.len(), self.doc.side.len());
-            for (k, html) in &s.hf { let h = self.head(html, w).y; let i = k.starts_with("footer") as usize; tall[i] = tall[i].max(h) }
+            for (k, html) in &s.hf { let h = self.head(html, w, false).0.y; let i = k.starts_with("footer") as usize; tall[i] = tall[i].max(h) }
             self.doc.canvases.truncate(old.0);
             self.doc.pics.truncate(old.1);
             self.doc.side.truncate(old.2);
@@ -1727,7 +1756,7 @@ impl Maker {
                 if n.is_empty() && !whole { continue }
                 let (f, pieces) = self.fit(n, w, height, end.filter(|_| s.pages.is_some()).map(|e| e.saturating_sub(*at)));
                 let from = self.doc.pages.len();
-                self.doc.pages.extend(pieces.iter().map(|_| Page::new(s.w, s.h, vec![])));
+                self.doc.pages.extend(pieces.iter().map(|_| Page { body: [top, s.h - foot], edge: s.edge, title: s.title, ..Page::new(s.w, s.h, vec![]) }));
                 self.place(f, &pieces, from, s.ml, top, s, top, true);
             }
             if let Some(n) = s.start { no = n as u32 }
@@ -1740,14 +1769,18 @@ impl Maker {
             for i in 0..count {
                 let page = no + i as u32;
                 let kind = if i == 0 && s.title { "first" } else if page % 2 == 0 && ["header-even", "footer-even"].iter().any(|k| s.hf.contains_key(*k)) { "even" } else { "default" };
+                self.doc.pages[first + i].kind = kind;
                 for name in ["header", "footer"] {
                     let Some(html) = s.hf.get(&format!("{name}-{kind}")) else { continue };
                     let label = s.nums.as_ref().and_then(|n| n.get(page.saturating_sub(1) as usize)).cloned().unwrap_or(page.to_string());
                     self.numbers = Numbers { page, label, total: total.clone(), section: count.to_string() };
                     // shortcut: 머리글을 쪽마다 다시 놓는다. 수천 쪽에서 느리면 번호가 없는 것은 돌려 쓴다.
-                    let f = self.head(html, (s.w - s.ml - s.mr).max(20.0));
+                    let at = ((first + i) as u32, name == "footer");
+                    let own = self.way.band == Some(at);
+                    let (f, paras) = self.head(html, (s.w - s.ml - s.mr).max(20.0), own);
+                    if let Some(paras) = paras { self.doc.bands.push(Band { page: at.0, foot: at.1, paras }) }
                     let y = if name == "header" { s.hd } else { s.h - s.ft - f.y };
-                    self.place(f, &[vec![(f32::MIN, f32::MAX, 0.0, 0.0)]], first + i, s.ml, y, s, s.mt, false);
+                    self.place(f, &[vec![(f32::MIN, f32::MAX, 0.0, 0.0)]], first + i, s.ml, y, s, s.mt, own);
                 }
             }
         }

@@ -1,11 +1,14 @@
 //! 문서 하나를 보여 주는 화면. 탭마다 하나씩 있다.
 
+mod band;
 mod book;
 mod edit;
 mod extra;
+mod memo;
 mod figure;
 mod hunt;
 mod pad;
+mod ink;
 mod notes;
 mod player;
 mod read;
@@ -13,6 +16,7 @@ mod slide;
 pub mod show;
 mod tabs;
 mod tools;
+mod track;
 mod word;
 
 use crate::cmd::{act, ctrl, keys, Cmd, Note, MAC};
@@ -61,18 +65,19 @@ fn read(path: &str, from: Option<&Path>, pass: Option<String>, tab: &str, ask: &
     #[derive(serde::Deserialize)]
     struct Head { id: u64, kind: Option<String>, r#type: String, #[serde(default)] torn: bool }
     let mut v = serde_json::to_value(ask).map_err(|e| e.to_string())?;
-    (v["path"], v["from"], v["password"], v["seats"], v["blank"]) = (path.into(), serde_json::json!(from), pass.into(), true.into(), (from.is_none() && new_path(path)).into());
+    (v["path"], v["from"], v["password"], v["seats"], v["blank"]) = (path.into(), serde_json::json!(from), pass.clone().into(), true.into(), (from.is_none() && new_path(path)).into());
     let body = sheet::ask("/api/open", v)?;
     let h: Head = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
     let about = serde_json::from_slice(&body).unwrap_or_default();
     // 도중에 그만두어도 엔진이 문서를 놓게 한다. 통합 문서는 `Meta`가 쥔다.
-    let open = matches!(h.r#type.as_str(), "pages" | "text" | "slides").then(|| Arc::new(sheet::Open(h.id)));
+    let open = matches!(h.r#type.as_str(), "pages" | "text" | "slides" | "pdf").then(|| Arc::new(sheet::Open(h.id)));
     let mut doc = match (h.r#type.as_str(), h.kind.as_deref()) {
         ("book", _) => { let mut m = sheet::meta(&body)?; m.active = m.names.iter().position(|n| n == tab).unwrap_or(m.active); let mut first = Sheet::load(&m, m.active, csv)?; first.draw(maker); Ok(Opened::Book(m, first)) }
         ("pages", _) => maker.open(body).map(Opened::Pages),
         ("text", _) => maker.text(body, path, ask.raw).map(Opened::Pages),
         ("slides", _) => maker.slides(body).map(Opened::Pages),
-        (kind, _) => { let _ = sheet::ask("/api/close", serde_json::json!({ "id": h.id })); match kind { "pdf" => pdf::open(path), "image" => photo::open(path, h.torn), _ => Err("이 형식은 아직 열 수 없습니다.".into()) }.map(Opened::Pages) }
+        ("pdf", _) => pdf::open(betterms::pdf(h.id).ok_or("이미 닫힌 문서입니다.")?.0, pass.as_deref()).map(|d| Opened::Pages(Doc { id: h.id, ..d })),
+        (kind, _) => { let _ = sheet::ask("/api/close", serde_json::json!({ "id": h.id })); match kind { "image" => photo::open(path, h.torn), _ => Err("이 형식은 아직 열 수 없습니다.".into()) }.map(Opened::Pages) }
     }?;
     if let Opened::Pages(d) = &mut doc { d.open = open }
     Ok((doc, about))
@@ -206,7 +211,7 @@ fn form(code: bool, tail: bool, wide: f64, cx: &gpui::App) -> Look {
 
 /// 그림 하나를 `n` 크기로 그린다.
 fn shoot(d: &Doc, k: u32, area: [f32; 4], n: [gpui::DevicePixels; 2], scale: f32, tone: Tone, svg: &gpui::SvgRenderer) -> Option<(Arc<gpui::RenderImage>, Vec<paper::Part>)> {
-    let image = if let Some(p) = &d.pdf { pdf::paint(p, (k & !paper::SHARP) as usize, area, n.map(|n| n.0 as u16), tone).map(Arc::new)? } else if let Some(p) = d.photo.as_ref().filter(|p| !p.svg) {
+    let image = if let Some(p) = &d.pdf { pdf::paint(p, &d.marks, (k & !paper::SHARP) as usize, area, n.map(|n| n.0 as u16), tone).map(Arc::new)? } else if let Some(p) = d.photo.as_ref().filter(|p| !p.svg) {
         let n = n.map(|n| n.0 as u32);
         Arc::new(if p.film { p.reel(n)? } else { p.draw(area, n, scale >= 4.0)? })
     } else {
@@ -570,7 +575,8 @@ impl View {
                 words = cx.background_spawn(async move { words.read(&pdf, i, size); words }).await;
             }
             let _ = me.update(cx, |s, cx| {
-                s.pages = Some(Arc::new(words.onto(&d)));
+                // 그사이에 메모를 넣었을 수 있다.
+                s.pages = s.pages.as_ref().map(|d| Arc::new(words.onto(d)));
                 // 글을 읽기 전에 찾던 말이 있으면 다시 찾는다.
                 s.hunt.asked = Default::default();
                 s.look_up(cx);
@@ -739,7 +745,8 @@ impl View {
             // 글을 고치는 동안에는 링크도 글이다.
             self.book.press = (e.click_count == 1 && !e.modifiers.shift && (!self.writing() || ctrl(e.modifiers))).then_some(p);
             if !e.modifiers.shift && !ctrl(e.modifiers) && self.still_down(&d, p, cx) { return cx.notify() }
-            let Some((at, tail)) = d.aim(self.sight(), p) else { return };
+            if self.is_word() && self.band_down(&d, e, p, cx) { return cx.notify() }
+            let Some((at, tail)) = d.aim_in(self.sight(), p, &self.home_text()) else { return };
             self.text = match e.click_count { 2 => d.word(at), 3 => d.para(at), _ if e.modifiers.shift => [self.text[0], at], _ => [at, at] };
             self.drag = if e.click_count > 1 { Drag::None } else { Drag::Text };
             self.aimed(tail, cx);
@@ -835,6 +842,7 @@ impl View {
     /// 격자에 있을 때의 키
     fn grid_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.word_key(e, window, cx) { return }
+        if self.ink_key(e, window, cx) { return }
         if let Some(d) = self.pages.clone() { return self.page_key(&d, e, cx) }
         if self.fig_key(e, window, cx) || self.pen_key(e, window, cx) || self.edit_key(e, window, cx) || e.keystroke.modifiers.alt { return }
         if self.book_key(e, cx) { return cx.stop_propagation() }
@@ -973,6 +981,7 @@ impl View {
         l.extend(s.word_commands(me));
         l.extend(s.pad_commands(me));
         l.extend(s.read_commands(me));
+        l.extend(s.ink_commands(me));
         l.extend(s.deck_commands(me));
         if let Some(p) = s.plain() {
             let now = if p.code { cx.global::<Prefs>().code } else { cx.global::<Prefs>().prose };
@@ -1049,10 +1058,13 @@ impl View {
             l = self.pad_menu(p, cx);
             let [a, b] = self.picked_text();
             picked = self.pages.as_ref().map_or(String::new(), |d| d.copy(a, b));
-        } else if let Some(d) = &self.pages {
+        } else if let Some(d) = self.pages.clone() {
+            let ink = self.ink_menu(&me, p);
             let [a, b] = self.picked_text();
             if a < b { picked = d.copy(a, b); let t = picked.clone(); l.push(Cmd::new("복사", "Ctrl+C", act(&me, move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(t.clone()))))) }
             if d.deck { if a < b { l.push(Cmd::line()) } l.extend(self.deck_menu(&me, d.over(self.sight(), p).map(|o| o.0))) }
+            if a < b && !ink.is_empty() { l.push(Cmd::line()) }
+            l.extend(ink);
         } else if self.sheet.clone().is_some_and(|s| p[0] >= 0.0 && p[1] >= 0.0 && self.fig_pick(&s, p)) {
             l = self.fig_menu(&me);
         } else if let Some(s) = self.sheet.clone() {
@@ -1278,7 +1290,7 @@ impl View {
         });
         self.place_films(d, window.scale_factor(), cx);
         let over = self.word_box(d, window, cx);
-        self.stage(draw, cx).bg(rgba(self.theme().desk)).children(over)
+        self.stage(draw, cx).bg(rgba(self.theme().desk)).children(over).children(self.ink_box(d))
     }
 
     fn sheet_view(&mut self, s: &Arc<Sheet>, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -1348,7 +1360,7 @@ impl Render for View {
             }));
         match (self.sheet.clone(), self.pages.clone()) {
             (Some(s), _) => root.children(self.tool_bar(window, cx)).child(self.formula(&s, cx)).child(div().flex().flex_1().min_h_0().child(self.sheet_view(&s, window, cx)).children(self.beside(cx))).child(self.foot(cx)),
-            (_, Some(d)) => root.children(self.tool_bar(window, cx)).children(self.tells(cx).into_iter().enumerate().map(|(i, (say, run))| self.tell(i, say, run))).child(div().flex().flex_1().min_h_0().children(self.list_view(cx)).child(div().flex().flex_col().flex_1().min_w_0().h_full().child(self.page_view(&d, window, cx)).children(self.notes(cx))).children(self.memos(cx))).child(self.foot(cx)),
+            (_, Some(d)) => root.children(self.tool_bar(window, cx)).children(self.tells(cx).into_iter().enumerate().map(|(i, (say, run))| self.tell(i, say, run))).child(div().flex().flex_1().min_h_0().children(self.list_view(cx)).child(div().flex().flex_col().flex_1().min_w_0().h_full().child(self.page_view(&d, window, cx)).children(self.notes(cx))).children(self.memos(cx)).children(self.ink_list(cx))).child(self.foot(cx)),
             _ => root.child(self.blank(cx)).children(self.meta.is_some().then(|| self.foot(cx))),
         }
     }

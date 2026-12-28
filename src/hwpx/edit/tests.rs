@@ -58,6 +58,41 @@ fn typing_goes_into_the_run_it_touches() {
 }
 
 #[test]
+fn paper_headers_and_page_numbers() {
+    let first = r#"<hp:p><hp:run charPrIDRef="1"><hp:secPr><hp:visibility hideFirstHeader="0"/><hp:pagePr landscape="WIDELY" width="59528" height="84186"><hp:margin header="4252" footer="4252" gutter="0" left="8504" right="8504" top="5668" bottom="4252"/></hp:pagePr></hp:secPr><hp:ctrl><hp:colPr/></hp:ctrl><hp:t>가</hp:t></hp:run></hp:p>"#;
+    let all = format!("{first}{P}");
+    let at = json!([[1, 0], [1, 0]]);
+    let (w, _) = done(&all, &[json!({ "at": at, "paper": { "wide": true, "mt": 100, "ml": 40 } })]);
+    assert_eq!(body(&w), all.replace("WIDELY", "NARROWLY").replace("left=\"8504\"", "left=\"3000\"").replace("top=\"5668\"", "top=\"7500\""));
+    let (w, _) = done(&all, &[json!({ "at": at, "paper": { "wide": true } }), json!({ "at": at, "paper": { "size": [528, 1009.6] } }), json!({ "at": at, "first": true })]);
+    assert!(body(&w).contains(r#"landscape="NARROWLY" width="39600" height="75720""#) && body(&w).contains("hideFirstHeader=\"1\" hideFirstFooter=\"1\""));
+    assert!(hwpx(&all).edit(&json!({ "at": at, "paper": { "ml": 700, "mr": 700 } })).is_err());
+
+    // 머리말을 만들어 그 안에 쓰고 꾸민다. 뒤의 문단은 번호가 밀린다.
+    let mut w = hwpx(&all);
+    let top = w.edit(&json!({ "at": at, "band": { "kind": "default" } })).unwrap()["at"].clone();
+    assert_eq!(top, json!([[1, 0], [1, 0]]));
+    let o = w.edit(&json!({ "at": top, "text": "회사\n이름" })).unwrap();
+    w.edit(&json!({ "at": [top[0], o["at"][0]], "look": { "b": true } })).unwrap();
+    w.edit(&json!({ "at": o["at"], "field": "PAGE" })).unwrap();
+    let t = body(&w);
+    let head = &t[t.find("<hp:header").unwrap()..t.find("</hp:header>").unwrap()];
+    assert!(head.contains("회사") && head.contains("이름</hp:t><hp:ctrl>") && head.contains("numType=\"PAGE\"") && t.ends_with(P), "{t}");
+    assert!(!head.contains("<hp:run charPrIDRef=\"0\"><hp:t>회사"), "{head}");
+    let shown = |w: &Hwpx| super::super::open(&w.pkg.snap(), true).unwrap()["sections"][0]["hf"].clone();
+    let top_html = shown(&w)["header-default"].as_str().unwrap().to_string();
+    assert!(top_html.contains("data-o=\"1,0\"") && top_html.contains("data-o=\"2,"), "{top_html}");
+    assert_eq!(w.edit(&json!({ "at": at, "band": { "kind": "default" } })).unwrap()["at"], top);
+    w.edit(&json!({ "at": at, "number": "bottom-center" })).unwrap();
+    w.edit(&json!({ "at": at, "number": "top-right" })).unwrap();
+    assert!(body(&w).matches("<hp:pageNum").count() == 1 && shown(&w)["header-default"].as_str().unwrap().matches("class=\"pn\"").count() == 2);
+    w.edit(&json!({ "at": at, "number": "" })).unwrap();
+    assert!(!body(&w).contains("<hp:pageNum") && body(&w).contains("<hp:colPr/></hp:ctrl><hp:ctrl><hp:header"));
+    while w.past.state(Value::Null)["undo"].as_u64().unwrap() > 0 { w.turn(false).unwrap(); }
+    assert_eq!(body(&w), all);
+}
+
+#[test]
 fn many_places_change_in_one_step() {
     let cell = format!("<hp:p><hp:run><hp:t>가</hp:t><hp:tbl><hp:tr><hp:tc><hp:subList>{P}</hp:subList></hp:tc></hp:tr></hp:tbl></hp:run></hp:p>");
     let all = format!("{P}{cell}{P}");
@@ -159,13 +194,48 @@ fn rows_and_columns() {
     assert_eq!((at, w.list(0).iter().filter(|p| p.inside.is_none()).count()), (json!([[1, 0], [1, 0]]), 2));
 }
 
+#[test]
+fn memos_wrap_the_text() {
+    let add = |at: Value, t: &str| json!({ "at": at, "memo": { "do": "add", "text": t } });
+    let said = |w: &Hwpx| super::super::open(&w.pkg.snap(), true).unwrap()["review"]["memos"].as_array().into_iter().flatten().map(|m| m["text"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let ids = |w: &Hwpx| super::super::open(&w.pkg.snap(), true).unwrap()["review"]["memos"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    // 한 줄에 하나씩 둘째 메모의 문단만큼 뒤 문단의 번호가 밀린다.
+    let (w, at) = done(&P.repeat(2), &[add(json!([[0, 1], [0, 3]]), "첫 줄\n<둘째>"), add(json!([[0, 0], [3, 2]]), "걸친 것")]);
+    let b = body(&w);
+    assert_eq!((said(&w), at), (vec!["걸친 것".into(), "첫 줄\n<둘째>".into()], json!([[0, 1], [4, 2]])));
+    assert!(b.contains("type=\"MEMO\" name=\"\" editable=\"1\" dirty=\"0\" zorder=\"2\" fieldid=\"623209829\"><hp:parameters cnt=\"7\"") && b.contains("MEMO/65535/2/") && b.contains("//\\;;</hp:stringParam>") && b.contains("<hp:t>&lt;둘째&gt;</hp:t>"), "{b}");
+    let v = html(&w);
+    assert!(v.contains("<i class=\"ca\" data-c=\"0\"></i>") && v.contains("<i class=\"cz\" data-c=\"1\"></i><i class=\"cr\" data-c=\"1\"></i>") && !v.contains("걸친 것"), "{v}");
+    // 고치면 문단 수가 달라지고, 지우면 처음으로 돌아간다.
+    let mut w = w;
+    let id = ids(&w);
+    let go = |w: &mut Hwpx, at: Value, m: Value| w.edit(&json!({ "at": at, "memo": m })).unwrap()["at"].clone();
+    assert_eq!(go(&mut w, json!([[4, 1], [4, 1]]), json!({ "do": "edit", "id": id[1], "text": "가\n나\n다" })), json!([[5, 1], [5, 1]]));
+    assert_eq!(said(&w)[1], "가\n나\n다");
+    assert_eq!(go(&mut w, json!([[0, 4], [5, 3]]), json!({ "do": "del", "id": id[1] })), json!([[0, 3], [2, 3]]));
+    assert_eq!(go(&mut w, json!([[0, 2], [2, 4]]), json!({ "do": "del", "id": id[0] })), json!([[0, 1], [1, 3]]));
+    assert_eq!(plain(&body(&w).split("<hp:t>").skip(1).map(|t| t.split('<').next().unwrap()).collect::<String>()), "가&나다가&나다");
+    assert!(!body(&w).contains("field"));
+    for bad in [json!({ "do": "del", "id": id[0] }), json!({ "do": "reply", "id": "1", "text": "x" }), json!({ "do": "add", "text": "" })] { assert!(w.edit(&json!({ "at": [[0, 0], [0, 1]], "memo": bad })).is_err()) }
+    // 문단을 나눠도 메모는 하나이고, 다시 붙이면 처음과 같다.
+    let (w, _) = done(P, &[add(json!([[0, 1], [0, 4]]), "말"), json!({ "at": [[0, 3], [0, 3]], "text": "\n" })]);
+    assert_eq!((said(&w).len(), body(&w).matches("fieldBegin ").count(), body(&w).matches("fieldEnd ").count()), (1, 1, 1));
+    let (w, _) = done(P, &[add(json!([[0, 1], [0, 4]]), "말"), json!({ "at": [[0, 3], [0, 3]], "text": "\n" }), json!({ "at": [[0, 3], [2, 0]], "text": "" }), json!({ "at": [[0, 2], [0, 5]], "text": "" })]);
+    assert!(said(&w).is_empty() && !body(&w).contains("field"), "{}", body(&w));
+    // 링크에 걸치면 링크를 통째로 감싼다.
+    let link = P.replace("<hp:t>다</hp:t>", "<hp:ctrl><hp:fieldBegin id=\"5\" type=\"HYPERLINK\"/></hp:ctrl><hp:t>다라</hp:t><hp:ctrl><hp:fieldEnd beginIDRef=\"5\"/></hp:ctrl>");
+    let (w, _) = done(&link, &[add(json!([[0, 1], [0, 5]]), "말")]);
+    assert!(body(&w).contains("<hp:fieldEnd beginIDRef=\"5\"/></hp:ctrl><hp:ctrl><hp:fieldEnd "), "{}", body(&w));
+}
+
 /// 화면이 말하는 자리의 글이 파일의 그 자리의 글과 같은지 보고, 자리들을 돌려준다.
 fn agree(w: &mut Hwpx) -> Vec<Pos> {
     let v = super::super::open(&w.pkg.snap(), true).unwrap();
     for s in 0..w.parts.len() { w.count(s).unwrap() }
     let mut o = vec![];
     for s in v["sections"].as_array().unwrap() {
-        for bit in s["html"].as_str().unwrap().split(" data-o=\"").skip(1) {
+        let heads = s["hf"].as_object().unwrap().values().filter_map(|h| h.as_str());
+        for bit in heads.chain(s["html"].as_str()).flat_map(|h| h.split(" data-o=\"").skip(1)) {
             let (seat, rest) = bit.split_once('"').unwrap();
             let n: Vec<u32> = seat.split(',').map(|n| n.parse().unwrap()).collect();
             let p = w.para(n[0]).unwrap();
@@ -199,7 +269,14 @@ fn random_edits_keep_seats_and_undo() {
             let i = roll(seats.len());
             let j = match roll(12) { 0 => roll(seats.len()), 1..=3 => (i + roll(12)).min(seats.len() - 1), _ => i };
             let at = json!([seats[i], seats[j]]);
-            let ask = match roll(16) {
+            let list = super::super::open(&w.pkg.snap(), true).unwrap()["review"]["memos"].as_array().cloned().unwrap_or_default();
+            let memo = list.get(roll(list.len())).map_or(Value::Null, |m| m["id"].clone());
+            let ask = match roll(22) {
+                16 | 17 => json!({ "at": at, "memo": { "do": "add", "text": (["말", "두\n줄\t글"][roll(2)]) } }),
+                18 => json!({ "at": at, "memo": { "do": "edit", "id": memo, "text": (["새 말", "가\n나\n다"][roll(2)]) } }),
+                19 => json!({ "at": at, "memo": { "do": "del", "id": memo } }),
+                20 => json!({ "at": at, "band": { "foot": roll(2) == 0, "kind": (["default", "even"][roll(2)]) } }),
+                21 => ([json!({ "at": at, "field": "PAGE" }), json!({ "at": at, "number": (["", "top-left", "bottom-center"][roll(3)]) }), json!({ "at": at, "paper": { "wide": roll(2) == 0 } })][roll(3)]).clone(),
                 14 => json!({ "at": at, "table": { "do": (["merge", "split"][roll(2)]) } }),
                 15 => json!({ "at": at, "table": ([json!({ "do": "fill", "color": "FFEE00" }), json!({ "do": "fill" }), json!({ "do": "edge", "kind": (["all", "box", "none"][roll(3)]) })][roll(3)]) }),
                 12 | 13 => json!({ "at": at, "link": ([json!("a.kr"), json!("http://b.kr/;x"), Value::Null][roll(3)]) }),
@@ -218,9 +295,11 @@ fn random_edits_keep_seats_and_undo() {
                     assert!(a.1 <= w.para(a.0).unwrap().size().max(o["at"][0][1].as_u64().unwrap() as u32), "{ask} → {o}");
                     let t: String = w.pkg.parts.iter().filter(|p| p.0.contains("section")).map(|p| p.1.as_str()).collect();
                     assert_eq!(t.matches("<hp:fieldBegin").count(), t.matches("<hp:fieldEnd").count(), "{ask}");
+                    let ids = |k: &str, a: &str| { let mut l: Vec<String> = t.split(k).skip(1).filter_map(|s| Some(s.split('>').next()?.split_once(a)?.1.split('"').next()?.to_string())).collect(); l.sort(); l };
+                    assert_eq!(ids("<hp:fieldBegin", " id=\""), ids("<hp:fieldEnd", "beginIDRef=\""), "{ask}");
                     seats = new;
                 }
-                Err(e) => assert!(e.contains("표") || e.contains("링크"), "{ask}: {e}"),
+                Err(e) => assert!(e.contains("표") || e.contains("링크") || e.contains("메모"), "{ask}: {e}"),
             }
         }
         let undo = w.past.state(Value::Null)["undo"].as_u64().unwrap();

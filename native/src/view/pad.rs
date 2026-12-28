@@ -252,8 +252,8 @@ impl View {
             // 고른 것이 있으면 먼저 그 끝으로 간다.
             "left" | "right" if !m.shift && a < b => self.go([0, if k == "right" { b } else { a }], false, false, cx),
             "left" | "right" => { let r = self.beside_pad(at, k == "right", word); self.go([0, if k == "right" { r.end } else { r.start }], false, m.shift, cx) }
-            "backspace" | "delete" if a < b => self.erase([[0, a], [0, b]], false, cx),
-            "backspace" | "delete" => { let r = self.beside_pad(at, k == "delete", word); if !r.is_empty() { self.erase([[0, r.start], [0, r.end]], true, cx) } }
+            "backspace" | "delete" if a < b => self.erase([[0, a], [0, b]], false, false, cx),
+            "backspace" | "delete" => { let r = self.beside_pad(at, k == "delete", word); if !r.is_empty() { self.erase([[0, r.start], [0, r.end]], true, false, cx) } }
             "enter" => self.enter_pad(a, b, m.shift, cx),
             "tab" => self.tab_pad(a, b, m.shift, cx),
             "top" | "bottom" => { let n = self.pages.as_ref().map_or(0, |d| d.text.len() as u32); self.go([0, if k == "top" { 0 } else { n }], false, m.shift, cx) }
