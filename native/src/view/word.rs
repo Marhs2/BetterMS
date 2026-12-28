@@ -808,7 +808,7 @@ pub(in crate::view) mod tests {
         let dir = std::env::temp_dir().join(format!("betterms-kept-word-{}", std::process::id()));
         cx.set_global(crate::draft::Drafts::at(dir.clone()).unwrap());
         let left = |cx: &mut VisualTestContext| { cx.executor().advance_clock(Duration::from_secs(16)); cx.run_until_parked(); cx.read(|cx| cx.global::<crate::draft::Drafts>().left()) };
-        for f in ["보고서.docx", "공문.hwpx"] {
+        for f in ["보고서.docx", "공문.hwpx", "옛공문.hwp"] {
             let (v, path, cx) = open("crash", f, cx);
             let p = long(&v, cx);
             put(&v, [p, 0], cx);
@@ -864,23 +864,61 @@ pub(in crate::view) mod tests {
     /// 찾은 글을 바로 고치고, 치자마자 저장해도 빠지지 않는다. 표시를 켜도 고친 것이 남는다.
     #[gpui::test]
     fn hangul_documents_are_edited(cx: &mut TestAppContext) {
-        let (v, path, cx) = open("hangul", "공문.hwpx", cx);
+        for (f, styles) in [("공문.hwpx", 1), ("옛공문.hwp", 3)] {
+            let (v, path, cx) = open("hangul", f, cx);
+            let p = long(&v, cx);
+            let was = line(&v, p, cx);
+            put(&v, [p, 0], cx);
+            cx.simulate_input("가나");
+            keys(cx, "enter");
+            assert_eq!((line(&v, p, cx), line(&v, p + 1, cx)), ("가나".into(), was.clone()), "{f}");
+            keys(cx, "shift-end ctrl-b ctrl-e");
+            assert!(v.read_with(cx, |v, _| v.wears().bold && v.shaped().align == "center" && v.pages.as_ref().unwrap().styles.len() == styles), "{f}");
+            v.update_in(cx, |v, w, cx| v.save(None, w, cx));
+            cx.run_until_parked();
+            assert!(v.read_with(cx, |v, cx| !v.unsaved(cx)), "{f}");
+            for _ in 0..4 { keys(cx, "ctrl-z") }
+            assert_eq!(line(&v, p, cx), was, "{f}");
+            let (again, cx) = cx.add_window_view(|w, cx| View::new(path, None, false, w, cx));
+            cx.run_until_parked();
+            assert_eq!((line(&again, p, cx), line(&again, p + 1, cx)), ("가나".into(), was.clone()), "{f}");
+        }
+    }
+
+    /// 옛 한글 문서에 표와 그림, 링크를 넣고 다른 이름으로 저장한 것을 다시 연다.
+    #[gpui::test]
+    fn old_hangul_takes_tables_and_pictures(cx: &mut TestAppContext) {
+        let (v, path, cx) = open("oldhangul", "옛공문.hwp", cx);
+        let old = std::fs::read(&path).unwrap();
+        let png = std::path::Path::new(&path).with_file_name("그림.png");
+        image::RgbImage::from_pixel(200, 100, image::Rgb([200, 60, 60])).save(&png).unwrap();
+        let count = |v: &Entity<View>, cx: &mut VisualTestContext| v.read_with(cx, |v, _| { let d = v.pages.as_ref().unwrap(); (d.spots.iter().filter(|s| s.cell > 0).count(), d.stills.iter().map(|f| [f.seat[2].round(), f.seat[3].round()]).collect::<Vec<_>>(), d.pins.iter().filter(|p| matches!(p.1, crate::page::Pin::Link(crate::page::Goal::Url(_)))).count()) });
+        let was = count(&v, cx);
         let p = long(&v, cx);
-        let was = line(&v, p, cx);
         put(&v, [p, 0], cx);
         cx.simulate_input("가나");
-        keys(cx, "enter");
-        assert_eq!((line(&v, p, cx), line(&v, p + 1, cx)), ("가나".into(), was.clone()));
-        keys(cx, "shift-end ctrl-b ctrl-e");
-        assert!(v.read_with(cx, |v, _| v.wears().bold && v.shaped().align == "center" && v.pages.as_ref().unwrap().styles == ["바탕글"]));
-        v.update_in(cx, |v, w, cx| v.save(None, w, cx));
+        keys(cx, "shift-left");
+        v.update_in(cx, |v, _, cx| v.write("/api/edit", json!({ "at": [[p, 0], [p, 2]], "link": "https://a.kr" }), cx));
         cx.run_until_parked();
-        assert!(v.read_with(cx, |v, cx| !v.unsaved(cx)));
-        for _ in 0..4 { keys(cx, "ctrl-z") }
-        assert_eq!(line(&v, p, cx), was);
-        let (again, cx) = cx.add_window_view(|w, cx| View::new(path, None, false, w, cx));
+        put(&v, [p, 5], cx);
+        v.update_in(cx, |v, _, cx| v.put_photo(&png, [200.0, 100.0], cx));
         cx.run_until_parked();
-        assert_eq!((line(&again, p, cx), line(&again, p + 1, cx)), ("가나".into(), was.clone()));
+        v.update_in(cx, |v, _, cx| v.write("/api/edit", json!({ "at": [[p, 5], [p, 6]], "grow": [300.0, 150.0] }), cx));
+        cx.run_until_parked();
+        put(&v, [p, 5], cx);
+        v.update_in(cx, |v, _, cx| v.table(json!({ "do": "new", "rows": 2, "cols": 2 }), cx));
+        cx.run_until_parked();
+        let now = count(&v, cx);
+        assert_eq!((now.0, now.1.len(), now.2), (was.0 + 4, was.1.len() + 1, was.2 + 1));
+        assert!(now.1.contains(&[300.0, 150.0]), "{:?}", now.1);
+        let to = std::path::Path::new(&path).with_file_name("사본.hwp");
+        v.update_in(cx, |v, w, cx| v.save_as(None, w, cx));
+        cx.simulate_new_path_selection(|_| Some(to.clone()));
+        cx.run_until_parked();
+        assert!(v.read_with(cx, |v, cx| !v.unsaved(cx)) && std::fs::read(&path).unwrap() == old);
+        let (again, cx) = cx.add_window_view(|w, cx| View::new(to.to_string_lossy().into_owned(), None, false, w, cx));
+        cx.run_until_parked();
+        assert_eq!(count(&again, cx), now);
     }
 
     #[gpui::test]
