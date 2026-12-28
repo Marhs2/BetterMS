@@ -5,16 +5,22 @@ cd "$(dirname "$0")"
 v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 export MACOSX_DEPLOYMENT_TARGET=11.0
 
-# 애플 실리콘과 인텔을 한 파일에 담는다.
-for t in aarch64-apple-darwin x86_64-apple-darwin; do
+# 나눠 줄 것은 애플 실리콘과 인텔을 한 파일에 담는다. 내 맥에서 쓸 것은 내 맥에 맞는 것만 만든다.
+ts="aarch64-apple-darwin x86_64-apple-darwin"
+[ -n "${CI:-}" ] || ts=$(rustc -vV | sed -n 's/^host: //p')
+# metal 컴파일러는 Xcode에만 있다. 없으면 앱이 켜질 때 셰이더를 만든다.
+xcrun metal --version >/dev/null 2>&1 && with=() || with=(--features gpui_platform/runtime_shaders)
+bins=()
+for t in $ts; do
   rustup target add "$t"
-  cargo build --release --locked --target "$t"
+  cargo build --release --locked --target "$t" ${with[@]+"${with[@]}"}
+  bins+=("target/$t/release/betterms-native")
 done
 out=target/mac
 app=$out/dmg/BetterMS.app
 rm -rf "$out"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$out/icon.iconset"
-lipo -create -output "$app/Contents/MacOS/betterms-native" target/{aarch64,x86_64}-apple-darwin/release/betterms-native
+lipo -create -output "$app/Contents/MacOS/betterms-native" "${bins[@]}"
 cp ../THIRD_PARTY.md "$app/Contents/Resources/"
 
 # Windows 아이콘에 든 PNG를 그대로 꺼내 쓴다.
@@ -57,6 +63,8 @@ XML
 plutil -lint "$app/Contents/Info.plist"
 
 # shortcut: 애플 개발자 계정이 없어 임시로만 서명한다. 받는 사람이 처음 한 번 허락해야 열린다. 계정이 생기면 그 서명과 공증으로 바꾼다.
+# 내려받은 파일에 붙는 표시가 남아 있으면 서명이 되지 않는다.
+xattr -cr "$app"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
 ln -s /Applications "$out/dmg/Applications"
