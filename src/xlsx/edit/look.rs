@@ -340,7 +340,7 @@ impl Book {
     }
 
     /// (있던 서식, 그을 선)마다 새 서식의 번호
-    fn styled(&mut self, look: &Value, need: &BTreeSet<(u32, [Option<bool>; 4])>) -> Res<BTreeMap<(u32, [Option<bool>; 4]), u32>> {
+    pub(super) fn styled(&mut self, look: &Value, need: &BTreeSet<(u32, [Option<bool>; 4])>) -> Res<BTreeMap<(u32, [Option<bool>; 4]), u32>> {
         if look["clear"] == true { return Ok(need.iter().map(|n| (*n, 0)).collect()) }
         let mut codes: BTreeMap<u32, String> = BTreeMap::new();
         for s in need.iter().map(|n| n.0).collect::<BTreeSet<_>>() {
@@ -459,6 +459,7 @@ impl Book {
         let text = self.text(i)?;
         self.guarded(&text, "formatCells")?;
         let hit = |g: &[u32; 4]| g[0] <= a[2] && g[2] >= a[0] && g[1] <= a[3] && g[3] >= a[1];
+        self.unpivoted(i, &hit)?;
         let mut l = merges(&text);
         if ask["merge"] != true {
             if !l.iter().any(hit) { return Err("합친 칸이 없습니다.".into()) }

@@ -4,19 +4,19 @@ use super::lines::{each, named, notes, reattr, recount, refs, Move, Other};
 use super::look::{kids, merges, piece};
 use super::*;
 
-fn without(text: String, name: &str, gone: &dyn Fn(&str) -> bool) -> String {
+pub(super) fn without(text: String, name: &str, gone: &dyn Fn(&str) -> bool) -> String {
     named(&text, name).iter().fold(text, |t, n| each(&t, n, &mut |el| tag(el, 0).is_none_or(|t| !gone(t.attrs)).then(|| el.into())))
 }
 
 /// 통합 문서에서 요소가 놓인 자리
-fn spot(text: &str, name: &str) -> Option<(usize, usize)> {
+pub(super) fn spot(text: &str, name: &str) -> Option<(usize, usize)> {
     let at = named(text, name).contains(name).then(|| text.match_indices(&format!("<{name}")).map(|m| m.0).find(|a| !text[a + name.len() + 1..].starts_with(char::is_alphanumeric)))??;
     let t = tag(text, at)?;
     Some((at, if t.empty { t.end } else { t.end + text[t.end..].find(&format!("</{name}>"))? + name.len() + 3 }))
 }
 
 /// `r:id`의 앞에 붙은 것과 값
-fn rid(attrs: &str) -> Option<(&str, &str)> {
+pub(super) fn rid(attrs: &str) -> Option<(&str, &str)> {
     let i = attrs.find(":id=")?;
     let key = &attrs[attrs[..i].rfind(char::is_whitespace).map_or(0, |n| n + 1)..i + 3];
     Some((key, attr(attrs, key)?))
@@ -26,6 +26,7 @@ impl Book {
     /// `ask`: { at: 자료의 자리, rows: 새 차례로 적은 행들 }. 적지 않은 행은 제자리에 둔다.
     pub(super) fn sort(&mut self, i: usize, ask: &Value) -> Res<Value> {
         let a = area(&ask["at"])?;
+        self.unpivoted(i, &|g| g[0] <= a[2] && g[2] >= a[0] && g[1] <= a[3] && g[3] >= a[1])?;
         let from: Vec<u32> = serde_json::from_value(ask["rows"].clone()).unwrap_or_default();
         let mut to = from.clone();
         to.sort_unstable();
@@ -121,7 +122,11 @@ impl Book {
                 let high = piece(&near, "sheetFormatPr").and_then(|(a, _)| tag(&near, a)).filter(|t| attr(t.attrs, "customHeight").is_none()).and_then(|t| attr(t.attrs, "defaultRowHeight")).unwrap_or("15");
                 new.push((path, format!("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<worksheet xmlns=\"{ns}\"><sheetFormatPr defaultRowHeight=\"{high}\"/><sheetData/></worksheet>")));
                 let key = tag(&list[0].1, 0).and_then(|t| rid(t.attrs)).ok_or(ODD)?.0;
-                let el = format!("<sheet name=\"{said}\" sheetId=\"{id}\" {key}=\"{rel}\"/>");
+                // 이름 공간을 시트마다 따로 적는 프로그램(openpyxl)도 있다.
+                let pre = key.trim_end_matches(":id");
+                let own = wb.find("<workbook").and_then(|a| tag(&wb, a)).is_some_and(|t| attr(t.attrs, &format!("xmlns:{pre}")).is_some());
+                let ns = if own { String::new() } else { format!(" xmlns:{pre}=\"{}\"", kind.trim_end_matches("/worksheet")) };
+                let el = format!("<sheet{ns} name=\"{said}\" sheetId=\"{id}\" {key}=\"{rel}\"/>");
                 list.insert(to.min(list.len()), (None, el));
             }
             "name" => {
@@ -157,6 +162,7 @@ impl Book {
             reattr(&el, "firstSheet", &|n| Some(n.parse().ok().and_then(place).unwrap_or(0).to_string()))
         });
         let path = self.sheets[i].path.clone();
+        let caches = if what == "drop" { self.caches(i) } else { vec![] };
         self.whole(i, [0; 4], |b| {
             let (mut hot, mut all) = (vec![], false);
             if let Some(o) = other {
@@ -189,6 +195,7 @@ impl Book {
             }
             b.edit.model = None;
             b.relist()?;
+            for c in caches { b.uncache(&c)? }
             if !all && hot.is_empty() { return Ok(()) }
             // 뒤의 시트는 번호가 하나씩 당겨졌다.
             for h in &mut hot { h.0 -= (h.0 > i) as usize }

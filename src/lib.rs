@@ -130,7 +130,7 @@ pub fn handle(path: &str, body: &[u8]) -> Reply {
     match path {
         "/api/open" => api(body, |v| open(&v).map(|v| v.to_string())),
         "/api/sheet" => api(body, sheet),
-        "/api/edit" => api(body, |v| on_doc(&v, |b| if v["take"]["pick"].is_array() { b.choices(&v) } else if v["take"].is_object() { b.take(&v) } else { b.edit(&v) }, |t| t.edit(&v), |w| w.edit(&v), |d| if v["take"].is_object() { d.take(&v["take"]) } else { d.edit(&v) }, |h| h.edit(&v))),
+        "/api/edit" => api(body, |v| on_doc(&v, |b| if v["take"]["pick"].is_array() { b.choices(&v) } else if v["take"]["pivot"].is_array() { b.pivot_info(&v) } else if v["take"].is_object() { b.take(&v) } else { b.edit(&v) }, |t| t.edit(&v), |w| w.edit(&v), |d| if v["take"].is_object() { d.take(&v["take"]) } else { d.edit(&v) }, |h| h.edit(&v))),
         "/api/undo" => api(body, |v| on_doc(&v, |b| b.turn(v["again"] == true), |t| t.turn(v["again"] == true), |w| w.turn(v["again"] == true), |d| d.turn(v["again"] == true), |h| h.turn(v["again"] == true))),
         "/api/pages" => api(body, pages),
         "/api/save" => api(body, |v| {
