@@ -7,7 +7,9 @@ use std::io::{Read, Write as _};
 
 mod lines;
 mod look;
+mod table;
 mod tabs;
+pub use table::Table;
 
 /// (행, 열). 0부터 센다.
 type Pos = (u32, u32);
@@ -397,6 +399,22 @@ fn area(v: &Value) -> Res<[u32; 4]> {
     }
 }
 
+/// 옮겨 올 자리와 넣을 자리. 넣을 자리가 배수로 넓으면 되풀이해 채운다.
+fn tiles(ask: &Value, cut: bool) -> Res<([u32; 4], [u32; 4])> {
+    let (a, mut to) = (area(&ask["at"])?, area(&ask["to"])?);
+    let times = |n: u32, k: u32| if n % k == 0 && !cut { n } else { k };
+    for i in [0, 1] {
+        to[i + 2] = to[i] + times(to[i + 2] - to[i] + 1, a[i + 2] - a[i] + 1) - 1;
+    }
+    if to[2] >= MAX_ROW || to[3] >= MAX_COL {
+        return Err("시트의 끝을 넘어 넣을 수 없습니다.".into());
+    }
+    if (to[2] - to[0] + 1) as usize * (to[3] - to[1] + 1) as usize > MOST {
+        return Err("한 번에 고치기에는 칸이 너무 많습니다.".into());
+    }
+    Ok((a, to))
+}
+
 impl Book {
     /// 고친 칸을 넣고 되돌릴 준비를 한다. `cells`: [[행, 열, 글]…], `clear`: 비울 자리, `copy`: { sheet, at, to }
     pub fn edit(&mut self, ask: &Value) -> Res<Value> {
@@ -714,18 +732,9 @@ impl Book {
     /// 칸들을 서식과 함께 옮긴다. 받는 자리가 더 넓으면 되풀이해 채운다.
     fn copied(&self, i: usize, ask: &Value, cut: bool) -> Res<BTreeMap<Pos, Put>> {
         let from = ask["sheet"].as_u64().unwrap_or(0) as usize;
-        let (a, mut to) = (area(&ask["at"])?, area(&ask["to"])?);
-        let text = self.text(from)?;
+        let (a, to) = tiles(ask, cut)?;
         let (h, w) = (a[2] - a[0] + 1, a[3] - a[1] + 1);
-        let times = |n: u32, k: u32| if n % k == 0 && !cut { n } else { k };
-        to[2] = to[0] + times(to[2] - to[0] + 1, h) - 1;
-        to[3] = to[1] + times(to[3] - to[1] + 1, w) - 1;
-        if to[2] >= MAX_ROW || to[3] >= MAX_COL {
-            return Err("시트의 끝을 넘어 넣을 수 없습니다.".into());
-        }
-        if (to[2] - to[0] + 1) as usize * (to[3] - to[1] + 1) as usize > MOST {
-            return Err("한 번에 고치기에는 칸이 너무 많습니다.".into());
-        }
+        let text = self.text(from)?;
         let (cols, mut src) = (self.col_styles(&text)?, BTreeMap::new());
         patch(&text, &grid(&a).collect(), &mut |k, old, row| {
             src.insert(k, old.map_or_else(|| row.unwrap_or_else(|| cols(k.1)), style_of));

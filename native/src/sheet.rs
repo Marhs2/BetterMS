@@ -560,6 +560,8 @@ impl Sheet {
     pub fn filled(&self, at: [u32; 4]) -> impl Iterator<Item = (u32, u32)> + use<'_> { self.within(at).filter(|(_, v)| !v.text.is_empty() || v.raw.is_some()).map(|(i, v)| (self.file(i), v.c)) }
     /// 파일의 (행, 열)에 있는 것을 고칠 때 보일 글
     pub fn entry(&self, r: u32, c: u32) -> String {
+        // CSV는 적힌 글이 전부다.
+        if self.csv.is_some() { return self.at(r, c).map_or(String::new(), |v| v.text.into()) }
         self.at(r, c).map_or(String::new(), |v| { let raw = v.raw.unwrap_or(v.text); betterms::entry(raw, v.num.is_none() && !v.mid && !(v.raw.is_some() && raw.starts_with('='))).into_owned() })
     }
 

@@ -104,7 +104,12 @@ impl View {
     /// 행이나 열을 넣거나 뺀 시트의 정렬과 필터, 고정한 자리도 함께 옮긴다.
     pub(super) fn shift(&mut self, tab: usize, m: Moved) {
         let Some(n) = self.meta.as_ref().and_then(|t| t.names.get(tab).cloned()) else { return };
-        if let Some(f) = self.book.mine.get_mut(&n).and_then(|m| m.fz.as_mut()) { f[m.0] = m.edge(f[m.0]) }
+        if let Some(b) = self.book.mine.get_mut(&n) {
+            if let Some(f) = b.fz.as_mut() { f[m.0] = m.edge(f[m.0]) }
+            // CSV의 너비와 높이는 파일에 적지 않으므로 여기서 옮긴다.
+            let l = if m.0 == 0 { &mut b.h } else { &mut b.w };
+            *l = std::mem::take(l).into_iter().filter_map(|(i, n)| Some((m.one(i)?, n))).collect();
+        }
         // 보이는 시트의 것은 다시 읽은 시트로 바꿀 때 옮긴다.
         if tab == self.tab && !self.edit.moving { self.edit.moved.push(m) } else if let Some(l) = self.book.left.get_mut(&n) { l.0.moved(&m) }
     }
@@ -523,6 +528,7 @@ impl View {
     }
     fn csv_menu(&mut self, cx: &mut Context<Self>) {
         let (Some([e, p]), me) = (self.sheet.as_ref().and_then(|s| s.csv.clone()), cx.entity()) else { return };
+        if self.unsaved(cx) { return cx.emit(note("sheet", "고친 것을 저장한 뒤에 바꿀 수 있습니다")) }
         let pick = |name: &'static str, k: [String; 2], on: bool| Cmd::new(name, "", act(&me, move |s, w, cx| { s.book.read = k.clone(); s.read_again(w, cx) })).on(on);
         let mut l = vec![Cmd::head("칸을 나누는 글자")];
         l.extend(SEP.iter().map(|(k, n)| pick(n, [e.clone(), k.to_string()], p == *k)));

@@ -35,7 +35,8 @@ enum Job {
     Put { body: Value, one: Option<One>, land: bool },
     /// 되돌리기. 참이면 다시 하기
     Turn(bool),
-    Save { path: String, force: bool, then: Option<Act> },
+    /// `utf8`: CSV의 인코딩을 UTF-8로 바꿔 저장한다.
+    Save { path: String, force: bool, utf8: bool, then: Option<Act> },
 }
 type Act = crate::cmd::Act;
 
@@ -143,8 +144,8 @@ impl View {
     }
     pub fn editing(&self) -> bool { self.edit.at.is_some() }
     /// 이 시트의 칸을 고칠 수 있는지
-    pub fn can_edit(&self) -> bool { self.is_sheets() && !self.edit.moving }
-    /// 고칠 수 있는 통합 문서인지. 다른 시트를 읽어 오는 동안에도 참이라 탭의 단추와 메뉴가 깜빡이지 않는다.
+    pub fn can_edit(&self) -> bool { self.sheet.is_some() && !self.edit.moving }
+    /// 서식과 시트까지 고칠 수 있는 통합 문서인지. CSV는 글만 고친다. 다른 시트를 읽어 오는 동안에도 참이라 탭의 단추와 메뉴가 깜빡이지 않는다.
     pub fn is_sheets(&self) -> bool { self.sheet.as_ref().is_some_and(|s| s.csv.is_none()) }
     /// 저장하지 않은 것이 있는지
     pub fn unsaved(&self, cx: &gpui::App) -> bool { self.edit.real || self.edit.left > 0 || self.edit.at.as_ref().is_some_and(|a| a.was != self.edit.pen.read(cx).text) }
@@ -164,7 +165,6 @@ impl View {
     /// 고른 칸을 고치기 시작한다. `quick`이면 이미 적은 글이 새 글이다.
     fn start(&mut self, quick: bool, bar: bool, cx: &mut Context<Self>) {
         let Some(s) = self.sheet.clone() else { return };
-        if s.csv.is_some() { return cx.emit(note("CSV는 아직 고칠 수 없습니다")) }
         if self.edit.moving { return }
         if let Some(a) = &mut self.edit.at { a.bar = bar; return cx.notify() }
         let (r, c) = s.base(self.sel[0], self.sel[1]);
@@ -257,6 +257,7 @@ impl View {
 
     pub(super) fn put(&mut self, mut body: Value, one: Option<One>, land: bool, window: &mut Window, cx: &mut Context<Self>) {
         body["now"] = json!(now());
+        if let Some(c) = self.sheet.as_ref().and_then(|s| s.csv.as_ref()) { body["csv"] = json!(c) }
         // 앞의 일이 시트의 차례를 바꿔도 제 시트에 하게 한다.
         let keys = self.meta.as_ref().map_or(&[][..], |m| &m.keys);
         for b in [None, Some("copy")] { let b = if let Some(k) = b { let c = &mut body[k]; if !c.is_object() { continue } c } else { &mut body }; if let Some(k) = b["sheet"].as_u64().and_then(|i| keys.get(i as usize)) { b["key"] = json!(k) } }
@@ -283,7 +284,7 @@ impl View {
         let Some(s) = self.sheet.as_ref().filter(|_| !head) else { return };
         let n = self.norm();
         let end = [n[2].min(s.used[0].max(n[0])), n[3].min(s.used[1].max(n[1]))];
-        let whole = s.csv.is_none() && s.straight(n[0], end[0]) && (n[1]..=end[1]).all(|c| s.cols.size(c) > 0.0);
+        let whole = s.straight(n[0], end[0]) && (n[1]..=end[1]).all(|c| s.cols.size(c) > 0.0);
         self.edit.clip = whole.then(|| Clip { mark: mark(text), tab: self.tab, at: [s.file(n[0]), n[1], s.file(end[0]), end[1]], cut: false });
     }
     fn cut(&mut self, cx: &mut Context<Self>) {
@@ -358,17 +359,18 @@ impl View {
 
     /// 보면서 바꾼 열 너비와 행 높이를 파일에 적을 것에 넣는다.
     pub(super) fn flush(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.can_edit() { for b in self.sizes() { self.put(b, None, false, window, cx) } }
+        // CSV에는 너비를 적을 데가 없다.
+        if self.can_edit() && self.is_sheets() { for b in self.sizes() { self.put(b, None, false, window, cx) } }
     }
     /// `then`: 저장이 끝나면 할 일
     pub fn save(&mut self, then: Option<Act>, window: &mut Window, cx: &mut Context<Self>) {
         self.commit(window, cx);
         self.flush(window, cx);
         if !self.unsaved(cx) { return match then { Some(f) => window.defer(cx, move |w, cx| f(w, cx)), None => cx.emit(note("바뀐 것이 없습니다")) } }
-        self.store(self.path.clone(), false, then, window, cx);
+        self.store(self.path.clone(), false, false, then, window, cx);
     }
-    fn store(&mut self, path: String, force: bool, then: Option<Act>, window: &mut Window, cx: &mut Context<Self>) {
-        self.edit.jobs.push_back(Job::Save { path, force, then });
+    fn store(&mut self, path: String, force: bool, utf8: bool, then: Option<Act>, window: &mut Window, cx: &mut Context<Self>) {
+        self.edit.jobs.push_back(Job::Save { path, force, utf8, then });
         self.work(window, cx);
     }
     pub fn save_as(&mut self, then: Option<Act>, window: &mut Window, cx: &mut Context<Self>) {
@@ -385,7 +387,7 @@ impl View {
                     p = format!("{}.{}", p.to_string_lossy(), ext(&old).unwrap_or_default()).into();
                     if p.exists() { return cx.emit(note(format!("같은 이름의 파일이 있어 저장하지 않았습니다: {}", p.file_name().unwrap_or_default().to_string_lossy()))) }
                 }
-                s.store(p.to_string_lossy().into_owned(), true, then, w, cx);
+                s.store(p.to_string_lossy().into_owned(), true, false, then, w, cx);
             });
         }).detach();
     }
@@ -410,7 +412,7 @@ impl View {
                     let asks: Vec<_> = jobs.iter().map(|j| match j {
                         Job::Put { body, .. } => { let mut b = body.clone(); b["id"] = json!(id); ("/api/edit", b) }
                         Job::Turn(again) => ("/api/undo", json!({ "id": id, "again": again })),
-                        Job::Save { path, force, .. } => ("/api/save", json!({ "id": id, "path": path, "stamp": stamp, "force": force })),
+                        Job::Save { path, force, utf8, .. } => ("/api/save", json!({ "id": id, "path": path, "stamp": stamp, "force": force, "utf8": utf8 })),
                     }).collect();
                     let done = cx.background_spawn(async move {
                         asks.into_iter().map(|(to, b)| {
@@ -473,15 +475,22 @@ impl View {
                 if other { return cx.notify() }
                 if tab != self.tab && self.edit.at.is_none() { self.book.goto = Some((at[0], at[1])); self.go_tab(tab, window, cx) } else if tab == self.tab { self.edit.land = Some(at) }
             }
-            (Job::Save { path, then, .. }, Ok(v)) if v["changed"] == true => {
+            (Job::Save { path, force, then, .. }, Ok(v)) if v["bad"].is_string() => {
+                let acts = vec![Cmd::new("UTF-8로 저장", "", act(&me, move |s, w, cx| s.store(path.clone(), force, true, then.clone(), w, cx)))];
+                let enc = v["enc"].as_str().unwrap_or("");
+                cx.emit(Say::Sure(format!("'{}'은(는) 이 파일에 적을 수 없는 글자입니다", v["bad"].as_str().unwrap_or("")).into(), format!("지금 인코딩({enc})에 없는 글자입니다. UTF-8로 바꿔 저장하면 모든 글자가 남습니다. 옛 프로그램에서는 한글이 깨져 보일 수 있습니다."), acts));
+            }
+            (Job::Save { path, utf8, then, .. }, Ok(v)) if v["changed"] == true => {
                 let [a, b] = [then.clone(), then];
                 let acts = vec![
                     Cmd::new("다른 이름으로 저장", "", act(&me, move |s, w, cx| s.save_as(a.clone(), w, cx))),
-                    Cmd::new("덮어쓰기", "", act(&me, move |s, w, cx| s.store(path.clone(), true, b.clone(), w, cx))),
+                    Cmd::new("덮어쓰기", "", act(&me, move |s, w, cx| s.store(path.clone(), true, utf8, b.clone(), w, cx))),
                 ];
                 cx.emit(Say::Sure("파일이 그사이에 바뀌었습니다".into(), format!("{}을(를) 연 뒤에 다른 프로그램이 저장했습니다. 덮어쓰면 그 내용이 사라집니다.", self.name), acts));
             }
-            (Job::Save { path, then, .. }, Ok(v)) => {
+            (Job::Save { path, utf8, then, .. }, Ok(v)) => {
+                // 고른 인코딩으로 다시 읽으면 글자가 깨진다.
+                if utf8 { self.book.read[0].clear(); self.edit.stale = true }
                 (self.edit.real, self.edit.clash, self.lost) = (false, None, false);
                 self.about.stamp = serde_json::from_value(v["stamp"].clone()).unwrap_or(None);
                 if path != self.path { (self.name, self.kind) = name_of(&path); self.path = path; cx.emit(Say::Ready) }
@@ -595,7 +604,7 @@ impl View {
     pub(super) fn cell_click(&mut self, cx: &mut Context<Self>) { self.start(false, false, cx) }
 
     pub(super) fn edit_commands(&self, me: &Entity<View>) -> Vec<Cmd> {
-        if self.sheet.as_ref().is_none_or(|s| s.csv.is_some()) { return vec![] }
+        if self.sheet.is_none() { return vec![] }
         let redo = if crate::cmd::MAC { "Ctrl+Shift+Z Ctrl+Y" } else { "Ctrl+Y Ctrl+Shift+Z" };
         let wait = self.edit.left > 0;
         // 머리글로 열을 골랐으면 행이 모두 골라진 것이라 행을 넣거나 뺄 수 없다.
@@ -617,7 +626,7 @@ impl View {
             Cmd::new("행 삭제", "", act(me, |s, w, cx| s.remove(0, w, cx))).off(all[0]),
             Cmd::new("열 삭제", "", act(me, |s, w, cx| s.remove(1, w, cx))).off(all[1]),
         ].into_iter().chain(self.tab_commands(me)).map(|c| c.of("고치기").own()).collect();
-        l.extend(self.look_commands(me));
+        if self.is_sheets() { l.extend(self.look_commands(me)) }
         l.push(Cmd::new("저장", "Ctrl+S", act(me, |s, w, cx| s.save(None, w, cx))).of("파일"));
         l.push(Cmd::new("다른 이름으로 저장", "Ctrl+Shift+S", act(me, |s, w, cx| s.save_as(None, w, cx))).of("파일"));
         l
@@ -802,6 +811,48 @@ mod tests {
         assert_eq!(names(&v, cx).0, first);
         v.read_with(cx, |v, cx| assert!(!v.unsaved(cx)));
         std::fs::remove_dir_all(Path::new(&path).parent().unwrap()).unwrap();
+    }
+
+    #[gpui::test]
+    fn edits_and_saves_csv(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("betterms-edit-{}-csv", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("값.csv");
+        // CP949로 적은 `이름,수`, `가,2`, `나,"1"`
+        let was = b"\xc0\xcc\xb8\xa7,\xbc\xf6\r\n\xb0\xa1,2\r\n\xb3\xaa,\"1\"\r\n";
+        std::fs::write(&path, was).unwrap();
+        cx.set_global(Prefs::default());
+        let p = path.to_string_lossy().into_owned();
+        let (v, cx) = cx.add_window_view(|w, cx| View::new(p, None, false, w, cx));
+        cx.run_until_parked();
+        v.update_in(cx, |v, w, cx| v.focus.focus(w, cx));
+        at(&v, cx, 1, 1);
+        cx.simulate_input("007");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(text(&v, cx, 1, 1), "007");
+        v.update_in(cx, |v, w, cx| v.save(None, w, cx));
+        cx.run_until_parked();
+        assert_eq!(std::fs::read(&path).unwrap(), b"\xc0\xcc\xb8\xa7,\xbc\xf6\r\n\xb0\xa1,007\r\n\xb3\xaa,\"1\"\r\n");
+        at(&v, cx, 0, 1);
+        run(&v, cx, "내림차순 정렬");
+        run(&v, cx, "왼쪽에 열 넣기");
+        assert_eq!((text(&v, cx, 1, 0), text(&v, cx, 1, 2), text(&v, cx, 0, 1)), ("가".into(), "007".into(), "".into()));
+        for _ in 0..3 { keys(cx, "ctrl-z"); cx.run_until_parked() }
+        v.update_in(cx, |v, w, cx| v.save(None, w, cx));
+        cx.run_until_parked();
+        assert_eq!(std::fs::read(&path).unwrap(), was);
+        // 인코딩에 없는 글자는 물어본 뒤 UTF-8로 저장한다.
+        at(&v, cx, 2, 0);
+        cx.simulate_input("😀");
+        cx.simulate_keystrokes("enter");
+        v.update_in(cx, |v, w, cx| v.save(None, w, cx));
+        cx.run_until_parked();
+        assert_eq!(std::fs::read(&path).unwrap(), was);
+        v.update_in(cx, |v, w, cx| v.store(v.path.clone(), false, true, None, w, cx));
+        cx.run_until_parked();
+        assert_eq!(std::fs::read(&path).unwrap(), "\u{feff}이름,수\r\n가,2\r\n😀,\"1\"\r\n".as_bytes());
+        v.read_with(cx, |v, cx| assert!(!v.unsaved(cx) && v.sheet.as_ref().unwrap().csv.as_ref().unwrap()[0] == "UTF-8"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[gpui::test]

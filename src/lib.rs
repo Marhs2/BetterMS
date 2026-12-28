@@ -40,7 +40,7 @@ enum Doc {
     Book(Box<RwLock<xlsx::Book>>),
     Hwp(hwp5::Media),
     /// CSV. 화면이 시트를 달라고 할 때 디스크에서 읽어 JSON으로 바꾼다.
-    Table(PathBuf),
+    Table(Mutex<xlsx::Table>),
     /// 브라우저가 직접 그리는 파일 (PDF·이미지). 달라고 할 때마다 디스크에서 읽고 메모리에는 남기지 않는다.
     File(PathBuf, &'static str),
     Text(text::Text),
@@ -122,9 +122,13 @@ pub fn handle(path: &str, body: &[u8]) -> Reply {
     match path {
         "/api/open" => api(body, |v| open(&v).map(|v| v.to_string())),
         "/api/sheet" => api(body, sheet),
-        "/api/edit" => api(body, |v| on_book(&v, |b| b.edit(&v))),
-        "/api/undo" => api(body, |v| on_book(&v, |b| b.turn(v["again"] == true))),
-        "/api/save" => api(body, |v| on_book(&v, |b| save(b, &v))),
+        "/api/edit" => api(body, |v| on_book(&v, |b| b.edit(&v), |t| t.edit(&v))),
+        "/api/undo" => api(body, |v| on_book(&v, |b| b.turn(v["again"] == true), |t| t.turn(v["again"] == true))),
+        "/api/save" => api(body, |v| {
+            let book = |b: &mut xlsx::Book| { let o = save(&v, || b.bytes().map(Ok))?; if !o["stamp"].is_null() { b.saved() } Ok(o) };
+            let table = |t: &mut xlsx::Table| { let o = save(&v, || t.bytes(v["utf8"] == true))?; if !o["stamp"].is_null() { t.saved(Path::new(v["path"].as_str().unwrap_or(""))) } Ok(o) };
+            on_book(&v, book, table)
+        }),
         "/api/more" => api(body, |v| match store().docs.get(&(v["id"].as_u64().unwrap_or(0) as u32)).cloned().as_deref() {
             Some(Doc::Text(t)) => t.more().map(|s| json!(s).to_string()),
             _ => Err("이미 닫힌 문서입니다.".into()),
@@ -254,22 +258,29 @@ fn read(b: &RwLock<xlsx::Book>) -> RwLockReadGuard<'_, xlsx::Book> {
     b.read().unwrap_or_else(|e| e.into_inner())
 }
 
-fn on_book(v: &Value, f: impl FnOnce(&mut xlsx::Book) -> Res<Value>) -> Res<String> {
+/// 고칠 수 있는 문서에 일을 시킨다.
+fn on_book(v: &Value, book: impl FnOnce(&mut xlsx::Book) -> Res<Value>, table: impl FnOnce(&mut xlsx::Table) -> Res<Value>) -> Res<String> {
     let doc = store().docs.get(&(v["id"].as_u64().unwrap_or(0) as u32)).cloned().ok_or("이미 닫힌 문서입니다.")?;
-    let Doc::Book(b) = &*doc else { return Err("아직 고칠 수 없는 형식입니다.".into()) };
-    let mut b = b.write().unwrap_or_else(|e| e.into_inner());
-    f(&mut b).map(|v| v.to_string())
+    match &*doc {
+        Doc::Book(b) => book(&mut b.write().unwrap_or_else(|e| e.into_inner())),
+        Doc::Table(t) => table(&mut t.lock().unwrap_or_else(|e| e.into_inner())),
+        _ => Err("아직 고칠 수 없는 형식입니다.".into()),
+    }
+    .map(|v| v.to_string())
 }
 
 /// `stamp`는 열거나 마지막으로 저장했을 때의 표시. 그 뒤 다른 프로그램이 고쳤으면 쓰지 않고 알린다.
-fn save(b: &mut xlsx::Book, v: &Value) -> Res<Value> {
+/// 지금 인코딩으로 적을 수 없는 글자가 있으면 쓰지 않고 그 글자를 알린다.
+fn save(v: &Value, bytes: impl FnOnce() -> Res<Result<Vec<u8>, (char, &'static str)>>) -> Res<Value> {
     let path = Path::new(v["path"].as_str().unwrap_or(""));
     let now = stamp(path);
     if v["force"] != true && !v["stamp"].is_null() && json!(now) != v["stamp"] && now.is_some() {
         return Ok(json!({ "changed": true }));
     }
-    store_file(path, &b.bytes()?)?;
-    b.saved();
+    match bytes()? {
+        Ok(b) => store_file(path, &b)?,
+        Err((c, enc)) => return Ok(json!({ "bad": c, "enc": enc })),
+    }
     Ok(json!({ "stamp": stamp(path) }))
 }
 
@@ -313,7 +324,7 @@ fn sheet(v: Value) -> Res<String> {
             Ok(json!(read(b).format(v["style"].as_u64().unwrap_or(0) as usize, &nums)).to_string())
         }
         Doc::Book(b) => read(b).sheet(v["sheet"].as_u64().unwrap_or(0) as usize),
-        Doc::Table(p) => Ok(xlsx::csv(&std::fs::read(p).map_err(why)?, v["enc"].as_str(), v["sep"].as_str().and_then(|s| s.bytes().next()))),
+        Doc::Table(t) => t.lock().unwrap_or_else(|e| e.into_inner()).sheet(v["enc"].as_str(), v["sep"].as_str().and_then(|s| s.bytes().next())),
         _ => Err("시트가 없는 문서입니다.".into()),
     }
 }
@@ -345,7 +356,7 @@ fn open(v: &Value) -> Res<Value> {
         }
         _ if matches!(ext.as_str(), "csv" | "tsv") => {
             std::fs::File::open(p).map_err(why)?;
-            (Doc::Table(p.into()), xlsx::csv_meta(&name))
+            (Doc::Table(Mutex::new(xlsx::Table::new(p.into()))), xlsx::csv_meta(&name))
         }
         // 다 읽고 바로 닫는다. 파일을 잡아 두지 않으므로 다른 프로그램이 계속 저장할 수 있다.
         _ => load(id, std::fs::read(p).map_err(why)?, &ext, v)?,

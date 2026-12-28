@@ -2,6 +2,7 @@
 //! 시트는 사용자가 탭을 누를 때 하나씩 해석한다.
 
 mod edit;
+pub use edit::Table;
 
 use crate::drawing::{self, Dc, Inherit};
 use crate::numfmt;
@@ -1484,13 +1485,52 @@ fn csv_num(v: &str) -> Option<f64> {
     ok.then(|| num(&t.replace(',', ""))).flatten()
 }
 
-/// CSV·TSV를 같은 표 화면으로 보여준다. 수백 MB도 열리도록 값을 모으지 않고 바로 JSON으로 쓴다.
+/// `sep=;` 첫 줄은 자료가 아니라 구분자를 알리는 설정이다. 그 구분자와 나머지 글
+fn csv_head(text: &str) -> (Option<u8>, &str) {
+    let told = text.strip_prefix("sep=").and_then(|t| Some((*t.as_bytes().first().filter(|b| b.is_ascii())?, t.get(1..)?.trim_start_matches('\r').strip_prefix('\n')?)));
+    told.map_or((None, text), |(d, t)| (Some(d), t))
+}
+
+/// `i`에서 시작하는 칸의 글. `i`는 그 칸이 끝나는 자리로 옮긴다. 따옴표가 닫히지 않았으면 끝을 넘는다.
+fn field<'a>(text: &'a str, i: &mut usize, delim: u8, buf: &'a mut String) -> &'a str {
+    let b = text.as_bytes();
+    let stop = |i: &mut usize| while *i < b.len() && b[*i] != delim && b[*i] != b'\n' && b[*i] != b'\r' { *i += 1 };
+    // 따옴표로 시작한 칸만 문자를 모은다.
+    if b.get(*i) != Some(&b'"') {
+        let from = *i;
+        stop(i);
+        return &text[from..*i];
+    }
+    buf.clear();
+    *i += 1;
+    loop {
+        let from = *i;
+        while *i < b.len() && b[*i] != b'"' {
+            *i += 1;
+        }
+        *buf += &text[from..*i];
+        if b.get(*i + 1) == Some(&b'"') {
+            buf.push('"');
+            *i += 2;
+            continue;
+        }
+        *i += 1;
+        let from = (*i).min(b.len());
+        stop(i);
+        *buf += &text[from..(*i).min(b.len())];
+        return buf;
+    }
+}
+
+/// CSV·TSV를 같은 표 화면으로 보여준다.
 pub fn csv(bytes: &[u8], enc: Option<&str>, sep: Option<u8>) -> String {
     let (text, enc) = csv_text(bytes, enc);
-    // `sep=;` 첫 줄은 자료가 아니라 구분자를 알리는 설정이다.
-    let told = text.strip_prefix("sep=").and_then(|t| Some((*t.as_bytes().first().filter(|b| b.is_ascii())?, t.get(1..)?.trim_start_matches('\r').strip_prefix('\n')?)));
-    let (told, text) = told.map_or((None, &*text), |(d, t)| (Some(d), t));
-    let delim = sep.or(told).unwrap_or_else(|| separator(text));
+    let (told, text) = csv_head(&text);
+    csv_json(text, enc, sep.or(told).unwrap_or_else(|| separator(text)))
+}
+
+/// 수백 MB도 열리도록 값을 모으지 않고 바로 JSON으로 쓴다.
+fn csv_json(text: &str, enc: &str, delim: u8) -> String {
     let mut widths: Vec<f64> = vec![];
     let mut o: Vec<u8> = Vec::with_capacity((text.len() * 2).min(1 << 20));
     let b = text.as_bytes();
@@ -1498,37 +1538,7 @@ pub fn csv(bytes: &[u8], enc: Option<&str>, sep: Option<u8>) -> String {
     let (mut open, mut in_line) = (false, 0);
     let mut buf = String::new();
     while i < b.len() {
-        // 따옴표로 시작한 칸만 문자를 모은다.
-        let v: &str = if b[i] == b'"' {
-            buf.clear();
-            i += 1;
-            loop {
-                let from = i;
-                while i < b.len() && b[i] != b'"' {
-                    i += 1;
-                }
-                buf += &text[from..i];
-                if b.get(i + 1) == Some(&b'"') {
-                    buf.push('"');
-                    i += 2;
-                    continue;
-                }
-                i += 1;
-                let from = i.min(b.len());
-                while i < b.len() && b[i] != delim && b[i] != b'\n' && b[i] != b'\r' {
-                    i += 1;
-                }
-                buf += &text[from..i.min(b.len())];
-                break;
-            }
-            &buf
-        } else {
-            let from = i;
-            while i < b.len() && b[i] != delim && b[i] != b'\n' && b[i] != b'\r' {
-                i += 1;
-            }
-            &text[from..i]
-        };
+        let v = field(text, &mut i, delim, &mut buf);
         // 표에 담을 수 있는 행을 넘으면 몇 행인지만 센다.
         if c < MAX_COL as usize && r < MAX_ROW {
             if widths.len() <= c {

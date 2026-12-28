@@ -86,7 +86,7 @@ impl View {
     fn drop_list(&self, at: Point<Pixels>, l: Vec<Cmd>, cx: &mut Context<Self>) { cx.emit(Say::List(at, l)) }
 
     pub(super) fn tool_bar(&self, window: &Window, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
-        if !self.tools || !self.can_edit() { return None }
+        if !self.tools || !self.is_sheets() { return None }
         let (t, l, me) = (self.theme(), self.worn(), cx.entity());
         let cmds = self.look_commands(&me);
         // 펼친 목록을 설명이 가리지 않게 한다.

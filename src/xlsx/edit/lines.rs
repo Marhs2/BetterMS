@@ -8,9 +8,9 @@ use super::*;
 pub(super) struct Move {
     /// 0이면 행, 1이면 열
     axis: usize,
-    at: u32,
-    n: u32,
-    del: bool,
+    pub(super) at: u32,
+    pub(super) n: u32,
+    pub(super) del: bool,
     /// 뺄 묶음마다 (첫 줄, 끝 줄 다음, 그 앞에서 뺀 수). 차례대로 있고 겹치지 않는다.
     cut: Vec<(u32, u32, u32)>,
     /// 줄이 아니라 시트의 이름을 바꾸거나 시트를 없앤 것
@@ -27,7 +27,7 @@ pub(super) enum Other {
 impl Move {
     pub(super) fn sheet(to: Other) -> Move { Move { axis: 0, at: MAX_ROW, n: 0, del: matches!(to, Other::Gone(..)), cut: vec![], sheet: Some(to) } }
     /// `runs`: [첫 줄, 줄 수]들. 넣는 것은 한 곳뿐이다.
-    fn new(axis: usize, del: bool, mut runs: Vec<[u32; 2]>) -> Option<Move> {
+    pub(super) fn new(axis: usize, del: bool, mut runs: Vec<[u32; 2]>) -> Option<Move> {
         runs.sort_unstable();
         let (mut gone, mut cut) = (0, vec![]);
         for [a, n] in &runs {
@@ -40,11 +40,20 @@ impl Move {
         let [at, n] = *runs.first()?;
         (del || runs.len() == 1 && n <= 10_000).then_some(Move { axis, at, n, del, cut, sheet: None })
     }
+    /// 고친 뒤 고를 자리
+    pub(super) fn area(&self) -> [u32; 4] {
+        let end = if self.del { self.at } else { self.at + self.n - 1 };
+        if self.axis == 0 { [self.at, 0, end, MAX_COL - 1] } else { [0, self.at, MAX_ROW - 1, end] }
+    }
+    /// 화면에 알릴 것: [축, 뺐는지, 묶음들]
+    pub(super) fn said(&self) -> Value {
+        json!([self.axis, self.del, self.cut.iter().map(|c| [c.0, c.1 - c.0, c.2]).collect::<Vec<_>>()])
+    }
     fn max(&self) -> u32 {
         [MAX_ROW, MAX_COL][self.axis]
     }
     /// 한 줄이 옮겨 간 자리. 지워졌으면 None
-    fn one(&self, x: u32) -> Option<u32> {
+    pub(super) fn one(&self, x: u32) -> Option<u32> {
         if !self.del {
             return Some(if x < self.at { x } else { x + self.n }).filter(|x| *x < self.max());
         }
@@ -413,9 +422,7 @@ impl Book {
         let mv = Move::new(axis, ask["del"] == true, runs).ok_or("한 번에 넣거나 뺄 수 없는 크기입니다.")?;
         let text = self.text(i)?;
         self.guarded(&text, [["insertRows", "insertColumns"], ["deleteRows", "deleteColumns"]][mv.del as usize][axis])?;
-        let end = if mv.del { mv.at } else { mv.at + mv.n - 1 };
-        let at = if axis == 0 { [mv.at, 0, end, MAX_COL - 1] } else { [0, mv.at, MAX_ROW - 1, end] };
-        let said = json!([axis, mv.del, mv.cut.iter().map(|c| [c.0, c.1 - c.0, c.2]).collect::<Vec<_>>()]);
+        let (at, said) = (mv.area(), mv.said());
         let mut o = self.whole(i, at, |b| {
             b.survey()?;
             let text = b.text(i)?;
