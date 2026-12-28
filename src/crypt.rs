@@ -139,7 +139,7 @@ fn standard(info: &[u8], body: &[u8], password: &str) -> Res<Vec<u8>> {
     ecb(key, body)
 }
 
-fn base64(s: &str) -> Vec<u8> {
+pub fn base64(s: &str) -> Vec<u8> {
     let (mut out, mut acc, mut bits) = (vec![], 0u32, 0);
     for c in s.bytes() {
         let v = match c {

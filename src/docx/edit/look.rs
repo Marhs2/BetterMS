@@ -8,7 +8,7 @@ pub(super) const PPR: [&str; 36] = [
     "autoSpaceDE", "autoSpaceDN", "bidi", "adjustRightInd", "snapToGrid", "spacing", "ind", "contextualSpacing", "mirrorIndents", "suppressOverlap", "jc", "textDirection", "textAlignment", "textboxTightWrap", "outlineLvl",
     "divId", "cnfStyle", "rPr", "sectPr", "pPrChange",
 ];
-const RPR: [&str; 44] = [
+pub(super) const RPR: [&str; 44] = [
     "ins", "del", "moveFrom", "moveTo", "rStyle", "rFonts", "b", "bCs", "i", "iCs", "caps", "smallCaps", "strike", "dstrike", "outline", "shadow", "emboss", "imprint", "noProof", "snapToGrid", "vanish", "webHidden", "color",
     "spacing", "w", "kern", "position", "sz", "szCs", "highlight", "u", "effect", "bdr", "shd", "fitText", "vertAlign", "rtl", "cs", "em", "lang", "eastAsianLayout", "specVanish", "oMath", "rPrChange",
 ];
@@ -105,7 +105,7 @@ impl Word {
             None => None,
         };
         let num = match set["list"].as_str() {
-            Some(k) => Some(self.list(k, list[0])?),
+            Some(k) => Some(self.list(k, Some(list[0]))?),
             None => None,
         };
         let st = self.styles();
@@ -173,7 +173,7 @@ impl Word {
     }
 
     /// `heading 1`처럼 이름으로 고른 스타일의 id. 없는 제목은 만든다. 본문이면 None
-    fn style(&mut self, name: &str) -> Res<Option<String>> {
+    pub(super) fn style(&mut self, name: &str) -> Res<Option<String>> {
         let st = self.styles();
         let list: Vec<&El> = st.cs("style").filter(|s| s.a("type") == Some("paragraph")).collect();
         let id = |s: &&El| s.a("styleId").map(str::to_string);
@@ -201,7 +201,7 @@ impl Word {
     }
 
     /// 파트의 끝에, `before`가 있으면 그것들 앞에 요소를 넣는다. `f`는 이름 앞에 붙는 것을 받는다.
-    fn add(&mut self, path: &str, before: Option<&str>, f: impl Fn(&str) -> String) -> Res<()> {
+    pub(super) fn add(&mut self, path: &str, before: Option<&str>, f: impl Fn(&str) -> String) -> Res<()> {
         let t = self.pkg.text(path).ok_or(ODD)?;
         let end = t.rfind("</").ok_or(ODD)?;
         let root = t[end + 2..].split('>').next().unwrap_or("").trim();
@@ -214,8 +214,8 @@ impl Word {
         Ok(())
     }
 
-    /// 이 문단에 붙일 목록의 번호(numId). 바로 위 문단이 같은 목록이면 이어 간다.
-    fn list(&mut self, kind: &str, first: usize) -> Res<String> {
+    /// 이 문단에 붙일 목록의 번호(numId). `first`가 있고 그 위 문단이 같은 목록이면 이어 간다.
+    pub(super) fn list(&mut self, kind: &str, first: Option<usize>) -> Res<String> {
         let path = self.part("numbering", &format!("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<w:numbering xmlns:w=\"{W}\"></w:numbering>"))?;
         let x = parse_xml(&self.pkg.text(&path).ok_or(ODD)?)?;
         let bullet = kind == "bullet";
@@ -223,7 +223,7 @@ impl Word {
         let fmt = |a: &El| a.cs("lvl").find(|l| l.a("ilvl") == Some("0")).and_then(|l| l.val("numFmt")).map(str::to_string);
         let same = |a: &El| fmt(a).is_some_and(|f| (f == "bullet") == bullet && (bullet || f == "decimal"));
         let l = self.paras();
-        if let Some(i) = (0..first).rev().find(|i| l[*i].b <= l[first].a && l[*i].inside == l[first].inside) {
+        if let Some(i) = first.and_then(|first| (0..first).rev().find(|i| l[*i].b <= l[first].a && l[*i].inside == l[first].inside)) {
             let above = self.para(i)?.c("pPr").and_then(|q| q.c("numPr")).and_then(|n| n.val("numId"));
             if let Some(n) = above.filter(|n| abs(n).is_some_and(same)) {
                 return Ok(n);
@@ -263,4 +263,4 @@ impl Word {
     }
 }
 
-const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+pub(super) const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";

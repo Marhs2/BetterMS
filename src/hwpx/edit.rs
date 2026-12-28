@@ -8,6 +8,7 @@ use crate::raw::{append, clean, hits, letters, node, places, plain, stretch, tag
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
+mod clip;
 mod look;
 mod table;
 use look::Head;
@@ -76,6 +77,9 @@ impl Hwpx {
         if let Some(t) = ask["text"].as_str() {
             let p = self.replace(at, &clean(t), &ask["as"])?;
             return Ok([p, p]);
+        }
+        if ask["paste"].is_object() {
+            return self.paste(at, &ask["paste"]);
         }
         if ask["look"].is_object() {
             return self.look(at, &ask["look"]);
@@ -388,25 +392,8 @@ impl Hwpx {
         self.count(sec as usize)?;
         let [w, h] = crate::parts::fit(ask, 75.0, self.room(no)?)?;
         let [full, high] = crate::parts::fit(ask, 75.0, [f64::MAX; 2])?;
-        let (b, ext, mime) = crate::parts::photo(file)?;
-        let (list, had, all) = (listing(&self.pkg), sections(&self.pkg).0, self.pkg.list());
-        let name = (1..).map(|n| format!("image{n}")).find(|n| !had.contains_key(n) && !all.iter().any(|p| p.strip_prefix("BinData/").is_some_and(|p| p.split('.').next() == Some(n)))).unwrap();
-        let t = self.pkg.text(&list).ok_or(ODD)?;
-        let m = places(&t, "manifest")?.into_iter().next().ok_or(ODD)?;
-        let new = append(&t[m.a..m.b], "item", &format!("id=\"{name}\" href=\"BinData/{name}.{ext}\" media-type=\"{mime}\" isEmbeded=\"1\""))?;
-        self.pkg.parts.insert(list, [&t[..m.a], &new, &t[m.b..]].concat());
-        self.pkg.blobs.insert(format!("BinData/{name}.{ext}"), b.into());
-        // 그림의 꼭짓점과 셈은 다른 이름 공간에 있다. 문서가 알리지 않았으면 그림에 적는다.
-        let text = self.text(sec);
-        let core = tag(text, text.find("sec ").and_then(|i| text[..i].rfind('<')).ok_or(ODD)?).and_then(|r| crate::parts::names(r.attrs).into_iter().find(|n| n.1.ends_with("/core") && !n.0.is_empty()));
-        let (hc, ns) = core.map_or(("hc".into(), " xmlns:hc=\"http://www.hancom.co.kr/hwpml/2011/core\"".into()), |n| (n.0, String::new()));
         let mut p = self.para(no)?;
-        let pre = p.pre();
-        let (id, one) = (some_id(), "e1=\"1\" e2=\"0\" e3=\"0\" e4=\"0\" e5=\"1\" e6=\"0\"");
-        let four = |n: &str| format!("<{pre}{n} left=\"0\" right=\"0\" top=\"0\" bottom=\"0\"/>");
-        let pic = node(&format!(
-            "<{pre}pic{ns} id=\"{id}\" zOrder=\"0\" numberingType=\"PICTURE\" textWrap=\"TOP_AND_BOTTOM\" textFlow=\"BOTH_SIDES\" lock=\"0\" dropcapstyle=\"None\" href=\"\" groupLevel=\"0\" instid=\"{}\" reverse=\"0\"><{pre}offset x=\"0\" y=\"0\"/><{pre}orgSz width=\"{w}\" height=\"{h}\"/><{pre}curSz width=\"{w}\" height=\"{h}\"/><{pre}flip horizontal=\"0\" vertical=\"0\"/><{pre}rotationInfo angle=\"0\" centerX=\"{}\" centerY=\"{}\" rotateimage=\"1\"/><{pre}renderingInfo><{hc}:transMatrix {one}/><{hc}:scaMatrix {one}/><{hc}:rotMatrix {one}/></{pre}renderingInfo><{pre}imgRect><{hc}:pt0 x=\"0\" y=\"0\"/><{hc}:pt1 x=\"{w}\" y=\"0\"/><{hc}:pt2 x=\"{w}\" y=\"{h}\"/><{hc}:pt3 x=\"0\" y=\"{h}\"/></{pre}imgRect><{pre}imgClip left=\"0\" right=\"{full}\" top=\"0\" bottom=\"{high}\"/>{}<{pre}imgDim dimwidth=\"{full}\" dimheight=\"{high}\"/><{hc}:img binaryItemIDRef=\"{name}\" bright=\"0\" contrast=\"0\" effect=\"REAL_PIC\" alpha=\"0\"/><{pre}effects/><{pre}sz width=\"{w}\" widthRelTo=\"ABSOLUTE\" height=\"{h}\" heightRelTo=\"ABSOLUTE\" protect=\"0\"/><{pre}pos treatAsChar=\"1\" affectLSpacing=\"0\" flowWithText=\"1\" allowOverlap=\"0\" holdAnchorAndSO=\"0\" vertRelTo=\"PARA\" horzRelTo=\"PARA\" vertAlign=\"TOP\" horzAlign=\"LEFT\" vertOffset=\"0\" horzOffset=\"0\"/>{}<{pre}shapeComment/></{pre}pic>",
-            id / 2, (w / 2.0).round(), (h / 2.0).round(), four("inMargin"), four("outMargin")));
+        let pic = self.drawing(sec, crate::parts::photo(file)?, [w, h], [full, high], &p.pre())?;
         p.put(off, "\u{fffc}", false, None);
         let mut n = 0;
         let b = p.bits.iter_mut().find(|b| { n += b.size; b.size > 0 && n > off }).ok_or(ODD)?;
@@ -414,6 +401,30 @@ impl Hwpx {
         let at = self.place(no)?;
         self.swap(sec, at.a, at.b, vec![p.node()]);
         Ok((no, off + 1))
+    }
+    /// 그림 파일을 묶음에 넣고 그 이름을 준다.
+    fn store(&mut self, b: std::sync::Arc<[u8]>, ext: &str, mime: &str) -> Res<String> {
+        let (list, had, all) = (listing(&self.pkg), sections(&self.pkg).0, self.pkg.list());
+        let name = (1..).map(|n| format!("image{n}")).find(|n| !had.contains_key(n) && !all.iter().any(|p| p.strip_prefix("BinData/").is_some_and(|p| p.split('.').next() == Some(n)))).unwrap();
+        let t = self.pkg.text(&list).ok_or(ODD)?;
+        let m = places(&t, "manifest")?.into_iter().next().ok_or(ODD)?;
+        let new = append(&t[m.a..m.b], "item", &format!("id=\"{name}\" href=\"BinData/{name}.{ext}\" media-type=\"{mime}\" isEmbeded=\"1\""))?;
+        self.pkg.parts.insert(list, [&t[..m.a], &new, &t[m.b..]].concat());
+        self.pkg.blobs.insert(format!("BinData/{name}.{ext}"), b);
+        Ok(name)
+    }
+    /// 글자처럼 놓을 그림. `size`로 보이고 원래는 `full`만 하다.
+    fn drawing(&mut self, sec: u32, (b, ext, mime): (Vec<u8>, &str, &str), [w, h]: [f64; 2], [full, high]: [f64; 2], pre: &str) -> Res<Node> {
+        let name = self.store(b.into(), ext, mime)?;
+        // 그림의 꼭짓점과 셈은 다른 이름 공간에 있다. 문서가 알리지 않았으면 그림에 적는다.
+        let text = self.text(sec);
+        let core = tag(text, text.find("sec ").and_then(|i| text[..i].rfind('<')).ok_or(ODD)?).and_then(|r| crate::parts::names(r.attrs).into_iter().find(|n| n.1.ends_with("/core") && !n.0.is_empty()));
+        let (hc, ns) = core.map_or(("hc".into(), " xmlns:hc=\"http://www.hancom.co.kr/hwpml/2011/core\"".into()), |n| (n.0, String::new()));
+        let (id, one) = (some_id(), "e1=\"1\" e2=\"0\" e3=\"0\" e4=\"0\" e5=\"1\" e6=\"0\"");
+        let four = |n: &str| format!("<{pre}{n} left=\"0\" right=\"0\" top=\"0\" bottom=\"0\"/>");
+        Ok(node(&format!(
+            "<{pre}pic{ns} id=\"{id}\" zOrder=\"0\" numberingType=\"PICTURE\" textWrap=\"TOP_AND_BOTTOM\" textFlow=\"BOTH_SIDES\" lock=\"0\" dropcapstyle=\"None\" href=\"\" groupLevel=\"0\" instid=\"{}\" reverse=\"0\"><{pre}offset x=\"0\" y=\"0\"/><{pre}orgSz width=\"{w}\" height=\"{h}\"/><{pre}curSz width=\"{w}\" height=\"{h}\"/><{pre}flip horizontal=\"0\" vertical=\"0\"/><{pre}rotationInfo angle=\"0\" centerX=\"{}\" centerY=\"{}\" rotateimage=\"1\"/><{pre}renderingInfo><{hc}:transMatrix {one}/><{hc}:scaMatrix {one}/><{hc}:rotMatrix {one}/></{pre}renderingInfo><{pre}imgRect><{hc}:pt0 x=\"0\" y=\"0\"/><{hc}:pt1 x=\"{w}\" y=\"0\"/><{hc}:pt2 x=\"{w}\" y=\"{h}\"/><{hc}:pt3 x=\"0\" y=\"{h}\"/></{pre}imgRect><{pre}imgClip left=\"0\" right=\"{full}\" top=\"0\" bottom=\"{high}\"/>{}<{pre}imgDim dimwidth=\"{full}\" dimheight=\"{high}\"/><{hc}:img binaryItemIDRef=\"{name}\" bright=\"0\" contrast=\"0\" effect=\"REAL_PIC\" alpha=\"0\"/><{pre}effects/><{pre}sz width=\"{w}\" widthRelTo=\"ABSOLUTE\" height=\"{h}\" heightRelTo=\"ABSOLUTE\" protect=\"0\"/><{pre}pos treatAsChar=\"1\" affectLSpacing=\"0\" flowWithText=\"1\" allowOverlap=\"0\" holdAnchorAndSO=\"0\" vertRelTo=\"PARA\" horzRelTo=\"PARA\" vertAlign=\"TOP\" horzAlign=\"LEFT\" vertOffset=\"0\" horzOffset=\"0\"/>{}<{pre}shapeComment/></{pre}pic>",
+            id / 2, (w / 2.0).round(), (h / 2.0).round(), four("inMargin"), four("outMargin"))))
     }
 
     /// `p`를 `off`에서 나누고 사이에 줄을 넣는다. (문단들, 마지막 줄의 끝)
@@ -671,7 +682,7 @@ impl Para {
         let mut mid: Vec<Bit> = self.bits.drain(from..to).filter(|b| !b.node.name().starts_with("markpen")).collect();
         let mut mark = |(run, t): (usize, Option<usize>), node: Node| Bit { run, t: Some(t.unwrap_or_else(|| self.t())), node, size: 0 };
         let mut new: Vec<Bit> = was.map(|_| mark(first, shut.clone())).into_iter().collect();
-        let color = crate::docx::mark(name);
+        let color = if name.starts_with('#') { Some(name) } else { crate::docx::mark(name) };
         new.extend(color.map(|c| mark(first, node(&format!("<{pre}markpenBegin color=\"{}\"/>", c.to_uppercase())))));
         new.append(&mut mid);
         new.extend(color.map(|_| mark(last, shut)));

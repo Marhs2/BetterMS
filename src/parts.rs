@@ -65,8 +65,18 @@ pub fn ids(n: &Node, o: &mut Vec<u64>) {
     n.kids.iter().for_each(|k| ids(k, o));
 }
 
+/// 옮겨 갈 파트(`here`)에 없는 이름 공간은 요소에 적어 준다.
+pub fn known(n: &mut Node, theirs: &[(String, String)], here: &[(String, String)]) {
+    let own = names(&n.open);
+    let mut o = String::new();
+    for (k, v) in theirs.iter().filter(|t| !here.contains(t) && !own.iter().any(|o| o.0 == t.0)) {
+        if o.is_empty() { n.write(&mut o) }
+        if k.is_empty() || o.contains(&format!("{k}:")) { n.open = with_attr(&n.open, &if k.is_empty() { "xmlns".into() } else { format!("xmlns:{k}") }, v) }
+    }
+}
+
 /// 관계를 가리키는 속성을 새 번호로 바꾼다.
-fn rename(k: &mut Node, theirs: &[(String, String)], map: &HashMap<String, String>) {
+pub fn rename(k: &mut Node, theirs: &[(String, String)], map: &HashMap<String, String>) {
     for (pre, _) in theirs.iter().filter(|t| t.1.ends_with("/relationships")) {
         for a in ["id", "embed", "link", "pict", "dm", "lo", "qs", "cs"] {
             let full = format!("{pre}:{a}");
@@ -79,7 +89,9 @@ fn rename(k: &mut Node, theirs: &[(String, String)], map: &HashMap<String, Strin
 
 /// 넣을 수 있는 그림 파일: (내용, 확장자, 종류)
 pub fn photo(file: &str) -> Res<(Vec<u8>, &'static str, &'static str)> {
-    let b = std::fs::read(file).map_err(|_| "그림 파일을 읽지 못했습니다.")?;
+    drawn(std::fs::read(file).map_err(|_| "그림 파일을 읽지 못했습니다.")?)
+}
+pub fn drawn(b: Vec<u8>) -> Res<(Vec<u8>, &'static str, &'static str)> {
     let (ext, mime) = match &b[..] {
         [0x89, b'P', b'N', b'G', ..] => ("png", "image/png"),
         [0xff, 0xd8, ..] => ("jpeg", "image/jpeg"),
@@ -245,11 +257,42 @@ impl Package {
 
     /// 그림 파일을 `stem`으로 시작하는 이름으로 넣고 `from`이 가리키게 한 뒤 관계 번호를 돌려준다.
     pub fn picture(&mut self, from: &str, stem: &str, file: &str) -> Res<String> {
-        let (b, ext, mime) = photo(file)?;
+        self.pictured(from, stem, photo(file)?)
+    }
+    pub fn pictured(&mut self, from: &str, stem: &str, (b, ext, mime): (Vec<u8>, &str, &str)) -> Res<String> {
         let path = self.fresh(stem, ext);
         self.typed(ext, mime)?;
         self.blobs.insert(path.clone(), b.into());
         self.link(from, &path, &format!("{REL}/image"), false)
+    }
+
+    /// 다른 파일의 파트를 그것이 가리키는 것까지 가져온다. 똑같은 그림이 이미 있으면 그것을 쓴다.
+    pub fn brought(&mut self, from: &Package, part: &str, seen: &mut HashMap<String, String>) -> Res<String> {
+        if let Some(p) = seen.get(part) { return Ok(p.clone()) }
+        let (b, mime, rels) = (from.read(part).ok_or(ODD)?, from.mime(part)?, from.rels_of(part));
+        if mime.starts_with("image/") && self.read(part).is_some_and(|had| had == b) { return Ok(part.into()) }
+        let (stem, ext) = part.rsplit_once('.').ok_or(ODD)?;
+        let path = self.fresh(stem.trim_end_matches(|c: char| c.is_ascii_digit()), ext);
+        seen.insert(part.into(), path.clone());
+        match String::from_utf8(b) {
+            Ok(t) if ext == "xml" => { self.parts.insert(path.clone(), t); }
+            Ok(t) => { self.blobs.insert(path.clone(), t.into_bytes().into()); }
+            Err(e) => { self.blobs.insert(path.clone(), e.into_bytes().into()); }
+        }
+        if mime.starts_with("image/") { self.typed(ext, &mime)? }
+        if self.mime(&path).ok().as_ref() != Some(&mime) {
+            let t = self.text("[Content_Types].xml").ok_or(ODD)?;
+            self.parts.insert("[Content_Types].xml".into(), append(&t, "Override", &format!("PartName=\"/{}\" ContentType=\"{mime}\"", esc(&path)))?);
+        }
+        let mut l = String::new();
+        for (id, target, kind, outer) in rels {
+            let to = if outer { format!("{}\" TargetMode=\"External", esc(&target)) } else { format!("/{}", esc(&self.brought(from, &target, seen)?)) };
+            l += &format!("<Relationship Id=\"{id}\" Type=\"{}\" Target=\"{to}\"/>", esc(&kind));
+        }
+        if !l.is_empty() {
+            self.parts.insert(rels_path(&path), format!("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">{l}</Relationships>"));
+        }
+        Ok(path)
     }
 
     /// 다른 자리에 붙일 수 있게 떠 둔다. `root`는 요소가 든 파트의 맨 위 태그다.
@@ -287,13 +330,7 @@ impl Package {
             visit(n, &mut |k| if matches!(k.name(), "stCxn" | "endCxn") {
                 if let Some(i) = k.a("id").and_then(|i| swapped.get(&i)) { k.open = with_attr(&k.open, "id", &i.to_string()) }
             });
-            // 붙일 곳에 없는 이름 공간은 요소에 적어 준다.
-            let own = names(&n.open);
-            for (k, v) in theirs.iter().filter(|t| !here.contains(t) && !own.iter().any(|o| o.0 == t.0)) {
-                let mut o = String::new();
-                n.write(&mut o);
-                if k.is_empty() || o.contains(&format!("{k}:")) { n.open = with_attr(&n.open, &if k.is_empty() { "xmlns".into() } else { format!("xmlns:{k}") }, v) }
-            }
+            known(n, &theirs, &here);
         }
         Ok(new)
     }

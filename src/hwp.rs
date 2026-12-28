@@ -971,6 +971,7 @@ impl<'a> Render<'a> {
         self.size.add(css.len() + body.len());
         let info = seat.map_or(String::new(), |_| {
             let list = match pr.head { 3 => " data-l=\"bullet\"", 1 | 2 => " data-l=\"number\"", _ => "" };
+            let list = if pr.head > 0 && pr.level > 0 { format!("{list} data-lv=\"{}\"", pr.level) } else { list.into() };
             format!(" data-s=\"{}\"{list}", esc(self.doc.styles.get(&p.style).map_or("", |s| &s.0)))
         });
         let _ = write!(o, "<div class=\"p\"{}{info} style=\"{css}\">{body}</div>", head.unwrap_or_default());
