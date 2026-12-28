@@ -100,6 +100,8 @@ pub enum Say {
     Note(Note),
     /// 어느 칸으로 갈지 물어 달라
     Where,
+    /// 한 줄로 물어 달라: 제목, 알려 줄 말, 미리 적어 둘 글, 답을 받을 곳
+    Ask(&'static str, &'static str, String, crate::over::Told),
     /// 이름과 값을 적은 창을 띄워 달라
     Facts(String, Vec<(&'static str, Vec<(String, String)>)>),
     /// 제목과 까닭을 보이고 어떻게 할지 물어 달라

@@ -50,6 +50,8 @@ impl Head {
     fn find(&mut self, list: &str, id: &str) -> Res<Option<Node>> {
         Ok(self.list(list)?.kids.iter().find(|k| k.a("id").as_deref() == Some(id)).cloned())
     }
+    /// 링크의 색을 입은 글자 모양인지
+    pub(super) fn blue(&mut self, id: &str) -> Res<bool> { Ok(self.find("charProperties", id)?.and_then(|c| c.a("textColor")).is_some_and(|c| crate::parts::is_blue(&c))) }
     /// 목록에서 똑같은 것을 찾고, 없으면 더해 그 번호를 돌려준다.
     pub(super) fn add(&mut self, list: &str, new: Node) -> Res<String> {
         let l = self.list(list)?;

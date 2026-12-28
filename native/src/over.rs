@@ -117,6 +117,7 @@ impl Panel {
         ask.read(cx).focus.clone().focus(window, cx);
         Panel { kind, title: title.to_string().into(), hint: hint.to_string().into(), ask, theme, at: 0, list: ScrollHandle::new(), wiped: false, forget: None }
     }
+    pub fn fill(&mut self, text: String, cx: &mut Context<Self>) { self.ask.update(cx, |f, cx| { f.fill(text); f.select_all(); cx.notify() }) }
     /// 뒤늦게 읽은 것을 검색에 더한다.
     pub fn add(&mut self, more: Vec<Entry>, cx: &mut Context<Self>) { if let Kind::Find(l, _) = &mut self.kind { l.extend(more); cx.notify() } }
 
@@ -238,7 +239,7 @@ impl Render for Panel {
         let h = f32::from(window.viewport_size().height);
         let head = div().flex().flex_none().items_center().justify_between().pl(px(20.0)).pr(px(12.0)).pt(px(13.0)).pb(px(7.0)).child(div().text_size(px(16.0)).font_weight(FontWeight::BOLD).child(self.title.clone()))
             .child(button(t, "shut", "").aria_label("닫기").child(icon::line("x", t.ink2, 14.0)).on_click(cx.listener(|_, _, _, cx| cx.emit(Done))));
-        let ask = div().relative().flex().flex_none().items_center().gap(px(9.0)).mx(px(14.0)).mb(px(9.0)).px(px(12.0)).h(px(38.0)).rounded(px(9.0)).border_1().border_color(rgba(t.mark)).child(icon::line("find", t.ink2, 15.0))
+        let ask = div().relative().flex().flex_none().items_center().gap(px(9.0)).mx(px(14.0)).mb(px(9.0)).px(px(12.0)).h(px(38.0)).rounded(px(9.0)).border_1().border_color(rgba(t.mark)).children((!matches!(self.kind, Kind::Ask(_))).then(|| icon::line("find", t.ink2, 15.0)))
             .child(div().relative().flex_1().h(px(24.0)).py(px(1.0)).children(empty.then(|| div().absolute().left_0().top(px(1.0)).text_color(rgba(t.ink2)).child(self.hint.clone()))).child(self.ask.clone()));
         let card = div().id("panel").occlude().flex().flex_col().w(px(match self.kind { Kind::Ask(_) => 380.0, Kind::Sure(..) => 460.0, _ => 600.0 })).max_w_full().max_h(px((h - 130.0).min(640.0))).rounded(px(16.0)).border_1().border_color(rgba(t.line)).bg(rgba(t.surface)).text_color(rgba(t.ink)).shadow_2xl()
             .on_key_down(cx.listener(Self::key)).role(gpui::Role::Dialog).aria_label(self.title.clone())

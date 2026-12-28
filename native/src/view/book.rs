@@ -487,7 +487,7 @@ impl View {
             _ => self.go_cell(r, c, cx),
         }
     }
-    fn link_at(&self, i: u32, c: u32) -> Option<String> { let s = self.sheet.as_ref()?; s.links.get(&s.base(i, c)).cloned() }
+    pub(super) fn link_at(&self, i: u32, c: u32) -> Option<String> { let s = self.sheet.as_ref()?; s.links.get(&s.base(i, c)).cloned() }
     fn follow(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(t) = url.strip_prefix('#') { self.go_text(t, window, cx) } else if !crate::os::browse(url, cx) { cx.emit(note("sheet", format!("이 링크는 열 수 없습니다: {}", url.chars().take(120).collect::<String>()))) }
     }
@@ -723,7 +723,7 @@ impl View {
     pub(super) fn cell_menu(&self, me: &Entity<View>) -> Vec<Cmd> {
         let all = self.book_commands(me);
         let mut l = vec![Cmd::new("복사", "Ctrl+C", act(me, |s, _, cx| s.copy_cells(false, cx)))];
-        for n in ["잘라내기", "붙여넣기", "내용 지우기", "칸 고치기", "", "위에 행 넣기", "왼쪽에 열 넣기", "행 삭제", "열 삭제", "", "링크 열기", "머리글과 함께 복사", "", "오름차순 정렬", "내림차순 정렬", "이 열 정렬과 필터", "이 값만 보기", "필터와 정렬 모두 지우기", "", "열 너비 맞춤", "열 숨기기", "열 통계", "행을 목록으로 보기", "", "여기서 틀 고정", "첫 행 고정", "틀 고정 해제"] {
+        for n in ["잘라내기", "붙여넣기", "내용 지우기", "칸 고치기", "", "위에 행 넣기", "왼쪽에 열 넣기", "행 삭제", "열 삭제", "", "링크 열기", "링크 넣기", "링크 고치기", "링크 빼기", "머리글과 함께 복사", "", "오름차순 정렬", "내림차순 정렬", "이 열 정렬과 필터", "이 값만 보기", "필터와 정렬 모두 지우기", "", "열 너비 맞춤", "열 숨기기", "열 통계", "행을 목록으로 보기", "", "여기서 틀 고정", "첫 행 고정", "틀 고정 해제"] {
             if n.is_empty() { l.push(Cmd::line()) } else { l.extend(all.iter().find(|c| *c.name == *n && !c.off).cloned().map(|c| Cmd { on: None, key: if n == "행을 목록으로 보기" { "Space" } else { c.key }, ..c })) }
         }
         l

@@ -142,8 +142,14 @@ impl Deck {
         if at[1].0 >= list.len() {
             return Err(ODD.into());
         }
+        let link = ask.get("link").map(|l| l.as_str().map(crate::parts::address).transpose()).transpose()?;
+        let id = match &link { Some(Some(u)) => json!(self.pkg.link(&path, u, &format!("{}/hyperlink", crate::parts::REL), true)?), _ => Value::Null };
         let mut t = Text { t: self.pkg.parts.remove(&path).ok_or(ODD)?, list };
-        let after = if let Some(s) = ask["text"].as_str() {
+        let after = if let Some(u) = &link {
+            // 고른 것이 없으면 주소를 글로 적는다.
+            let end = match u { Some(u) if at[0] == at[1] => { let e = t.replace(at, crate::parts::shown(u), &ask["as"])?; t.list = places(&t.t, "p")?; e } _ => at[1] };
+            t.look([at[0], end], &json!({ "link": id })).map(|_| if at[0] == at[1] { [end; 2] } else { at })
+        } else if let Some(s) = ask["text"].as_str() {
             t.replace(at, &clean(s).replace('\u{c}', ""), &ask["as"]).map(|p| [p, p])
         } else if ask["look"].is_object() {
             t.look(at, &ask["look"]).map(|_| at)
@@ -156,7 +162,8 @@ impl Deck {
         }?;
         // 고친 뒤에도 자리를 셀 수 있어야 한다.
         let n = places(&t.t, "p")?.len();
-        self.pkg.parts.insert(path, t.t);
+        self.pkg.parts.insert(path.clone(), t.t);
+        if link.is_some() { self.pkg.unlinked(&path)? }
         // 표를 지우면 커서가 있을 문단이 없다.
         let after = if after[1].0 < n { json!(after.map(|p| (p.0 + base, p.1))) } else { json!({ "slide": base >> 16, "shapes": [] }) };
         Ok((json!([a, b]), after))
@@ -234,7 +241,7 @@ impl Text {
             // 문단을 다 골랐으면 끝의 서식도 바꾼다. 이어 쓸 글이 이것을 따른다.
             if a == 0 && b >= end {
                 let mut e = p.c("endParaRPr").cloned().unwrap_or_else(|| node(&format!("<{pre}endParaRPr/>")));
-                dress(&mut e, set, &pre);
+                if set.get("link").is_none() { dress(&mut e, set, &pre) }
                 p.kids.retain(|k| k.name() != "endParaRPr");
                 p.hold().push(e);
             }
@@ -456,6 +463,10 @@ fn dress(r: &mut Node, set: &Value, pre: &str) {
             r.open = without_attr(&r.open, a);
         }
         r.kids.retain(|k| matches!(k.name(), "hlinkClick" | "hlinkMouseOver" | "extLst" | "rtl"));
+    }
+    if let Some(l) = set.get("link") {
+        r.kids.retain(|k| !matches!(k.name(), "hlinkClick" | "hlinkMouseOver"));
+        if let Some(id) = l.as_str() { r.set(&RPR, "hlinkClick", Some(node(&format!("<{pre}hlinkClick xmlns:r=\"{}\" r:id=\"{id}\"/>", crate::parts::REL)))) }
     }
     // 레이아웃이 켠 것도 꺼야 하므로 끄는 것도 적는다.
     for (key, on, off) in [("b", "1", "0"), ("i", "1", "0"), ("u", "sng", "none"), ("strike", "sngStrike", "noStrike")] {

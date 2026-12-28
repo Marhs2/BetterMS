@@ -256,4 +256,44 @@ mod tests {
         }
         if keep.is_none() { std::fs::remove_dir_all(dir).unwrap() }
     }
+
+    #[test]
+    fn links_come_and_go() {
+        let keep = std::env::var("BLANK").ok();
+        let dir = keep.clone().map_or(std::env::temp_dir().join(format!("betterms-link-{}", std::process::id())), Into::into);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ask = |to: &str, v: Value| -> Value { serde_json::from_slice(&crate::handle(to, v.to_string().as_bytes()).body).unwrap() };
+        for ext in ["docx", "hwpx", "pptx"] {
+            let id = ask("/api/open", json!({ "path": format!("새 문서.{ext}"), "blank": true, "seats": true }))["id"].clone();
+            let edit = |v: Value| { let mut v = v; v["id"] = id.clone(); ask("/api/edit", v) };
+            // 링크마다 (주소, 글)
+            let look = |name: &str| -> Vec<(String, String)> {
+                let to = dir.join(format!("{name}.{ext}"));
+                ask("/api/save", json!({ "id": id, "path": to, "copy": true }));
+                let t = ask("/api/open", json!({ "path": to, "seats": true })).to_string().replace("\\\"", "\"");
+                t.split("<a ").skip(1).map(|a| (a.split("href=\"").nth(1).unwrap().split('"').next().unwrap().into(), { let mut o = String::new(); let mut on = false; for c in a.split("</a>").next().unwrap().chars() { match c { '>' => on = true, '<' => on = false, c if on => o.push(c), _ => {} } } o })).collect()
+            };
+            let one = |u: &str, t: &str| vec![(u.to_string(), t.to_string())];
+            edit(json!({ "at": [[0, 0], [0, 0]], "text": "가나다라" }));
+            let at = edit(json!({ "at": [[0, 1], [0, 3]], "link": "a.kr/?x=1;2&y" }))["at"].clone();
+            assert_eq!(look("걸기"), one("https://a.kr/?x=1;2&amp;y", "나다"), "{ext}");
+            // 고치면 앞의 주소는 파일에 남지 않는다.
+            let at = edit(json!({ "at": at, "link": "me@b.kr" }))["at"].clone();
+            assert_eq!(look("고치기"), one("mailto:me@b.kr", "나다"), "{ext}");
+            let z = std::fs::File::open(dir.join(format!("고치기.{ext}"))).unwrap();
+            let mut z = zip::ZipArchive::new(z).unwrap();
+            for i in 0..z.len() { let mut t = vec![]; std::io::Read::read_to_end(&mut z.by_index(i).unwrap(), &mut t).unwrap(); assert!(!String::from_utf8_lossy(&t).contains("a.kr/"), "{ext}") }
+            for bad in ["javascript:alert(1)", "file:///c:/a.exe", "\\\\host\\a", "a b", ""] { assert!(edit(json!({ "at": at, "link": bad }))["error"].is_string(), "{ext} {bad}") }
+            let at = edit(json!({ "at": at, "link": null }))["at"].clone();
+            assert_eq!((look("빼기"), &at), (vec![], &json!([[0, 1], [0, 3]])), "{ext}");
+            ask("/api/undo", json!({ "id": id }));
+            assert_eq!(look("되돌림").len(), 1, "{ext}");
+            ask("/api/undo", json!({ "id": id, "again": true }));
+            // 고른 글이 없으면 주소가 글이 되고, 이어 쓴 글은 링크가 아니다.
+            let at = edit(json!({ "at": [[0, 4], [0, 4]], "link": "http://c.kr" }))["at"].clone();
+            edit(json!({ "at": at, "text": "마" }));
+            assert_eq!(look("새로"), one("http://c.kr", "http://c.kr"), "{ext}");
+        }
+        if keep.is_none() { std::fs::remove_dir_all(dir).unwrap() }
+    }
 }

@@ -37,7 +37,7 @@ pub(super) struct Caret {
 }
 
 /// 쪽을 다시 놓은 다음에 할 일
-pub(super) enum Held { Key(KeyDownEvent), Down(MouseDownEvent), Text(String), Cell(u32), /** 그만두기 */ Esc }
+pub(super) enum Held { Key(KeyDownEvent), Down(MouseDownEvent), Text(String), Cell(u32), /** 그만두기 */ Esc, Link }
 
 fn sorted([a, b]: [Pos; 2]) -> [Pos; 2] { [a.min(b), a.max(b)] }
 
@@ -259,7 +259,7 @@ impl View {
             // 빼고 나서 하므로 다시 미루면 맨 앞으로 돌려놓는다.
             let mut rest = std::mem::take(&mut self.edit.held);
             let Some(h) = rest.pop_front() else { return };
-            match h { Held::Key(e) => if !self.word_key(&e, window, cx) && !self.writing() { if let Some(d) = self.pages.clone() { self.page_key(&d, &e, cx) } } Held::Down(e) => { self.down(&e, window, cx); (self.drag, self.edit.pull) = (Drag::None, None) } Held::Text(t) => self.add(t, false, cx), Held::Esc => { let _ = self.leave_caret(cx) || self.drop_picks(cx); } Held::Cell(n) => self.pick_cell(n, cx) }
+            match h { Held::Key(e) => if !self.word_key(&e, window, cx) && !self.writing() { if let Some(d) = self.pages.clone() { self.page_key(&d, &e, cx) } } Held::Down(e) => { self.down(&e, window, cx); (self.drag, self.edit.pull) = (Drag::None, None) } Held::Text(t) => self.add(t, false, cx), Held::Esc => { let _ = self.leave_caret(cx) || self.drop_picks(cx); } Held::Cell(n) => self.pick_cell(n, cx), Held::Link => self.ask_link(window, cx) }
             self.edit.held.append(&mut rest);
             self.loosen(window, cx);
         }
@@ -519,6 +519,7 @@ impl View {
         if deck { l.retain(|c| !["쪽 나누기", "그림 넣기"].contains(&&*c.name)); l.extend(self.slide_commands(me)) } else { l.extend(self.styles(me)) }
         if p.cell > 0 && self.writing() { l.extend(self.table_commands(me)) }
         l.push(Cmd::new("서식 도구 줄", "", Rc::new(|_, cx| crate::prefs::change(cx, |p| p.tools = !p.tools))).of("서식").on(self.tools));
+        l.extend(self.link_commands(me).map(|c| { let off = c.off || !on; c.off(off) }));
         for c in &mut l { c.own = !c.key.is_empty() }
         l.extend(self.save_commands(me));
         l
@@ -548,6 +549,8 @@ impl View {
         let all = self.word_commands(&me);
         let mut l: Vec<Cmd> = all.iter().filter(|c| ["잘라내기", "붙여넣기"].contains(&&*c.name)).cloned().collect();
         l.insert(1, Cmd::new("복사", "Ctrl+C", act(&me, |s, _, cx| s.copy_text(cx))).off(self.text[0] == self.text[1]));
+        l.push(Cmd::line());
+        l.extend(self.link_menu(&all));
         if self.writing() && self.shaped().cell > 0 { l.push(Cmd::line()); l.extend(self.table_commands(&me)) }
         l
     }
@@ -649,6 +652,60 @@ pub(in crate::view) mod tests {
                 }
                 assert!(n > 200);
             });
+        }
+    }
+
+    #[gpui::test]
+    fn links_are_asked_for(cx: &mut TestAppContext) {
+        cx.set_global(Prefs::default());
+        for ext in ["docx", "hwpx", "pptx", "xlsx"] {
+            let (v, cx) = cx.add_window_view(|w, cx| View::new(format!("새 문서.{ext}"), None, false, w, cx));
+            cx.run_until_parked();
+            type Asked = Rc<std::cell::RefCell<Option<(String, String, crate::over::Told)>>>;
+            let asked: Asked = Rc::default();
+            let a = asked.clone();
+            cx.update(|_, cx| cx.subscribe(&v, move |_, e, _| if let Say::Ask(n, _, old, go) = e { *a.borrow_mut() = Some((n.to_string(), old.clone(), go.clone())) }).detach());
+            let ask = |cx: &mut VisualTestContext| { keys(cx, "ctrl-shift-k"); asked.borrow_mut().take().map(|a| ((a.0, a.1), a.2)) };
+            let tell = |cx: &mut VisualTestContext, go: crate::over::Told, t: &str| { cx.update(|w, cx| go(t.into(), w, cx)); cx.run_until_parked() };
+            let run = |cx: &mut VisualTestContext, n: &'static str| { v.update_in(cx, |s, w, cx| { let me = cx.entity(); let c = s.link_commands(&me).into_iter().find(|c| c.name == n).unwrap(); assert!(!c.off, "{ext} {n}"); let f = c.run.unwrap(); w.defer(cx, move |w, cx| f(w, cx)) }); cx.run_until_parked() };
+            let fresh = || ("링크 넣기".to_string(), String::new());
+            let had = |u: &str| ("링크 고치기".to_string(), u.to_string());
+            if ext == "xlsx" {
+                v.update_in(cx, |v, w, cx| v.focus.focus(w, cx));
+                let cell = |cx: &mut VisualTestContext| v.read_with(cx, |v, _| (v.sheet.as_ref().unwrap().entry(0, 0), v.link_at(0, 0)));
+                let (name, go) = ask(cx).unwrap();
+                assert_eq!(name, fresh());
+                // 빈 칸에는 주소가 글로도 적히고, 한 번에 되돌려진다.
+                tell(cx, go, "a.kr");
+                assert_eq!(cell(cx), ("a.kr".into(), Some("https://a.kr".into())));
+                assert_eq!(ask(cx).unwrap().0, had("https://a.kr"));
+                run(cx, "링크 빼기");
+                assert_eq!(cell(cx), ("a.kr".into(), None));
+                keys(cx, "ctrl-z ctrl-z");
+                assert_eq!(cell(cx), (String::new(), None));
+                continue;
+            }
+            if ext == "pptx" { v.update_in(cx, |v, w, cx| v.focus.focus(w, cx)); put(&v, [0, 0], cx) } else { v.update_in(cx, |v, w, cx| v.focus.focus(w, cx)) }
+            cx.simulate_input("가나다라");
+            keys(cx, "left shift-left shift-left");
+            let (name, go) = ask(cx).unwrap();
+            assert_eq!(name, fresh(), "{ext}");
+            tell(cx, go, "a.kr");
+            // 링크의 일부만 골라도 링크 전체를 고친다.
+            let text = |cx: &mut VisualTestContext| line(&v, 0, cx).replace(|c: char| c.is_control() || c == '\u{200b}', "");
+            assert_eq!(text(cx), "가나다라", "{ext}");
+            keys(cx, "home right right shift-right");
+            let (name, go) = ask(cx).unwrap();
+            assert_eq!(name, had("https://a.kr"), "{ext}");
+            tell(cx, go, "me@b.kr");
+            let links = |cx: &mut VisualTestContext| v.read_with(cx, |v, _| { let d = v.pages.as_ref().unwrap(); d.pins.iter().filter_map(|(r, p)| match p { crate::page::Pin::Link(crate::page::Goal::Url(u)) => Some((d.text[r.start as usize..r.end as usize].to_string(), u.to_string())), _ => None }).collect::<Vec<_>>() });
+            assert_eq!(links(cx), [("나다".to_string(), "mailto:me@b.kr".to_string())], "{ext}");
+            // 링크 안에 커서만 두어도 된다.
+            keys(cx, "home right right");
+            run(cx, "링크 빼기");
+            assert_eq!((links(cx), text(cx)), (vec![], "가나다라".into()), "{ext}");
+            keys(cx, "ctrl-z");
+            assert_eq!(links(cx).len(), 1, "{ext}");
         }
     }
 

@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::icon::line;
+use crate::page::{Goal, Pin, Pos};
 use gpui::{anchored, deferred};
 use serde_json::{json, Value};
 
@@ -76,6 +77,57 @@ impl View {
     }
     fn joined(&self) -> bool { self.sheet.as_ref().is_some_and(|s| { let (r, c) = s.base(self.sel[0], self.sel[1]); s.joint(r, c).is_some() }) }
 
+    // ── 링크 ──
+
+    /// 고른 글에 닿은 링크까지 넓힌 자리와, 닿은 링크의 주소. 링크가 없으면 둘째가 없다.
+    fn linked_text(&self) -> Option<([Pos; 2], Option<String>)> {
+        let d = self.pages.as_ref()?;
+        let held = self.shape_text().filter(|_| !self.writing());
+        let [mut a, mut b] = held.map_or(self.picked_text(), |r| [r.start, r.end]);
+        let mut to: Option<&Goal> = None;
+        let links = || d.pins.iter().filter_map(|(r, k)| match k { Pin::Link(g) if r.end > r.start => Some((r, g)), _ => None });
+        // 서식이 다른 글로 나뉜 링크는 같은 곳을 가리키며 붙어 있다.
+        while let Some((r, g)) = links().find(|(r, g)| (r.start < a || r.end > b) && if a == b { r.start <= a && b <= r.end } else { r.start < b && a < r.end || to.is_some_and(|t| t == *g) && (r.start == b || r.end == a) }) { (a, b, to) = (a.min(r.start), b.max(r.end), to.or(Some(g))) }
+        let to = to.or_else(|| links().find(|(r, _)| r.start < b && a < r.end).map(|l| l.1));
+        let at = if a == b { self.edit.caret.as_ref().map(|c| [c.pick[1]; 2])? } else { [d.pos(a)?, d.pos(b)?] };
+        Some((at, to.map(|g| if let Goal::Url(u) = g { u.to_string() } else { String::new() })))
+    }
+    pub(super) fn has_link(&self) -> bool { if self.is_word() { self.linked_text().is_some_and(|l| l.1.is_some()) } else { self.link_at(self.sel[0], self.sel[1]).is_some() } }
+    pub(super) fn link_commands(&self, me: &Entity<View>) -> [Cmd; 2] {
+        let on = self.has_link();
+        [Cmd::new(if on { "링크 고치기" } else { "링크 넣기" }, "Ctrl+Shift+K", act(me, |s, w, cx| s.ask_link(w, cx))).own(), Cmd::new("링크 빼기", "", act(me, |s, w, cx| s.drop_link(w, cx))).off(!on)].map(|c| c.of("고치기"))
+    }
+    /// 오른쪽 단추 메뉴에 넣을 것
+    pub(super) fn link_menu(&self, all: &[Cmd]) -> Vec<Cmd> { all.iter().filter(|c| ["링크 넣기", "링크 고치기", "링크 빼기"].contains(&&*c.name) && !c.off).cloned().collect() }
+    /// 링크를 걸 주소를 묻는다. 이미 걸려 있으면 그 주소를 보여 준다.
+    pub(super) fn ask_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit(window, cx);
+        self.stop_pen(cx);
+        let me = cx.entity();
+        let (old, go): (Option<String>, crate::over::Told) = if self.is_word() {
+            // 쪽을 다시 놓는 중이면 링크가 어디까지인지 알 수 없다.
+            if self.edit.stale { return self.edit.held.push_back(word::Held::Link) }
+            let Some((at, old)) = self.linked_text() else { return cx.emit(note("링크를 걸 글을 먼저 골라 주세요")) };
+            (old, Rc::new(move |t, _, cx| me.update(cx, |s, cx| { s.write("/api/edit", json!({ "at": at, "link": t }), cx); })))
+        } else {
+            if !self.can_edit() || !self.is_sheets() { return }
+            (self.link_at(self.sel[0], self.sel[1]), Rc::new(move |t, w, cx| me.update(cx, |s, cx| s.link_cells(json!(t), w, cx))))
+        };
+        cx.emit(Say::Ask(if old.is_some() { "링크 고치기" } else { "링크 넣기" }, if self.is_word() { "웹 주소나 메일 주소" } else { "웹 주소, 메일 주소, #시트이름!A1" }, old.unwrap_or_default(), go));
+    }
+    pub(super) fn drop_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_word() { return self.link_cells(Value::Null, window, cx) }
+        if let Some((at, Some(_))) = self.linked_text().filter(|_| !self.edit.stale) { self.write("/api/edit", json!({ "at": at, "link": null }), cx); }
+    }
+    fn link_cells(&mut self, to: Value, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(s), l) = (self.sheet.clone().filter(|_| self.can_edit()), self.areas()) else { return };
+        let (r, c) = s.base(self.sel[0], self.sel[1]);
+        // 빈 칸에는 링크를 건 뒤에 주소를 글로 적는다.
+        let bare = (to.is_string() && s.filled(self.norm()).next().is_none()).then(|| json!([[r, c, to]]));
+        self.put(json!({ "sheet": self.tab, "areas": l, "link": to, "bare": bare, "group": self.edit.turn as u64 + 1 }), None, false, window, cx);
+        self.focus.focus(window, cx);
+    }
+
     pub(super) fn look_commands(&self, me: &Entity<View>) -> Vec<Cmd> {
         let l = self.worn();
         let font = |name: &'static str, key: &'static str, k: &'static str, on: bool| Cmd::new(name, key, act(me, move |s, w, cx| s.wear(json!({ "font": { k: if on { "" } else { "1" } } }), w, cx))).on(on);
@@ -133,7 +185,7 @@ impl View {
             .child(b.tool("소수 자릿수 늘리기", "소수 자릿수 늘리기", b.word(false).text_size(px(12.0)).child("+.0").into_any_element()))
             .child(b.tool("소수 자릿수 줄이기", "소수 자릿수 줄이기", b.word(false).text_size(px(12.0)).child("−.0").into_any_element()))
             .child(b.bar())
-            .child(b.tool("그림 넣기", "그림 넣기", b.pic("photo")))
+            .child(b.tool("그림 넣기", "그림 넣기", b.pic("photo"))).child(b.link(cx))
             .child(b.tool("서식 지우기", "서식 지우기", b.pic("rub")))
     }
     fn word_bar(&self, root: Stateful<Div>, b: Bar, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -167,6 +219,7 @@ impl View {
                     .child(b.one("wide", "도형 선 굵기").child(b.pic("wide")).on_click(cx.listener(|s, e: &gpui::ClickEvent, _, cx| s.drop_list(e.position(), s.wide_list(&cx.entity()), cx))))
                     .child(b.tool("맨 앞으로", "맨 앞으로", b.pic("front"))).child(b.tool("맨 뒤로", "맨 뒤로", b.pic("back")))
             } else { r.child(b.tool("그림 넣기", "그림 넣기", b.pic("photo"))).child(b.grid(cx)) })
+            .child(b.link(cx))
             .child(b.tool("서식 지우기", "서식 지우기 (Ctrl+Space)", b.pic("rub")))
     }
 
@@ -256,6 +309,7 @@ impl Bar<'_> {
     fn drop(&self, id: &'static str, say: &'static str, text: String, w: f32) -> Stateful<Div> {
         self.tip(self.v.button(id, "").w(px(w)).px(px(8.0)), say).child(div().flex().items_center().justify_between().w_full().min_w_0().gap(px(4.0)).child(div().min_w_0().truncate().text_color(rgba(self.t.ink)).child(text)).child(line("down", self.t.ink2, 11.0)))
     }
+    fn link(&self, cx: &mut Context<View>) -> Stateful<Div> { self.one("link", "링크 (Ctrl+Shift+K)").child(self.pic("link")).on_click(cx.listener(|s, _, w, cx| s.ask_link(w, cx))) }
     fn grid(&self, cx: &mut Context<View>) -> Stateful<Div> { self.one("grid", "표 넣기").child(self.pic("edges")).on_click(cx.listener(|s, e: &gpui::ClickEvent, _, cx| { s.edit.grid = Some(Grid(e.position(), [0, 0])); cx.notify() })) }
     /// 색 단추는 지금 색을 밑에 깔아 보인다.
     fn dye(&self, id: &'static str, say: &'static str, face: gpui::AnyElement, now: Option<u32>, ink: bool, cx: &mut Context<View>) -> Stateful<Div> {

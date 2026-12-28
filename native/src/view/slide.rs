@@ -431,6 +431,7 @@ impl View {
         let mut l = pick(&["잘라내기", "붙여넣기"]);
         l.insert(1, Cmd::new("복사", "Ctrl+C", act(&me, |s, _, cx| s.copy_text(cx))).off(!held && self.text[0] == self.text[1]));
         if held { l.extend(pick(&["복제"])); l.push(Cmd::line()); l.extend(self.shape_commands(&me)) }
+        if on || held { l.push(Cmd::line()); l.extend(self.link_menu(&all)) }
         if on && self.shaped().cell > 0 { l.push(Cmd::line()); l.extend(self.table_commands(&me)) }
         l.push(Cmd::line());
         l.extend(self.deck_menu(&me, d.over(self.sight(), p).map(|o| o.0)));

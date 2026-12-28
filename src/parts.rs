@@ -97,7 +97,44 @@ pub fn fit(ask: &Value, unit: f64, room: [f64; 2]) -> Res<[f64; 2]> {
     Ok([w, h].map(|n| (n * k).round().max(1.0)))
 }
 
+/// 링크의 글자색. 여기서 입힌 색이나 흔한 링크 색이면 링크를 뺄 때 함께 벗긴다.
+pub const BLUE: &str = "0563C1";
+pub fn is_blue(c: &str) -> bool { [BLUE, "0000FF"].iter().any(|b| b.eq_ignore_ascii_case(c.trim_start_matches('#'))) }
+
+/// 적은 것을 링크의 주소로 고친다. 열 수 없는 주소는 받지 않는다.
+pub fn address(raw: &str) -> Res<String> {
+    let s = raw.trim();
+    if s.is_empty() || s.len() > 2000 || s.chars().any(|c| c.is_control() || c.is_whitespace() || matches!(c, '"' | '<' | '>')) {
+        return Err("주소에 빈칸이나 쓸 수 없는 글자가 있습니다.".into());
+    }
+    let low = s.to_ascii_lowercase();
+    if ["http://", "https://", "mailto:"].iter().any(|p| low.strip_prefix(p).is_some_and(|r| !r.is_empty())) {
+        return Ok(s.into());
+    }
+    // `localhost:8080`의 쌍점 뒤는 숫자다.
+    let odd = s.starts_with(['#', '/', '\\', '.', '=', '+', '-', '@']) || low.contains("://") || low.split_once(':').is_some_and(|(_, r)| !r.starts_with(|c: char| c.is_ascii_digit()));
+    if odd {
+        return Err("http, https, 메일 주소만 링크로 걸 수 있습니다.".into());
+    }
+    Ok(if s.contains('@') && !s.contains('/') { format!("mailto:{s}") } else { format!("https://{s}") })
+}
+/// 링크를 걸 글이 없을 때 대신 적을 글
+pub fn shown(url: &str) -> &str { url.strip_prefix("mailto:").unwrap_or(url) }
+
 impl Package {
+    /// 이제 쓰지 않는 링크의 주소를 파일에 남기지 않는다.
+    pub fn unlinked(&mut self, part: &str) -> Res<()> {
+        let t = self.text(part).ok_or(ODD)?;
+        let gone: Vec<String> = self.rels_of(part).into_iter().filter(|r| r.3 && r.2.ends_with("/hyperlink") && !t.contains(&format!("\"{}\"", r.0)) && !t.contains(&format!("'{}'", r.0))).map(|r| r.0).collect();
+        if gone.is_empty() { return Ok(()) }
+        let path = rels_path(part);
+        let mut l = tree(&self.text(&path).ok_or(ODD)?)?;
+        for n in &mut l { n.kids.retain(|k| !k.a("Id").is_some_and(|i| gone.contains(&i))) }
+        let mut o = String::new();
+        l.iter().for_each(|n| n.write(&mut o));
+        self.parts.insert(path, o);
+        Ok(())
+    }
     /// 아직 없는 이름
     pub fn fresh(&self, stem: &str, ext: &str) -> String {
         let all: HashSet<String> = self.list().into_iter().map(|p| p.to_lowercase()).collect();

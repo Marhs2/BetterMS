@@ -83,6 +83,9 @@ impl Hwpx {
         if ask["table"].is_object() {
             return self.table(at, &ask["table"]);
         }
+        if let Some(l) = ask.get("link") {
+            return self.link(at, l.as_str());
+        }
         if ask["grow"].is_array() {
             return self.grow(at, &ask["grow"]).map(|()| at);
         }
@@ -272,6 +275,76 @@ impl Hwpx {
             self.swap(i >> SEC, at.a, at.b, one);
         }
         Ok(pos)
+    }
+
+    /// 고른 글에 링크를 걸거나 뺀다. 고른 것이 없으면 주소를 글로 적는다. 닿은 링크는 통째로 빠진다.
+    fn link(&mut self, at: [Pos; 2], to: Option<&str>) -> Res<[Pos; 2]> {
+        let to = to.map(crate::parts::address).transpose()?;
+        let (mut at, bare) = (at, at[0] == at[1]);
+        if let Some(u) = to.as_deref().filter(|_| bare) {
+            at[1] = self.replace(at, crate::parts::shown(u), &Value::Null)?;
+            self.count((at[0].0 >> SEC) as usize)?;
+        }
+        let mut out = at;
+        self.each(at, &mut |me, p, a, b| {
+            let last = b != u32::MAX;
+            let (a2, b2) = me.unlink(p, a, b.min(p.size()))?;
+            let (a2, b2) = match &to { Some(u) => me.tie(p, a2, b2, u)?, None => (a2, b2) };
+            // 앞의 문단만 0이 아닌 데서 시작하고, 끝 문단만 끝이 정해져 있다.
+            if a == at[0].1 { out[0].1 = a2 }
+            if last { out[1].1 = b2 }
+            Ok(())
+        })?;
+        if bare { out[1].1 += 1; out[0] = out[1] }
+        Ok(out)
+    }
+    /// `a..b`에 닿은 링크를 통째로 빼고, 빠진 만큼 옮긴 `a..b`를 돌려준다.
+    fn unlink(&mut self, p: &mut Para, a: u32, b: u32) -> Res<(u32, u32)> {
+        let at: Vec<u32> = p.bits.iter().scan(0, |n, b| { *n += b.size; Some(*n - b.size) }).collect();
+        let l: Vec<(usize, usize)> = p.fields().into_iter().map(|f| (f.0, f.1)).filter(|(x, y)| p.bits[*x].ctrl("fieldBegin").is_some_and(|f| f.a("type").as_deref() == Some("HYPERLINK")) && at[*x] + 1 < b && a < at[*y]).collect();
+        let style = p.style();
+        for (x, y) in &l {
+            for i in *x..=*y {
+                let id = p.look(i);
+                if !self.head()?.blue(&id)? { continue }
+                let new = self.head()?.dress(&id, &style, &json!({ "color": "000000", "u": false }))?;
+                p.bits[i].run = p.run(p.bits[i].run, &new);
+            }
+        }
+        let bone: Vec<usize> = l.iter().flat_map(|f| [f.0, f.1]).collect();
+        let mut n = 0;
+        p.bits.retain(|_| { n += 1; !bone.contains(&(n - 1)) });
+        p.settle(None);
+        let less = |n: u32| n - bone.iter().filter(|i| at[**i] < n).count() as u32;
+        Ok((less(a), less(b)))
+    }
+    /// `a..b`를 링크로 감싸고 감싼 글의 자리를 돌려준다.
+    fn tie(&mut self, p: &mut Para, a: u32, b: u32, url: &str) -> Res<(u32, u32)> {
+        let mut n = 0;
+        let hit: Vec<usize> = p.bits.iter().enumerate().filter(|(_, k)| { n += k.size; k.size > 0 && n > a && n <= b }).map(|k| k.0).collect();
+        let (Some(x), Some(y)) = (hit.first().copied(), hit.last().copied()) else { return Ok((a, b)) };
+        let mut deep = 0i32;
+        for k in &p.bits[x..=y] {
+            deep += k.ctrl("fieldBegin").is_some() as i32 - k.ctrl("fieldEnd").is_some() as i32;
+            if deep < 0 { break }
+        }
+        if deep != 0 { return Err("자동으로 적히는 글이나 메모의 일부에만 링크를 걸 수는 없습니다.".into()) }
+        let (pre, id, style, plain) = (p.pre(), some_id(), p.style(), p.bits[y].run);
+        for i in x..=y {
+            let new = self.head()?.dress(&p.look(i), &style, &json!({ "color": crate::parts::BLUE, "u": true }))?;
+            if new != p.look(i) { p.bits[i].run = p.run(p.bits[i].run, &new) }
+        }
+        // 명령에서는 쌍점과 쌍반점 앞에 빗금을 둔다. 627272811은 `%hlk`다.
+        let code: String = url.chars().flat_map(|c| matches!(c, ':' | ';' | '\\').then_some('\\').into_iter().chain([c])).collect();
+        let word = |n: &str, v: &str| format!("<{pre}stringParam name=\"{n}\">{}</{pre}stringParam>", esc(v));
+        let open = node(&format!(
+            "<{pre}ctrl><{pre}fieldBegin id=\"{id}\" type=\"HYPERLINK\" name=\"\" editable=\"0\" dirty=\"1\" zorder=\"-1\" fieldid=\"627272811\"><{pre}parameters cnt=\"6\" name=\"\"><{pre}integerParam name=\"Prop\">0</{pre}integerParam>{}{}{}{}{}</{pre}parameters></{pre}fieldBegin></{pre}ctrl>",
+            word("Command", &format!("{code};1;0;0;")), word("Path", url), word("Category", "HWPHYPERLINK_TYPE_URL"), word("TargetType", "HWPHYPERLINK_TARGET_BOOKMARK"), word("DocOpenType", "HWPHYPERLINK_JUMP_CURRENTTAB")));
+        let shut = node(&format!("<{pre}ctrl><{pre}fieldEnd beginIDRef=\"{id}\" fieldid=\"627272811\"/></{pre}ctrl>"));
+        // 링크 뒤에 이어 쓰는 글은 링크의 모양을 따르지 않는다.
+        p.bits.insert(y + 1, Bit { run: plain, t: None, node: shut, size: 1 });
+        p.bits.insert(x, Bit { run: p.bits[x].run, t: None, node: open, size: 1 });
+        Ok((a + 1, b + 1))
     }
 
     /// 고른 그림의 크기를 바꾼다. 원래 크기는 두고 지금 크기와 늘린 배수를 고친다.

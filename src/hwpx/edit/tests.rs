@@ -190,7 +190,8 @@ fn random_edits_keep_seats_and_undo() {
             let i = roll(seats.len());
             let j = match roll(12) { 0 => roll(seats.len()), 1..=3 => (i + roll(12)).min(seats.len() - 1), _ => i };
             let at = json!([seats[i], seats[j]]);
-            let ask = match roll(12) {
+            let ask = match roll(14) {
+                12 | 13 => json!({ "at": at, "link": ([json!("a.kr"), json!("http://b.kr/;x"), Value::Null][roll(3)]) }),
                 0..=4 => json!({ "at": at, "text": (["", "글", "a\tb", "가\n나", "\n", "x\u{b}y", "끝\u{c}새 쪽"][roll(7)]) }),
                 5 => json!({ "at": at, "text": "입힌 글", "as": { "b": true, "mark": (["", "yellow"][roll(2)]) } }),
                 6 | 7 => json!({ "at": at, "look": ([json!({ "b": true }), json!({ "size": 14, "mark": "green" }), json!({ "font": "돋움", "up": "super" }), json!({ "clear": true })][roll(4)]) }),
@@ -204,9 +205,11 @@ fn random_edits_keep_seats_and_undo() {
                     let a = (o["at"][1][0].as_u64().unwrap() as u32, o["at"][1][1].as_u64().unwrap() as u32);
                     let new = agree(&mut w);
                     assert!(a.1 <= w.para(a.0).unwrap().size().max(o["at"][0][1].as_u64().unwrap() as u32), "{ask} → {o}");
+                    let t: String = w.pkg.parts.iter().filter(|p| p.0.contains("section")).map(|p| p.1.as_str()).collect();
+                    assert_eq!(t.matches("<hp:fieldBegin").count(), t.matches("<hp:fieldEnd").count(), "{ask}");
                     seats = new;
                 }
-                Err(e) => assert!(e.contains("표"), "{ask}: {e}"),
+                Err(e) => assert!(e.contains("표") || e.contains("링크"), "{ask}: {e}"),
             }
         }
         let undo = w.past.state(Value::Null)["undo"].as_u64().unwrap();

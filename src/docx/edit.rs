@@ -3,7 +3,7 @@
 
 use super::field_kind;
 use crate::ooxml::*;
-use crate::parts::REL;
+use crate::parts::{address, is_blue, shown, BLUE, REL};
 use crate::past::Past;
 use crate::raw::{attr, clean, hits, letters, linked, node, places, plain, stretch, tag, tree, with_attr, without_attr, Node, Place, ODD};
 use serde_json::{json, Value};
@@ -89,6 +89,9 @@ impl Word {
         }
         if ask["table"].is_object() {
             return self.table(at, &ask["table"]);
+        }
+        if let Some(l) = ask.get("link") {
+            return self.link(at, l.as_str());
         }
         if ask["grow"].is_array() {
             return self.grow(at, &ask["grow"]).map(|()| at);
@@ -228,6 +231,35 @@ impl Word {
             self.swap_text(at.a, at.b, &one);
         }
         Ok(pos)
+    }
+
+    /// 고른 글에 링크를 걸거나 뺀다. 고른 것이 없으면 주소를 글로 적는다. 닿은 링크는 통째로 빠진다.
+    fn link(&mut self, at: [Pos; 2], to: Option<&str>) -> Res<[Pos; 2]> {
+        if self.text().contains("purl.oclc.org/ooxml/wordprocessingml") {
+            return Err("엄격한 형식(Strict)의 파일에는 링크를 걸 수 없습니다. Word에서 보통 문서로 저장해 주세요.".into());
+        }
+        let to = to.map(address).transpose()?;
+        let main = self.main.clone();
+        let (mut out, bare) = (at, at[0] == at[1]);
+        if let Some(u) = to.as_deref().filter(|_| bare) {
+            out[1] = self.replace(at, shown(u), &Value::Null)?;
+            self.paras = Some(places(self.text(), "p")?);
+        }
+        let id = to.map(|u| self.pkg.link(&main, &u, &format!("{REL}/hyperlink"), true)).transpose()?;
+        let styles: Vec<String> = self.styles().cs("style").filter(|s| s.val("name").is_some_and(|n| n.eq_ignore_ascii_case("hyperlink"))).filter_map(|s| s.a("styleId").map(str::to_string)).collect();
+        let at = out;
+        for i in self.among(at)?.into_iter().rev() {
+            let mut p = self.para(i)?;
+            let (a, b) = (if i == at[0].0 { at[0].1 } else { 0 }, if i == at[1].0 { at[1].1 } else { p.count() });
+            let (a, b) = unlink(&mut p, a, b, &styles);
+            if let Some(id) = &id { tie(&mut p, a, b, id)? }
+            if i == at[0].0 { out[0].1 = a }
+            if i == at[1].0 { out[1].1 = b }
+            let spot = self.paras()[i];
+            self.swap_text(spot.a, spot.b, &[p]);
+        }
+        self.pkg.unlinked(&main)?;
+        Ok(if bare { [out[1]; 2] } else { out })
     }
 
     /// 고른 그림의 크기를 바꾼다.
@@ -591,34 +623,118 @@ fn put_text(p: &mut Node, off: u32, text: &str, right: bool, like: &Value) {
     }
 }
 
-/// 자리 `a..b`를 지운다. 필드는 보이는 결과가 다 지워질 때만 통째로 지우고, 아니면 뼈대를 남긴다. `a`보다 앞에서 지운 자리 수를 돌려준다.
-fn cut(p: &mut Node, a: u32, b: u32) -> u32 {
-    if a >= b {
-        return 0;
-    }
-    let bits = p.bits();
-    // 문단 안에서 시작하고 끝나는 필드: (시작, 결과가 시작하는 자리, 끝, 명령)
-    let (mut open, mut gone): (Vec<(u32, Option<u32>, String)>, Vec<(u32, u32)>) = (vec![], vec![]);
+/// 문단 안에서 시작하고 끝나는 필드: (시작, 결과가 시작하는 자리, 끝, 명령)
+fn fields(p: &Node, bits: &[Bit]) -> Vec<(u32, Option<u32>, u32, String)> {
+    let (mut open, mut o): (Vec<(u32, Option<u32>, String)>, _) = (vec![], vec![]);
     for r in bits.iter().filter(|b| b.run) {
         let mut n = r.from;
         for k in &p.at(&r.path).kids {
             match (k.name(), k.a("fldCharType").as_deref()) {
                 ("fldChar", Some("begin")) => open.push((n, None, String::new())),
                 ("fldChar", Some("separate")) => if let Some(f) = open.last_mut() { f.1 = Some(n) },
-                ("fldChar", Some("end")) => if let Some((from, mid, code)) = open.pop() {
-                    let hit = match mid {
-                        _ if field_kind(&code).is_some() => { let s = mid.unwrap_or(n); a <= s && s < b }
-                        Some(m) if n > m + 1 => a <= m + 1 && n <= b,
-                        _ => a <= from && n < b,
-                    };
-                    if hit { gone.push((from, n)) }
-                },
+                ("fldChar", Some("end")) => if let Some((from, mid, code)) = open.pop() { o.push((from, mid, n, code)) },
                 ("instrText", _) => if let Some(f) = open.last_mut() { f.2 += &k.kids.iter().map(|t| plain(&t.open)).collect::<String>() },
                 _ => {}
             }
             n += size(k);
         }
     }
+    o
+}
+
+fn to_link(code: &str) -> bool { code.split_whitespace().next().is_some_and(|w| w.eq_ignore_ascii_case("HYPERLINK")) }
+
+/// 링크의 모양을 벗긴다.
+fn unblue(r: &mut Node, styles: &[String]) {
+    let Some(q) = r.c_mut("rPr") else { return };
+    let blue = q.c("color").is_some_and(|c| c.a("themeColor").is_some_and(|t| t == "hyperlink") || c.a("val").is_some_and(|v| is_blue(&v)));
+    q.kids.retain(|k| !(k.name() == "rStyle" && k.a("val").is_some_and(|v| styles.contains(&v)) || blue && matches!(k.name(), "color" | "u")));
+}
+
+/// `a..b`에 닿은 링크를 통째로 빼고, 필드의 뼈대가 빠진 만큼 옮긴 `a..b`를 돌려준다.
+fn unlink(p: &mut Node, a: u32, b: u32, styles: &[String]) -> (u32, u32) {
+    let plain = |p: &mut Node, from: u32, to: u32| p.bits().iter().filter(|k| k.run && k.from >= from && k.to <= to).for_each(|k| unblue(p.at_mut(&k.path), styles));
+    loop {
+        let l = p.bits();
+        let hit = l.iter().filter(|k| k.from < b && a < k.to).find_map(|k| (1..k.path.len()).map(|n| &k.path[..n]).find(|w| { let n = p.at(w); n.name() == "hyperlink" || n.name() == "fldSimple" && n.a("instr").is_some_and(|i| to_link(&i)) }));
+        let Some((i, up)) = hit.and_then(|w| w.split_last()) else { break };
+        let own = || l.iter().filter(|k| k.path.starts_with(up) && k.path.get(up.len()) == Some(i));
+        let (from, to) = (own().next().map_or(0, |k| k.from), own().next_back().map_or(0, |k| k.to));
+        plain(p, from, to);
+        let up = p.at_mut(up);
+        let kids = std::mem::take(&mut up.kids[*i].kids);
+        up.kids.splice(*i..=*i, kids);
+    }
+    let l = p.bits();
+    let mut bone: Vec<u32> = vec![];
+    for (from, mid, end, code) in fields(p, &l) {
+        let Some(m) = mid.filter(|m| to_link(&code) && m + 1 < b && a < end) else { continue };
+        plain(p, m + 1, end);
+        bone.extend((from..=m).chain([end]));
+    }
+    if bone.is_empty() { return (a, b) }
+    for k in l.iter().rev().filter(|k| k.run) {
+        let (r, mut n) = (p.at_mut(&k.path), k.from);
+        r.kids.retain(|x| { let s = size(x); n += s; s == 0 || !bone.contains(&(n - s)) });
+        if k.to > k.from && r.kids.iter().all(|x| size(x) == 0) {
+            let (i, up) = k.path.split_last().unwrap();
+            p.at_mut(up).kids.remove(*i);
+        }
+    }
+    let less = |n: u32| n - bone.iter().filter(|x| **x < n).count() as u32;
+    (less(a), less(b))
+}
+
+/// `a..b`를 링크로 감싼다.
+fn tie(p: &mut Node, a: u32, b: u32, id: &str) -> Res<()> {
+    let pre = p.pre();
+    split(p, a);
+    split(p, b);
+    // 고친 것으로 표시된 글은 링크를 품을 수 없다. 걸쳐 있으면 둘로 나눈다.
+    for off in [b, a] {
+        let l = p.bits();
+        let (Some(x), Some(y)) = (l.iter().rfind(|k| k.to <= off && k.to > k.from), l.iter().find(|k| k.from >= off && k.to > k.from)) else { continue };
+        let same = x.path.iter().zip(&y.path).take_while(|(a, b)| a == b).count();
+        let Some(n) = (1..=same).find(|n| matches!(p.at(&y.path[..*n]).name(), "ins" | "moveTo")) else { continue };
+        let up = p.at_mut(&y.path[..n - 1]);
+        let one = &mut up.kids[y.path[n - 1]];
+        let rest = Node { open: one.open.clone(), end: one.end.clone(), kids: one.kids.split_off(y.path[n]) };
+        up.kids.insert(y.path[n - 1] + 1, rest);
+    }
+    let l: Vec<Bit> = p.bits().into_iter().filter(|k| !k.out && k.from >= a && k.to <= b && k.to > k.from).collect();
+    let (Some(x), Some(y)) = (l.first(), l.last()) else { return Ok(()) };
+    let mut deep = 0i32;
+    for k in l.iter().filter(|k| k.run).flat_map(|k| &p.at(&k.path).kids) {
+        match k.a("fldCharType").as_deref() { Some("begin") => deep += 1, Some("end") => deep -= 1, _ => {} }
+        if deep < 0 { break }
+    }
+    if deep != 0 { return Err("자동으로 적히는 글의 일부에만 링크를 걸 수는 없습니다.".into()) }
+    for k in l.iter().filter(|k| k.run) {
+        let r = p.at_mut(&k.path);
+        if r.c("rPr").is_none() { r.hold().insert(0, node(&format!("<{pre}rPr/>"))) }
+        look::dress(r.c_mut("rPr").unwrap(), &json!({ "color": BLUE, "u": true }), &pre);
+    }
+    let same = x.path.iter().zip(&y.path).take_while(|(a, b)| a == b).count().min(x.path.len() - 1);
+    let deep = (1..=same).find(|n| matches!(p.at(&x.path[..*n]).name(), "ins" | "moveTo")).map_or(same, |n| n - 1);
+    let (i, j) = (x.path[deep], y.path[deep]);
+    let up = p.at_mut(&x.path[..deep]);
+    let mut link = node(&format!("<{pre}hyperlink xmlns:r=\"{REL}\" r:id=\"{id}\"></{pre}hyperlink>"));
+    link.kids = up.kids.drain(i..=j).collect();
+    up.kids.insert(i, link);
+    Ok(())
+}
+
+/// 자리 `a..b`를 지운다. 필드는 보이는 결과가 다 지워질 때만 통째로 지우고, 아니면 뼈대를 남긴다. `a`보다 앞에서 지운 자리 수를 돌려준다.
+fn cut(p: &mut Node, a: u32, b: u32) -> u32 {
+    if a >= b {
+        return 0;
+    }
+    let bits = p.bits();
+    let gone: Vec<(u32, u32)> = fields(p, &bits).into_iter().filter(|(from, mid, n, code)| match *mid {
+        _ if field_kind(code).is_some() => { let s = mid.unwrap_or(*n); a <= s && s < b }
+        Some(m) if *n > m + 1 => a <= m + 1 && *n <= b,
+        _ => a <= *from && *n < b,
+    }).map(|f| (f.0, f.2)).collect();
     let kill = |n: u32, bone: bool| gone.iter().any(|g| g.0 <= n && n <= g.1) || (!bone && a <= n && n < b);
     let lost = (0..a.min(bits.last().map_or(0, |b| b.to))).filter(|n| kill(*n, false) && !bits.iter().any(|r| r.out && r.from <= *n && *n < r.to)).count() as u32;
     let mut memos = vec![];
@@ -819,6 +935,57 @@ mod tests {
         assert_eq!(text(&field("PAGE"), json!([[0, 3], [0, 4]]), "").0, "<w:p><w:r><w:t>가</w:t></w:r></w:p>");
         let del = "<w:p><w:del w:id=\"1\"><w:r><w:delText>가나</w:delText></w:r></w:del><w:r><w:t>다</w:t></w:r></w:p>";
         assert_eq!(text(del, json!([[0, 0], [0, 3]]), "x").0.replace("<w:r><w:t>x</w:t></w:r>", ""), "<w:p><w:del w:id=\"1\"><w:r><w:delText>가나</w:delText></w:r></w:del></w:p>");
+    }
+
+    #[test]
+    fn random_links_keep_the_text() {
+        for file in ["보고서", "검토"] {
+            let bytes = std::fs::read(format!("{}/tests/samples/{file}.docx", env!("CARGO_MANIFEST_DIR"))).unwrap();
+            let mut w = Word::new(Package::open(1, bytes).unwrap(), false);
+            w.ready().unwrap();
+            let first = w.pkg.parts.clone();
+            let mut x = 0x9e37_79b9_7f4a_7c15u64;
+            let mut roll = move |n: usize| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; (x % n.max(1) as u64) as usize };
+            let letters = |w: &Word| { let mut o = String::new(); let t = w.text(); for (i, _) in t.match_indices("<w:t").filter(|(i, _)| matches!(t.as_bytes()[i + 4], b'>' | b' ')) { let i = i + t[i..].find('>').unwrap() + 1; o += &t[i..i + t[i..].find("</w:t>").unwrap()] } o };
+            let was = letters(&w);
+            w.paras = Some(places(w.text(), "p").unwrap());
+            let count = w.paras().len();
+            let mut n = 0;
+            for _ in 0..150 {
+                w.paras = Some(places(w.text(), "p").unwrap());
+                let i = roll(count);
+                let (j, size) = ((i + roll(8) / 6).min(count - 1), w.para(i).unwrap().count());
+                let (a, b) = (roll(size as usize + 1) as u32, roll(w.para(j).unwrap().count() as usize + 1) as u32);
+                let (a, b) = if i == j { (a.min(b), a.max(b)) } else { (a, b) };
+                if i == j && a == b { continue }
+                let ask = json!({ "at": [[i, a], [j, b]], "link": ([json!("a.kr"), json!("b@c.kr"), Value::Null][roll(3)]) });
+                match w.edit(&ask) { Ok(_) => n += 1, Err(e) => { assert!(e.contains("링크"), "{file} {ask} {e}"); continue } }
+                let t = w.text();
+                assert!(letters(&w) == was && tree(t).is_ok(), "{file} {ask}");
+                for k in ["begin", "separate", "end"] { assert_eq!(t.matches(&format!("fldCharType=\"{k}\"")).count(), t.matches("fldCharType=\"begin\"").count(), "{file} {ask} {k}") }
+            }
+            assert!(n > 60, "{n}");
+            if let Ok(d) = std::env::var("BLANK") { std::fs::write(format!("{d}/{file}-링크.docx"), w.bytes().unwrap()).unwrap() }
+            for _ in 0..n { w.turn(false).unwrap(); }
+            for (k, v) in &first { assert_eq!(&w.pkg.parts[k], v) }
+        }
+    }
+
+    #[test]
+    fn links_wrap_whole_pieces() {
+        let run = |t: &str| format!("<w:r><w:t>{t}</w:t></w:r>");
+        let bone = |k: &str| format!("<w:r><w:fldChar w:fldCharType=\"{k}\"/></w:r>");
+        // 필드로 된 링크는 뼈대까지 빠진다. 고른 자리는 그만큼 당겨진다.
+        let field = format!("<w:p>{}<w:r><w:instrText>HYPERLINK \"http://x\"</w:instrText></w:r>{}{}{}{}</w:p>", bone("begin"), bone("separate"), run("가나"), bone("end"), run("다"));
+        let (t, at) = did(&field, json!({ "at": [[0, 3], [0, 5]], "link": null }));
+        assert_eq!((t.as_str(), &at), (format!("<w:p>{}{}</w:p>", run("가나"), run("다")).as_str(), &json!([[0, 0], [0, 2]])));
+        // 옛 링크의 일부만 골라도 그 링크는 통째로 바뀐다.
+        let old = format!("<w:p><w:hyperlink w:anchor=\"x\">{}{}</w:hyperlink>{}</w:p>", run("가"), run("나"), run("다"));
+        assert_eq!(did(&old, json!({ "at": [[0, 0], [0, 1]], "link": null })).0, format!("<w:p>{}{}{}</w:p>", run("가"), run("나"), run("다")));
+        // 넣은 것으로 표시된 글은 링크 안에 통째로 들어간다.
+        let ins = format!("<w:p><w:ins w:id=\"1\">{}{}</w:ins>{}</w:p>", run("가"), run("나"), run("다"));
+        let t = did(&ins, json!({ "at": [[0, 1], [0, 3]], "link": "http://x" })).0;
+        assert!(t.starts_with(&format!("<w:p><w:ins w:id=\"1\">{}</w:ins><w:hyperlink ", run("가"))) && t.ends_with("</w:hyperlink></w:p>") && t.matches("<w:ins ").count() == 2, "{t}");
     }
 
     #[test]

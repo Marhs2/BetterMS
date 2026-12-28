@@ -154,6 +154,8 @@ pub(super) fn set_piece(text: &mut String, name: &str, new: &str) -> Res<()> {
     Ok(())
 }
 
+fn range(g: [u32; 4]) -> String { if g[0] == g[2] && g[1] == g[3] { name(g[0], g[1]) } else { format!("{}:{}", name(g[0], g[1]), name(g[2], g[3])) } }
+
 pub(super) fn merges(text: &str) -> Vec<[u32; 4]> {
     piece(text, "mergeCells").map_or(vec![], |(a, b)| kids(&text[a..b]).iter().filter_map(|k| parse_range(attr(tag(k.1, 0)?.attrs, "ref")?)).collect())
 }
@@ -388,6 +390,56 @@ impl Book {
         Ok(o)
     }
 
+    /// 고른 칸(`areas`)에 링크를 걸거나 뺀다. 넓게 걸린 링크는 고른 칸만 빠지고 나머지에는 남는다. `#시트!A1`은 이 파일의 칸으로 간다.
+    pub(super) fn relink(&mut self, i: usize, ask: &Value) -> Res<Value> {
+        let mut text = self.text(i)?;
+        self.guarded(&text, "insertHyperlinks")?;
+        let list = ask["areas"].as_array().ok_or(ODD)?.iter().map(area).collect::<Res<Vec<_>>>()?;
+        let at = *list.first().ok_or(ODD)?;
+        let to = match ask["link"].as_str().map(str::trim) {
+            Some(l) if l.starts_with('#') => {
+                if l.len() < 2 || l.len() > 2000 { return Err("'#시트이름!A1'처럼 갈 칸을 적어 주세요.".into()) }
+                Some(Err(l[1..].to_string()))
+            }
+            Some(l) => Some(Ok(crate::parts::address(l)?)),
+            None => None,
+        };
+        if matches!(to, Some(Ok(_))) && text.contains("purl.oclc.org/ooxml/spreadsheetml") { return Err("엄격한 형식(Strict)의 파일에는 링크를 걸 수 없습니다. Excel에서 보통 통합 문서로 저장해 주세요.".into()) }
+        self.whole(i, at, |b| {
+            let own = b.sheets[i].path.clone();
+            let mut l: Vec<String> = piece(&text, "hyperlinks").map_or(vec![], |(x, y)| kids(&text[x..y]).into_iter().map(|k| k.1.to_string()).collect());
+            let mut bare = vec![];
+            for a in &list {
+                l = l.into_iter().flat_map(|raw| {
+                    let Some(g) = tag(&raw, 0).and_then(|t| parse_range(attr(t.attrs, "ref")?)) else { return vec![raw] };
+                    let (r0, c0, r1, c1) = (g[0].max(a[0]), g[1].max(a[1]), g[2].min(a[2]), g[3].min(a[3]));
+                    if r0 > r1 || c0 > c1 { return vec![raw] }
+                    bare.push([r0, c0, r1, c1]);
+                    // 위, 아래, 왼쪽, 오른쪽에 남는 것
+                    let mut rest = vec![];
+                    if g[0] < r0 { rest.push([g[0], g[1], r0 - 1, g[3]]) }
+                    if g[2] > r1 { rest.push([r1 + 1, g[1], g[2], g[3]]) }
+                    if g[1] < c0 { rest.push([r0, g[1], r1, c0 - 1]) }
+                    if g[3] > c1 { rest.push([r0, c1 + 1, r1, g[3]]) }
+                    rest.into_iter().map(|g| with_attr(&raw, "ref", &range(g))).collect()
+                }).collect();
+            }
+            if let Some(to) = &to {
+                let goal = match to {
+                    Ok(u) => format!("xmlns:r=\"{0}\" r:id=\"{1}\"", crate::parts::REL, b.pkg.link(&own, u, &format!("{}/hyperlink", crate::parts::REL), true)?),
+                    Err(p) => format!("location=\"{}\"", esc(p)),
+                };
+                l.extend(list.iter().map(|a| format!("<hyperlink ref=\"{}\" {goal}/>", range(*a))));
+            }
+            set_piece(&mut text, "hyperlinks", &if l.is_empty() { String::new() } else { format!("<hyperlinks>{}</hyperlinks>", l.concat()) })?;
+            b.pkg.parts.insert(own.clone(), text);
+            b.pkg.unlinked(&own)?;
+            let (dress, font) = if to.is_some() { (&list, json!({ "color": crate::parts::BLUE, "u": "1" })) } else { (&bare, json!({ "color": "", "u": "" })) };
+            for a in dress { b.dress(i, &json!({ "at": a, "look": { "font": font } }))?; }
+            Ok(())
+        })
+    }
+
     /// 보호된 시트에서 막아 둔 일인지 본다.
     pub(super) fn guarded(&self, text: &str, what: &str) -> Res<()> {
         let p = piece(text, "sheetProtection").and_then(|(a, _)| tag(text, a));
@@ -545,6 +597,21 @@ mod tests {
         // 글을 적어도 높아진다.
         b.edit(&json!({ "sheet": 0, "cells": [[0, 0, "더 긴 제목"]] })).unwrap();
         assert!(xml(&b, "s.xml").contains(r#"<row r="1" ht="33">"#));
+    }
+
+    #[test]
+    fn links_split_where_cells_leave_them() {
+        let mut b = book("<sheetData><row r=\"1\"><c r=\"A1\"><v>1</v></c></row></sheetData>", &[("st.xml", STYLES)]);
+        let mut link = |at: Value, l: Value| b.edit(&json!({ "sheet": 0, "areas": [at], "link": l })).map(|_| { let t = xml(&b, "s.xml"); let p = piece(&t, "hyperlinks").map_or(String::new(), |(x, y)| t[x..y].to_string()); (p, b.pkg.text("_rels/s.xml.rels").unwrap_or_default()) });
+        let (t, r) = link(json!([0, 0, 2, 2]), json!("a.kr")).unwrap();
+        assert!(t.contains("ref=\"A1:C3\"") && r.contains("https://a.kr"), "{t} {r}");
+        let (t, _) = link(json!([1, 1, 1, 1]), json!("#'가'!B2")).unwrap();
+        for k in ["\"A1:C1\"", "\"A3:C3\"", "\"A2\"", "\"C2\"", "ref=\"B2\" location=\"&#39;가&#39;!B2\""] { assert!(t.contains(k), "{k} {t}") }
+        assert!(link(json!([1, 1, 1, 1]), json!("#")).is_err() && link(json!([1, 1, 1, 1]), json!("file:///a")).is_err());
+        let (t, r) = link(json!([0, 0, 9, 9]), Value::Null).unwrap();
+        assert!(t.is_empty() && !r.contains("a.kr"), "{t} {r}");
+        for _ in 0..3 { b.turn(false).unwrap(); }
+        assert!(!b.dirty() && !xml(&b, "s.xml").contains("hyperlink"));
     }
 
     #[test]

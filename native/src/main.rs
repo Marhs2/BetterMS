@@ -171,6 +171,7 @@ impl Shell {
             Say::Near(by) => s.flip(v, *by, w, cx),
             Say::Note(n) => s.say(Note { key: n.key.clone(), text: n.text.clone(), act: n.act.clone() }, cx),
             Say::Where => s.ask_page(w, cx),
+            Say::Ask(name, hint, old, go) => s.panel(over::Kind::Ask(go.clone()), name, hint, w, cx).update(cx, |p, cx| p.fill(old.clone(), cx)),
             Say::Facts(name, l) => { s.panel(over::Kind::Info(l.clone(), vec![]), name, "", w, cx); }
             Say::Sure(name, why, l) => { s.panel(over::Kind::Sure(why.clone(), l.clone()), name, "", w, cx); }
             Say::Show(at, aside) => s.play(v, *at, *aside, w, cx),

@@ -489,7 +489,8 @@ impl Reader<'_> {
             "bookmark" => Item::Mark(c.a("name")?.into()),
             "fieldBegin" => Item::Open((c.a("type") == Some("HYPERLINK")).then(|| {
                 let get = |n: &str| c.at("parameters")?.kids.iter().find(|p| p.a("name") == Some(n)).map(|p| p.text.as_str()).filter(|t| !t.trim().is_empty());
-                hwp::address(get("Path").or(get("Command"))?)
+                // 명령과 달리 주소만 적힌 것은 쌍반점에서 끝나지 않는다.
+                hwp::address(&get("Path").map(|p| if p.contains('\\') { p.into() } else { p.replace(';', "\\;") }).or(get("Command").map(str::to_string))?)
             }).flatten()),
             "fieldEnd" => Item::Close,
             _ => return None,

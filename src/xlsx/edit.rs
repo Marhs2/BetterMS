@@ -385,7 +385,7 @@ impl Book {
         let now = ask["now"].as_f64().unwrap_or(0.0);
         self.unsealed()?;
         // 행과 열, 시트를 옮기는 데는 값이 필요 없다.
-        if !ask["lines"].is_object() && !ask["tab"].is_object() && !ask["fig"].is_object() {
+        if !ask["lines"].is_object() && !ask["tab"].is_object() && !ask["fig"].is_object() && ask.get("link").is_none() {
             self.wake(now)?;
         }
         let looks = self.styles.css.len();
@@ -401,6 +401,8 @@ impl Book {
             self.tab(i, &ask["tab"], now)
         } else if ask["sort"].is_object() {
             self.sort(i, &ask["sort"])
+        } else if ask.get("link").is_some() {
+            self.relink(i, ask)
         } else if ask["fig"].is_object() {
             self.figure(i, &ask["fig"])
         } else {

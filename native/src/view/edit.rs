@@ -534,6 +534,7 @@ impl View {
             (Job::Put { land, body, .. }, Ok(v)) => {
                 if body["sort"].is_object() { if let Ok(at) = serde_json::from_value(body["sort"]["at"].clone()) { self.unsort(at, cx) } }
                 if v["fig"].is_array() { self.fig_placed(&v) }
+                if body["bare"].is_array() { self.put(json!({ "sheet": v["sheet"], "cells": body["bare"], "group": body["group"] }), None, false, window, cx) }
                 if let Some(t) = body["said"].as_str() { cx.emit(note(t)) }
                 if land && v["sheet"] == self.tab { self.edit.land = serde_json::from_value(v["at"].clone()).ok() }
                 if let Some(n) = v["loop"].as_str() { cx.emit(note(format!("수식이 자기 자신을 가리켜 계산할 수 없습니다: {n}"))) }
@@ -703,7 +704,7 @@ impl View {
             Cmd::new("행 삭제", "", act(me, |s, w, cx| s.remove(0, w, cx))).off(all[0]),
             Cmd::new("열 삭제", "", act(me, |s, w, cx| s.remove(1, w, cx))).off(all[1]),
         ].into_iter().chain(self.tab_commands(me)).map(|c| c.of("고치기").own()).collect();
-        if self.is_sheets() { l.extend(self.look_commands(me)); l.push(Cmd::new("그림 넣기", "", act(me, |s, w, cx| s.ask_fig(w, cx))).of("고치기")) }
+        if self.is_sheets() { l.extend(self.look_commands(me)); l.push(Cmd::new("그림 넣기", "", act(me, |s, w, cx| s.ask_fig(w, cx))).of("고치기")); l.extend(self.link_commands(me)) }
         l.extend(self.save_commands(me));
         l
     }
