@@ -161,7 +161,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn swaps_the_app_from_a_disk_image() {
-        let d = std::env::temp_dir().join(format!("betterms-swap-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("betterms-update-{}", std::process::id()));
         let make = |app: &Path, say: &str| {
             std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
             std::fs::write(app.join("Contents/Info.plist"), "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>a.b</string><key>CFBundleExecutable</key><string>x</string></dict></plist>").unwrap();
