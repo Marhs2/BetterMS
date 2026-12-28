@@ -824,7 +824,7 @@ impl<'a> Doc<'a> {
             (_, Some((t, f))) => Some(format!("<w:p><w:pPr><w:jc w:val=\"center\"/></w:pPr><w:r><w:rPr>{}</w:rPr><w:t>{}</w:t></w:r></w:p>", f.map_or(String::new(), |f| format!("<w:rFonts w:ascii=\"{0}\" w:eastAsia=\"{0}\" w:hAnsi=\"{0}\"/>", esc(&f))), esc(&t))),
             _ => None,
         };
-        let body = sh.body().replace("<a:bodyPr", "<wps:bodyPr").replace("</a:bodyPr>", "</wps:bodyPr>");
+        let body = sh.body(true).replace("<a:bodyPr", "<wps:bodyPr").replace("</a:bodyPr>", "</wps:bodyPr>");
         format!("<wps:wsp>{}/><wps:cNvSpPr/><wps:spPr>{look}</wps:spPr>{}{body}</wps:wsp>", named(sh, "wps:cNvPr", id, "도형"), inner.map_or(String::new(), |t| format!("<wps:txbx><w:txbxContent>{t}</w:txbxContent></wps:txbx>")))
     }
 }

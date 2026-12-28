@@ -820,9 +820,9 @@ impl Drawer<'_, '_> {
         let said = text.map(|t| self.words(t).1).or_else(|| sh.art_text().map(|(t, f)| format!("<a:p><a:pPr algn=\"ctr\"/><a:r><a:rPr lang=\"ko-KR\" sz=\"2400\"><a:latin typeface=\"{0}\"/><a:ea typeface=\"{0}\"/></a:rPr><a:t>{1}</a:t></a:r></a:p>", esc(&f.unwrap_or_default()), esc(&t))));
         let body = said.map_or(String::new(), |t| {
             let v = text.map_or(0, |i| u16_at(self.b.body(self.b.lines[i]), 0) >> 4 & 7);
-            let body = sh.body();
+            let body = sh.body(true);
             let body = body.replacen(&format!("anchor=\"{}\"", if body.contains("anchor=\"ctr\"") { "ctr" } else if body.contains("anchor=\"b\"") { "b" } else { "t" }), &format!("anchor=\"{}\"", match v { 2 => "ctr", 3 => "b", _ => "t" }), 1);
-            format!("<xdr:txBody>{}<a:lstStyle/>{t}</xdr:txBody>", if text.is_some() { body } else { sh.body() })
+            format!("<xdr:txBody>{}<a:lstStyle/>{t}</xdr:txBody>", if text.is_some() { body } else { sh.body(true) })
         });
         Some(format!("<xdr:sp macro=\"\" textlink=\"\"><xdr:nvSpPr>{}/><xdr:cNvSpPr{}/></xdr:nvSpPr><xdr:spPr>{look}</xdr:spPr>{body}</xdr:sp>", art::named(sh, "xdr:cNvPr", id, "도형"), if sh.kind == 202 { " txBox=\"1\"" } else { "" }))
     }

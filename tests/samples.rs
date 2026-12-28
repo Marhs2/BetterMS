@@ -127,7 +127,7 @@ fn bad_files_become_messages() {
 
 #[test]
 fn old_formats_open_but_are_not_overwritten() {
-    for (name, kind) in [("옛 매출.xls", "book"), ("옛 보고서.doc", "pages")] {
+    for (name, kind) in [("옛 매출.xls", "book"), ("옛 보고서.doc", "pages"), ("옛 발표.ppt", "slides")] {
         let v = open(name);
         assert_eq!(v["type"], kind, "{name} {}", v["error"]);
         let path = std::env::temp_dir().join(format!("betterms-{}-{name}", std::process::id()));

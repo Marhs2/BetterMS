@@ -227,7 +227,8 @@ impl<'a> Shape<'a> {
                 let focus = (self.num(0x18c).unwrap_or(0) as i32).clamp(-100, 100);
                 let list = self.long(0x197).unwrap_or(&[]);
                 let mut stops: Vec<(f64, String)> = if list.len() >= 14 && u16_at(list, 4) == 8 { list[6..].chunks_exact(8).take(64).map(|c| (fixed(u32_at(c, 4)).clamp(0.0, 1.0), self.ink(u32_at(c, 0), h, 0).xml(""))).collect() } else {
-                    let (a, b) = if focus < 0 { (b, a) } else { (a, b) };
+                    // 각도가 음수이면 두 색의 자리가 바뀐다. LibreOffice와 같은 규칙이다.
+                    let (a, b) = if (focus < 0) != ((self.num(0x18b).unwrap_or(0) as i32) < 0) { (b, a) } else { (a, b) };
                     // 칠은 뒤쪽 색에서 시작한다.
                     match focus.abs() { 100 => vec![(0.0, a), (1.0, b)], 0 => vec![(0.0, b), (1.0, a)], f => vec![(0.0, b.clone()), (f as f64 / 100.0, a), (1.0, b)] }
                 };
@@ -345,12 +346,20 @@ impl<'a> Shape<'a> {
         let [t, b, l, r] = [0x100, 0x101, 0x102, 0x103].map(|i| (fixed(self.num(i).unwrap_or(0)) * 100_000.0) as i64);
         if [t, b, l, r] == [0; 4] { String::new() } else { format!("<a:srcRect l=\"{l}\" t=\"{t}\" r=\"{r}\" b=\"{b}\"/>") }
     }
-    /// 글 상자의 여백과 글이 놓이는 곳
-    pub fn body(&self) -> String {
-        let m = |id: u16, usual: u32| self.num(id).unwrap_or(usual).min(20_116_800);
+    /// 모양만 옮기고, 정하지 않은 것은 `base`의 것으로 채운다.
+    pub fn over(&self, base: Option<&Shape<'a>>) -> Shape<'a> {
+        let mut s = Shape { kind: self.kind, id: self.id, flags: self.flags, props: self.props.clone(), ..Shape::default() };
+        for (k, v) in base.iter().flat_map(|b| &b.props) { s.props.entry(*k).or_insert(*v); }
+        s
+    }
+    /// 글 상자의 여백과 글이 놓이는 곳. `all`이 아니면 정한 것만 적는다.
+    pub fn body(&self, all: bool) -> String {
+        let has = |id: u16| all || self.num(id).is_some();
+        let m = |tag: &str, id: u16, usual: u32| if has(id) { format!(" {tag}=\"{}\"", self.num(id).unwrap_or(usual).min(20_116_800)) } else { String::new() };
         let (at, mid) = match self.num(0x87).unwrap_or(0) { 1 => ("ctr", 0), 2 => ("b", 0), 3 => ("t", 1), 4 => ("ctr", 1), 5 => ("b", 1), _ => ("t", 0) };
         let way = match self.num(0x88).unwrap_or(0) { 1 | 5 => " vert=\"vert\"", 2 => " vert=\"vert270\"", 3 => " vert=\"eaVert\"", _ => "" };
-        format!("<a:bodyPr{way} wrap=\"{}\" lIns=\"{}\" tIns=\"{}\" rIns=\"{}\" bIns=\"{}\" anchor=\"{at}\" anchorCtr=\"{mid}\">{}</a:bodyPr>", if self.num(0x85) == Some(2) { "none" } else { "square" }, m(0x81, 91_440), m(0x82, 45_720), m(0x83, 91_440), m(0x84, 45_720), if self.on(0xbf, 2) == Some(true) { "<a:spAutoFit/>" } else { "<a:noAutofit/>" })
+        let wrap = if has(0x85) { if self.num(0x85) == Some(2) { " wrap=\"none\"" } else { " wrap=\"square\"" } } else { "" };
+        format!("<a:bodyPr{way}{wrap}{}{}{}{}{}>{}</a:bodyPr>", m("lIns", 0x81, 91_440), m("tIns", 0x82, 45_720), m("rIns", 0x83, 91_440), m("bIns", 0x84, 45_720), if has(0x87) { format!(" anchor=\"{at}\" anchorCtr=\"{mid}\"") } else { String::new() }, if self.on(0xbf, 2) == Some(true) { "<a:spAutoFit/>" } else if all { "<a:noAutofit/>" } else { "" })
     }
     /// 글자 도형(WordArt)의 글과 글꼴
     pub fn art_text(&self) -> Option<(String, Option<String>)> { Some((self.said(0xc0)?, self.said(0xc5))) }

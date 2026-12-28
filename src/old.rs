@@ -95,8 +95,6 @@ pub fn page(n: u32) -> &'static Encoding {
 /// OfficeArt와 PowerPoint가 함께 쓰는 레코드
 #[derive(Clone, Copy)]
 pub struct Rec<'a> {
-    /// 0xF면 안에 다른 레코드가 들어 있다.
-    pub ver: u8,
     pub inst: u16,
     pub kind: u16,
     pub body: &'a [u8],
@@ -109,7 +107,7 @@ pub fn recs(b: &[u8]) -> impl Iterator<Item = Rec<'_>> {
         let (v, kind, len) = (u16_at(b, at), u16_at(b, at + 2), u32_at(b, at + 4) as usize);
         let body = cut(b, at + 8, len);
         at += 8 + body.len();
-        Some(Rec { ver: v as u8 & 15, inst: v >> 4, kind, body })
+        Some(Rec { inst: v >> 4, kind, body })
     })
 }
 impl<'a> Rec<'a> {

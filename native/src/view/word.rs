@@ -808,7 +808,7 @@ pub(in crate::view) mod tests {
         cx.set_global(Prefs::default());
         let dir = std::env::temp_dir().join(format!("betterms-old-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        for (name, new) in [("옛 매출.xls", "xlsx"), ("옛 보고서.doc", "docx")] {
+        for (name, new) in [("옛 매출.xls", "xlsx"), ("옛 보고서.doc", "docx"), ("옛 발표.ppt", "pptx")] {
             let path = dir.join(name);
             std::fs::copy(format!("{}/../tests/samples/{name}", env!("CARGO_MANIFEST_DIR")), &path).unwrap();
             let before = std::fs::read(&path).unwrap();

@@ -126,6 +126,56 @@ fn fast_saved_word97_becomes_docx() {
     assert_eq!(convert(build(&[("WordDocument", main), ("1Table", table)]), "doc", None).unwrap_err(), crypt::UNKNOWN);
 }
 
+/// PowerPoint 레코드 하나
+fn atom(kind: u16, inst: u16, b: Vec<u8>) -> Vec<u8> { [&(inst << 4).to_le_bytes()[..], &kind.to_le_bytes(), &(b.len() as u32).to_le_bytes(), &b].concat() }
+fn nest(kind: u16, inst: u16, l: &[Vec<u8>]) -> Vec<u8> { let mut b = atom(kind, inst, l.concat()); b[0] |= 15; b }
+
+/// 두 번 저장한 파일: 둘째 저장이 슬라이드를 새로 썼고, 제목은 문서 쪽에 따로 적혀 있다.
+#[test]
+fn powerpoint97_becomes_pptx() {
+    let four = |l: &[u32]| l.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
+    let hues = |bg: u32| atom(0x7f0, 1, four(&[bg, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77]));
+    let shape = |id: u32, kind: u16, holder: Option<u8>, text: &[Vec<u8>]| {
+        let mut l = vec![atom(0xf00a, kind, { let mut b = four(&[id, 0xa00]); b.truncate(8); b }).into_iter().enumerate().map(|(i, v)| if i == 0 { v | 2 } else { v }).collect::<Vec<u8>>(), atom(0xf010, 0, le(&[100, 200, 1200, 500]))];
+        if let Some(h) = holder { l.push(nest(0xf011, 0, &[atom(0xbc3, 0, [&four(&[0])[..], &[h, 0, 0, 0]].concat())])) }
+        if !text.is_empty() { l.push(nest(0xf00d, 0, text)) }
+        nest(0xf004, 0, &l)
+    };
+    let draw = |l: Vec<Vec<u8>>| nest(0x40c, 0, &[nest(0xf002, 0, &[nest(0xf003, 0, &[vec![nest(0xf004, 0, &[atom(0xf009, 0, vec![0; 16]), atom(0xf00a, 0, four(&[1, 5]))])], l].concat())])]);
+    let head = |master: u32, notes: u32, flags: u16| atom(0x3ef, 0, [&four(&[0, 0, 0, master, notes])[..], &le(&[flags, 0])].concat());
+    // 제목 글꼴 44pt 굵게, 가운데
+    let style = atom(0xfa3, 0, [&le(&[1])[..], &four(&[0x800]), &le(&[1]), &four(&[0x2_0001]), &le(&[1, 44])].concat());
+    let master = nest(0x3f8, 0, &[head(0, 0, 0), style, draw(vec![shape(2, 1, Some(1), &[atom(0xf9f, 0, four(&[0])), atom(0xfa8, 0, b"Master".to_vec())])]), hues(0xffffff)]);
+    let slide = |text: &str| nest(0x3ee, 0, &[head(0x8000_0001, 0x101, 5), atom(0x3f9, 0, { let mut b = vec![0; 16]; b[10] = 4; b }), draw(vec![
+        shape(2, 1, Some(13), &[atom(0xf9e, 0, four(&[0]))]),
+        shape(3, 3, None, &[atom(0xf9f, 0, four(&[4])), atom(0xfa0, 0, utf(text)), atom(0xfa1, 0, [&four(&[6])[..], &le(&[1]), &four(&[0]), &four(&[2, 0x4_0002]), &le(&[2]), &[0xff, 0, 0, 0xfe], &four(&[4, 0])].concat())]),
+    ]), hues(0x0000ff)]);
+    let notes = nest(0x3f0, 0, &[atom(0x3f1, 0, four(&[0x100, 0])), draw(vec![shape(2, 1, Some(12), &[atom(0xf9f, 0, four(&[2])), atom(0xfa0, 0, utf("할 말"))])])]);
+    let listed = |inst: u16, seat: u32, id: u32, text: &[Vec<u8>]| nest(0xff0, inst, &[&[atom(0x3f3, 0, four(&[seat, 0, 1, id, 0]))][..], text].concat());
+    let doc = nest(0x3e8, 0, &[atom(0x3e9, 0, [&four(&[5760, 3240, 4320, 5760, 5, 10, 0, 0])[..], &le(&[3, 0, 0, 0])].concat()), listed(1, 2, 0x8000_0001, &[]), listed(0, 3, 0x100, &[atom(0xf9f, 0, four(&[0])), atom(0xfa0, 0, utf("큰 제목"))]), listed(2, 4, 0x101, &[])]);
+    let mut b = vec![];
+    let mut put = |r: Vec<u8>| { let at = b.len() as u32; b.extend(r); at };
+    let l = [put(doc), put(master), put(slide("옛글\r가나")), put(notes)];
+    let seats = put(atom(0x1772, 0, [four(&[4 << 20 | 1]), four(&l)].concat()));
+    let first = put(atom(0xff5, 0, four(&[0, 0, 0, seats, 1, 5, 0])));
+    let again = put(slide("새글\r가나"));
+    let seats = put(atom(0x1772, 0, four(&[1 << 20 | 3, again])));
+    let last = put(atom(0xff5, 0, four(&[0, 0, first, seats, 1, 5, 0])));
+    let user = |key: u32| atom(0xff6, 0, four(&[20, key, last]));
+    let (o, _) = convert(build(&[("PowerPoint Document", b.clone()), ("Current User", user(0xe391_c05f))]), "ppt", None).unwrap();
+    let x = part(&o, "ppt/slides/slide1.xml");
+    has(&x, &["show=\"0\"", "type=\"title\"", "큰 제목", "<a:off x=\"317500\" y=\"158750\"/><a:ext cx=\"1587500\" cy=\"635000\"/>", "prst=\"ellipse\"", "i=\"1\"><a:solidFill><a:srgbClr val=\"FF0000\"></a:srgbClr></a:solidFill></a:rPr><a:t>새글</a:t>", "<a:pPr lvl=\"1\"", "<a:t>가나</a:t>"]);
+    assert!(!x.contains("옛글"));
+    has(&part(&o, "ppt/presentation.xml"), &["<p:sldSz cx=\"9144000\" cy=\"5143500\"/>", "firstSlideNum=\"3\""]);
+    has(&part(&o, "ppt/slideMasters/slideMaster1.xml"), &["algn=\"ctr\"", "sz=\"4400\" b=\"1\""]);
+    // 슬라이드가 제 색표를 쓰면 그 색의 테마가 따로 생긴다.
+    has(&part(&o, "ppt/theme/theme1.xml"), &["<a:lt1><a:srgbClr val=\"FF0000\"/></a:lt1>"]);
+    has(&part(&o, "ppt/notesSlides/notesSlide1.xml"), &["할 말"]);
+    let e = convert(build(&[("PowerPoint Document", b), ("Current User", user(0xf3d1_c4df))]), "ppt", None).unwrap_err();
+    assert!(e.contains("암호"), "{e}");
+    assert!(convert(build(&[("PP40", vec![0; 9])]), "ppt", None).unwrap_err().contains("95"));
+}
+
 #[test]
 fn other_files_with_old_names_are_explained() {
     for (b, word) in [(&b"<html><table>"[..], "HTML"), (b"{\\rtf1 a}", "rtf"), (b"\x09\x04\x06\x00", "Excel 4"), (b"abc", "손상")] {
