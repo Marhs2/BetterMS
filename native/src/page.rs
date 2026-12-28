@@ -81,6 +81,25 @@ pub struct Wear { pub font: String, pub size: f32, pub bold: bool, pub italic: b
 #[derive(Clone, PartialEq, Debug)]
 pub struct Spot { pub para: u32, pub style: String, pub list: String, pub align: String, pub cell: u32 }
 
+/// 슬라이드에 바로 놓인 도형. 묶음은 하나로 친다.
+pub struct Frame {
+    pub page: usize,
+    /// 엔진이 부르는 번호
+    pub n: u32,
+    /// 돌리기 전의 [왼쪽, 위, 폭, 높이]와, 상자 안의 자리를 쪽의 자리로 바꾸는 셈
+    pub at: [f32; 4],
+    pub turn: [f32; 6],
+    /// 글이 없을 때 보일 말
+    pub ask: String,
+    /// 문서의 글에서 차지하는 자리와, 첫 문단과 끝 문단의 번호
+    pub text: Range<u32>,
+    pub paras: Option<Pos>,
+    /// 글 말고도 그린 것이 있다. 비치는 글상자는 뒤에 있는 것에 누르기를 내준다.
+    pub solid: bool,
+    /// 그림이라 비율을 지키며 키운다.
+    pub photo: bool,
+}
+
 /// 문서를 보는 방식: 바뀐 곳과 메모를 보일지, 쪽 없이 한 줄기로 읽을지, 두 쪽씩 놓을지
 #[derive(Clone, Copy, Default, PartialEq)]
 pub struct Way { pub marks: bool, pub read: bool, pub two: bool }
@@ -151,6 +170,10 @@ pub struct Doc {
     pub seats: Vec<Seat>,
     pub wears: Vec<Wear>,
     pub spots: Vec<Spot>,
+    /// 도형을 놓인 차례대로
+    pub frames: Vec<Frame>,
+    /// 고칠 수 있는 슬라이드의 레이아웃 이름들
+    pub layouts: Option<Vec<String>>,
     /// 엔진이 열어 둔 문서. 고칠 때마다 새로 놓은 것들이 함께 쥔다.
     pub open: Option<Arc<crate::sheet::Open>>,
 }

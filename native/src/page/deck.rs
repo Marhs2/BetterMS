@@ -14,7 +14,7 @@ struct Part { name: String, at: usize }
 struct Size { w: f32, h: f32 }
 
 #[derive(Deserialize)]
-struct Reply { id: u64, w: f32, h: f32, slides: Vec<Slide>, #[serde(default)] sections: Vec<Part> }
+struct Reply { id: u64, w: f32, h: f32, slides: Vec<Slide>, #[serde(default)] sections: Vec<Part>, #[serde(default)] layouts: Option<Vec<String>> }
 
 /// 옮기고 돌리고 뒤집는 셈. SVG의 matrix와 차례가 같다.
 type Turn = [f32; 6];
@@ -124,6 +124,7 @@ impl Maker {
         drop(bytes);
         self.doc.id = r.id;
         self.doc.deck = true;
+        self.doc.layouts = r.layouts;
         self.doc.parts = r.sections.into_iter().map(|p| (p.name, p.at)).collect();
         for s in r.slides {
             let r = Size { w: s.w.unwrap_or(r.w), h: s.h.unwrap_or(r.h) };
@@ -206,7 +207,13 @@ impl Maker {
             } else if k.is("sp") {
                 let (w, h, held, id) = (g("width"), g("height"), d.who, k.a("data-s"));
                 if let Some(i) = id { d.boxes.push(unescape(i).into()); d.who = d.piece(None, false) }
-                self.shapes(d, k, mul(mul(m, moved(g("left"), g("top"))), spin(k.get("transform"), w, h)), [w, h]);
+                let (turn, text, spots) = (mul(mul(m, moved(g("left"), g("top"))), spin(k.get("transform"), w, h)), self.doc.text.len() as u32, self.doc.spots.len());
+                self.shapes(d, k, turn, [w, h]);
+                if let Some(n) = k.a("data-i").and_then(|n| n.parse().ok()) {
+                    let paras = self.doc.spots[spots..].iter().map(|s| s.para);
+                    let paras = paras.clone().min().zip(paras.max()).map(|(a, b)| [a, b]);
+                    self.doc.frames.push(Frame { page: self.doc.pages.len(), n, at: [g("left"), g("top"), w, h], turn, ask: unescape(k.a("data-ask").unwrap_or("")).into(), text: text..self.doc.text.len() as u32, solid: k.tags().any(|c| !c.is("tx")), photo: paras.is_none() && k.tags().any(|c| c.raw.contains("<image")), paras });
+                }
                 if id.is_some() { d.boxes.pop(); }
                 d.who = held;
             } else if k.is("hot") {
@@ -310,8 +317,9 @@ impl Maker {
             let (g, r, k) = (c.glyphs.len() as u32, c.runs.len() as u32, (e - x) / l.w.max(1.0));
             let all = f.c.runs[l.runs.start as usize..l.runs.end as usize].iter().flat_map(|r| &f.c.glyphs[r.glyphs.start as usize..r.glyphs.end as usize]);
             c.glyphs.extend(all.map(|g| Glyph { id: GAP, at: g.at, x: g.x * k }));
-            c.runs.push(Run { font: FontId(0), size: 1.0, color: 0, drop: 0.0, emoji: false, glyphs: g..c.glyphs.len() as u32 });
-            c.lines.push(Line { x, y, w: e - x, h: b - y, base: b - y, runs: r..r + 1, text: l.text.clone() });
+            // 크기는 커서의 높이가 된다.
+            c.runs.push(Run { font: FontId(0), size: (b - y) * 0.8, color: 0, drop: 0.0, emoji: false, glyphs: g..c.glyphs.len() as u32 });
+            c.lines.push(Line { x, y, w: e - x, h: b - y, base: (b - y) * 0.8, runs: r..r + 1, text: l.text.clone() });
         }
     }
 

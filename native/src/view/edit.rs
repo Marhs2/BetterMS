@@ -88,16 +88,24 @@ pub struct Edit {
     pub(super) laying: bool,
     pub(super) loose: bool,
     pub(super) follow: bool,
-    pub(super) repic: bool,
+    /// 화면의 그림들을 그린 문서. 지금 문서와 그림이 다를 때만 있다.
+    pub(super) repic: Option<std::sync::Arc<crate::page::Doc>>,
     pub(super) sent: String,
     pub(super) grid: Option<tools::Grid>,
+    /// 슬라이드: 고른 도형, 끌고 있는 도형, 복사한 도형, 쪽을 다시 놓으면 넣은 글상자에 커서를 놓을지, 화살표로 옮기던 중인지, Shift를 눌렀는지
+    pub(super) picked: slide::Picked,
+    pub(super) pull: Option<slide::Pull>,
+    pub(super) clip_at: Option<slide::Clip>,
+    pub(super) enter: bool,
+    pub(super) near: bool,
+    pub(super) shift: bool,
 }
 
 impl Edit {
     pub(super) fn new(focus: &FocusHandle, cx: &mut Context<View>) -> Edit {
         let pen = cx.new(|cx| { let mut f = Field::new(cx); (f.focus, f.guest, f.quiet) = (focus.clone(), true, true); f });
         let watch = cx.observe(&pen, |s: &mut View, _, cx| s.penned(cx));
-        Edit { pen, _watch: watch, at: None, jobs: VecDeque::new(), task: Task::ready(()), busy: false, left: 0, real: false, steps: [0; 2], clip: None, early: vec![], stale: false, turn: 0, moving: false, moved: vec![], land: None, warned: false, clash: None, later: None, tag: None, dye: None, kept: 0, caret: None, held: VecDeque::new(), lay: Task::ready(()), shapes: Default::default(), laying: false, loose: false, follow: false, repic: false, sent: String::new(), grid: None }
+        Edit { pen, _watch: watch, at: None, jobs: VecDeque::new(), task: Task::ready(()), busy: false, left: 0, real: false, steps: [0; 2], clip: None, early: vec![], stale: false, turn: 0, moving: false, moved: vec![], land: None, warned: false, clash: None, later: None, tag: None, dye: None, kept: 0, caret: None, held: VecDeque::new(), lay: Task::ready(()), shapes: Default::default(), laying: false, loose: false, follow: false, repic: None, sent: String::new(), grid: None, picked: Default::default(), pull: None, clip_at: None, enter: false, near: false, shift: false }
     }
 }
 

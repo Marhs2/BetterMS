@@ -44,10 +44,29 @@ pub fn parts(px: &[u8], w: usize, h: usize) -> Vec<Part> {
 }
 
 /// 그려 둔 그림. `scale`은 그릴 때의 배율이다.
-pub struct Shot { pub scale: f32, /** 크게 키운 PDF 쪽에서 그리려는 부분 */ pub area: [f32; 4], /** `image`가 담은 부분 */ pub at: [f32; 4], pub image: Option<Arc<RenderImage>>, /** 움직이는 그림에서 지금 보이는 장면 */ pub frame: usize, /** `image`를 나눈 조각. 비었으면 통째로 그린다. */ pub parts: Vec<Part>, /** 버리면 그리기도 그만둔다 */ pub job: gpui::Task<()> }
+pub struct Shot { pub scale: f32, /** 크게 키운 PDF 쪽에서 그리려는 부분 */ pub area: [f32; 4], /** `image`가 담은 부분. 크게 키운 것은 쪽에서의, 나머지는 그림이 놓일 곳에서의 자리다. */ pub at: [f32; 4], pub image: Option<Arc<RenderImage>>, /** 움직이는 그림에서 지금 보이는 장면 */ pub frame: usize, /** `image`를 나눈 조각. 비었으면 통째로 그린다. */ pub parts: Vec<Part>, /** 버리면 그리기도 그만둔다 */ pub job: gpui::Task<()> }
 
 /// 크게 키운 PDF 쪽에서 보이는 부분만 또렷하게 그린 그림의 번호
 pub const SHARP: u32 = 1 << 31;
+
+/// 새로 놓은 문서에서도 쓸 수 있게 그려 둔 그림의 번호를 바꾼다. 바뀐 그림은 새로 그릴 때까지 같은 곳의 옛것을 보인다.
+pub fn reshoot(old: &Doc, new: &Doc, shots: &std::cell::RefCell<HashMap<u32, Shot>>, window: &mut Window) {
+    let mut had = std::mem::take(&mut *shots.borrow_mut());
+    let was: HashMap<&str, u32> = old.pics.iter().enumerate().map(|(i, p)| (p.as_str(), i as u32)).collect();
+    let mut now: HashMap<u32, Shot> = new.pics.iter().enumerate().filter_map(|(i, p)| Some((i as u32, had.remove(was.get(p.as_str())?)?))).collect();
+    if old.pages.len() == new.pages.len() {
+        let all = |d: &Doc, i: usize| d.pages[i].slices.iter().flat_map(|s| d.canvases[s.canvas as usize].pics.iter().map(|p| (p.src, [p.x, p.y, p.w, p.h]))).collect::<Vec<_>>();
+        for i in 0..new.pages.len() {
+            for ((a, p), (b, q)) in all(old, i).into_iter().zip(all(new, i)) {
+                if now.contains_key(&b) { continue }
+                let Some(s) = had.remove(&a) else { continue };
+                now.insert(b, Shot { scale: 0.0, at: [s.at[0] + p[0] - q[0], s.at[1] + p[1] - q[1], s.at[2], s.at[3]], job: gpui::Task::ready(()), ..s });
+            }
+        }
+    }
+    for i in had.into_values().filter_map(|s| s.image) { let _ = window.drop_image(i); }
+    *shots.borrow_mut() = now;
+}
 
 impl Doc {
     /// 모든 쪽을 담는 크기
@@ -107,14 +126,16 @@ impl Doc {
     /// 화면 자리에서 가장 가까운 글자의 앞
     pub fn hit(&self, s: Sight, p: [f64; 2]) -> Option<u32> { self.aim(s, p).map(|a| a.0) }
     /// `hit`과, 그 자리가 이어지는 줄의 끝인지. 줄의 끝과 다음 줄의 처음은 글에서는 같은 자리다.
-    pub fn aim(&self, s: Sight, p: [f64; 2]) -> Option<(u32, bool)> {
+    pub fn aim(&self, s: Sight, p: [f64; 2]) -> Option<(u32, bool)> { self.aim_in(s, p, &(0..u32::MAX)) }
+    /// `on` 안의 글에서만 찾는다.
+    pub fn aim_in(&self, s: Sight, p: [f64; 2], on: &Range<u32>) -> Option<(u32, bool)> {
         if let Some(t) = &self.plain { return Some((t.hit(&self.text, s, p), false)) }
         let y = ((p[1] + s.scroll[1]) / s.zoom) as f32;
         let away = |v: f32, a: f32, b: f32| (a - v).max(v - b).max(0.0);
         let row = self.row(self.pages.partition_point(|p| p.y - GAP / 2.0 <= y).max(1) - 1);
         let (i, q) = row.map(|i| (i, self.inside(i, s, p))).min_by(|a, b| away(a.1[0], 0.0, self.pages[a.0].w).total_cmp(&away(b.1[0], 0.0, self.pages[b.0].w)))?;
         let page = &self.pages[i];
-        let near = page.slices.iter().filter(|s| s.body).flat_map(|s| self.lines(s).map(move |l| (s, l))).min_by(|a, b| {
+        let near = page.slices.iter().filter(|s| s.body).flat_map(|s| self.lines(s).map(move |l| (s, l))).filter(|(_, l)| on.contains(&l.text.start)).min_by(|a, b| {
             let d = |(s, l): &(&Slice, &Line)| away(q[1], s.y + l.y - s.zero(), s.y + l.y - s.zero() + l.h) * 1000.0 + away(q[0], s.x + l.x, s.x + l.x + l.w);
             d(a).total_cmp(&d(b))
         })?;
@@ -161,7 +182,7 @@ impl Doc {
     }
 
     /// 화면 자리를 쪽 안의 자리로 바꾼다.
-    fn inside(&self, i: usize, s: Sight, p: [f64; 2]) -> [f32; 2] {
+    pub fn inside(&self, i: usize, s: Sight, p: [f64; 2]) -> [f32; 2] {
         let o = self.corner(&self.pages[i], s, self.size()[0]);
         [0, 1].map(|k| ((p[k] - o[k]) / s.zoom) as f32)
     }
@@ -376,7 +397,7 @@ pub fn slice(d: &Doc, s: &Slice, [left, top]: [f32; 2], z: f32, t: Theme, (sel, 
                 match color { Some(c) => window.paint_quad(fill(q, rgba(*c))), None => { let _ = window.paint_image(q, at, Default::default(), i.clone(), 0, false); } }
             }
         };
-        if let Some(s) = shots.get(&p.src) { put([p.x, p.y, p.w, p.h], s) }
+        if let Some(s) = shots.get(&p.src) { put([p.x + s.at[0], p.y + s.at[1], s.at[2], s.at[3]], s) }
         if let Some(s) = shots.get(&(p.src | SHARP)) { put(s.at, s) }
     }
     rects(true, window);

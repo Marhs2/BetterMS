@@ -17,7 +17,7 @@ enum Did { Type, Erase }
 /// 글을 고치는 자리
 pub(super) struct Caret {
     /// 붙든 끝과 커서
-    pick: [Pos; 2],
+    pub(super) pick: [Pos; 2],
     /// 커서가 이어지는 줄의 끝에 있다. 다음 줄의 처음과 글에서는 같은 자리다.
     tail: bool,
     /// 위아래로 옮기는 동안 지키는 가로 자리 (배율 1에서)
@@ -37,7 +37,7 @@ pub(super) struct Caret {
 }
 
 /// 쪽을 다시 놓은 다음에 할 일
-pub(super) enum Held { Key(KeyDownEvent), Down(MouseDownEvent), Text(String), Cell(u32) }
+pub(super) enum Held { Key(KeyDownEvent), Down(MouseDownEvent), Text(String), Cell(u32), /** 그만두기 */ Esc }
 
 fn sorted([a, b]: [Pos; 2]) -> [Pos; 2] { [a.min(b), a.max(b)] }
 
@@ -49,7 +49,7 @@ pub(super) fn style_name(s: &str) -> String {
 
 impl View {
     /// 글을 고칠 수 있는 문서
-    pub fn is_word(&self) -> bool { self.pages.as_ref().is_some_and(|d| !d.seats.is_empty()) }
+    pub fn is_word(&self) -> bool { self.is_deck() || self.pages.as_ref().is_some_and(|d| !d.seats.is_empty()) }
     fn can_write(&self) -> bool { self.is_word() && !self.edit.moving }
     pub(super) fn writing(&self) -> bool { self.edit.caret.is_some() }
     fn caret(&self) -> Option<Pos> { self.edit.caret.as_ref().map(|c| c.pick[1]) }
@@ -63,10 +63,11 @@ impl View {
         self.stop_pen(cx);
         match to { Some(p) => { self.set_caret(p, tail, cx); self.show_pick() } None => { self.edit.caret = None; cx.notify() } }
     }
-    fn set_caret(&mut self, pick: [Pos; 2], tail: bool, cx: &mut Context<Self>) {
+    pub(super) fn set_caret(&mut self, pick: [Pos; 2], tail: bool, cx: &mut Context<Self>) {
         let old = self.edit.caret.take();
         let (now, to) = old.as_ref().map_or(([f64::NAN; 3], [f64::NAN; 3]), |c| (c.now, c.to));
         let units = old.and_then(|c| c.units);
+        self.pick_home(pick[1][0]);
         self.edit.caret = Some(Caret { pick, tail, x: None, wear: Value::Null, typed: None, last: None, units, on: true, blink: Task::ready(()), now, to });
         self.wink(cx);
     }
@@ -75,7 +76,8 @@ impl View {
         if self.edit.caret.is_none() { return false }
         self.stop_pen(cx);
         (self.edit.caret, self.text) = (None, [self.text[1]; 2]);
-        self.edit.shapes = Default::default();
+        // 슬라이드에서는 글이 든 도형을 고른 채로 둔다.
+        if !self.is_deck() { self.edit.shapes = Default::default() }
         self.edit.held.clear();
         cx.notify();
         true
@@ -95,7 +97,7 @@ impl View {
         cx.notify();
     }
     /// 문서의 자리를 화면의 글로 옮긴다.
-    fn show_pick(&mut self) {
+    pub(super) fn show_pick(&mut self) {
         let (Some(c), Some(d)) = (&self.edit.caret, &self.pages) else { return };
         if let [Some(a), Some(b)] = c.pick.map(|p| d.byte(p)) { self.text = [a, b] }
     }
@@ -152,7 +154,8 @@ impl View {
     /// 앞이나 뒤 문단의 가까운 끝. 문서의 끝이면 없다.
     fn next_para(&self, para: u32, ahead: bool) -> Option<Pos> {
         let d = self.pages.as_ref()?;
-        let l = d.spots.iter().map(|s| s.para);
+        let on = self.home();
+        let l = d.spots.iter().map(|s| s.para).filter(|p| (on[0]..=on[1]).contains(p));
         let p = if ahead { l.filter(|p| *p > para).min() } else { l.filter(|p| *p < para).max() }?;
         let first = d.seats.iter().filter(|s| s.at[0] == p).map(|s| s.at).min()?;
         Some(if ahead { first } else { d.units(p).last().map_or(first, |u| [p, u.0.end]) })
@@ -165,10 +168,23 @@ impl View {
     pub(super) fn word_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.can_write() { return false }
         let combo = combo(&e.keystroke);
-        let own = self.word_commands(&cx.entity()).into_iter().find(|c| c.own && c.takes(&combo) && (self.writing() || !c.off));
+        // 앞의 일을 마쳐야 할 수 있게 되는 명령도 있다.
+        let late = self.is_deck() && self.edit.stale;
+        let own = self.word_commands(&cx.entity()).into_iter().find(|c| c.own && c.takes(&combo) && (self.writing() || !c.off || late));
         let Some(at) = self.caret() else {
-            // 읽는 동안에는 되돌리기만 받는다. 나머지 키는 보는 데 쓴다.
-            let Some(run) = own.filter(|c| ["되돌리기", "다시 하기"].contains(&&*c.name)).and_then(|c| c.run) else { return false };
+            // 읽는 동안에는 되돌리기만 받는다. 나머지 키는 보는 데 쓴다. 도형을 골랐으면 도형이 받는다.
+            let shapes = !self.edit.picked.l.is_empty();
+            let own = own.filter(|c| ["되돌리기", "다시 하기"].contains(&&*c.name) || self.is_deck());
+            // 창이 받을 단축키는 붙들지 않는다. Esc는 `escape`가 붙든다.
+            let mine = own.is_some() || e.keystroke.key != "escape" && (!ctrl(e.keystroke.modifiers) || matches!(e.keystroke.key.as_str(), "left" | "right" | "up" | "down" | "a" | "c"));
+            if late && mine {
+                cx.stop_propagation();
+                // 미뤄 둔 일이 커서를 놓으면 그 자리에 적을 글이다.
+                let t = e.keystroke.key_char.clone().filter(|t| own.is_none() && !ctrl(e.keystroke.modifiers) && !t.chars().any(char::is_control) && t != " ");
+                self.edit.held.push_back(t.map_or_else(|| Held::Key(e.clone()), Held::Text));
+                return true;
+            }
+            let Some(run) = own.and_then(|c| c.run) else { return shapes && self.shape_key(e, cx) };
             window.defer(cx, move |w, cx| run(w, cx));
             cx.stop_propagation();
             return true;
@@ -178,7 +194,7 @@ impl View {
         // 맥은 ⌘과 화살표로 줄과 문서의 끝에 간다.
         let k = match k { "left" if MAC && m.platform => "home", "right" if MAC && m.platform => "end", "up" if MAC && m.platform => "top", "down" if MAC && m.platform => "bottom", "home" if ctrl(m) => "top", "end" if ctrl(m) => "bottom", k => k };
         let named = matches!(k, "left" | "right" | "up" | "down" | "home" | "end" | "top" | "bottom" | "pageup" | "pagedown" | "backspace" | "delete" | "enter" | "tab");
-        if (matches!(k, "left" | "right") && m.alt && !MAC) || matches!(k, "pageup" | "pagedown") && ctrl(m) || k == "tab" && (ctrl(m) || m.control) { return false }
+        if (matches!(k, "left" | "right") && m.alt && !MAC) || matches!(k, "pageup" | "pagedown") && (ctrl(m) || self.is_deck()) || k == "tab" && (ctrl(m) || m.control) { return false }
         // 나머지는 글자라 입력기가 받는다. 다른 단축키는 창이 받는다.
         if !named && own.is_none() && !(ctrl(m) && matches!(k, "a" | "c")) { return !ctrl(m) || e.keystroke.key_char.is_some() && m.alt }
         cx.stop_propagation();
@@ -211,7 +227,7 @@ impl View {
             }
             "enter" => {
                 let empty = none && self.para_at().is_some_and(|s| !s.list.is_empty()) && self.units(at[0]).is_some_and(|u| u.is_empty());
-                if empty { self.shape(json!({ "list": false }), cx) } else { self.insert_text(if ctrl(m) { "\u{c}" } else if m.shift { "\u{b}" } else { "\n" }, cx) }
+                if empty { self.shape(json!({ "list": false }), cx) } else { self.insert_text(if ctrl(m) && !self.is_deck() { "\u{c}" } else if m.shift { "\u{b}" } else { "\n" }, cx) }
             }
             "tab" => match self.para_at().map(|s| (s.cell, !s.list.is_empty())) {
                 Some((cell, _)) if cell > 0 => self.next_cell(cell, !m.shift, cx),
@@ -226,7 +242,7 @@ impl View {
         }
         true
     }
-    fn hold(&mut self, h: Held, cx: &mut Context<Self>) {
+    pub(super) fn hold(&mut self, h: Held, cx: &mut Context<Self>) {
         // 그 사이에 적은 글이 차례를 지키게 먼저 넣는다.
         if self.edit.caret.as_ref().is_some_and(|c| c.typed.is_none()) {
             let t = self.edit.pen.update(cx, |p, _| p.take());
@@ -243,7 +259,7 @@ impl View {
             // 빼고 나서 하므로 다시 미루면 맨 앞으로 돌려놓는다.
             let mut rest = std::mem::take(&mut self.edit.held);
             let Some(h) = rest.pop_front() else { return };
-            match h { Held::Key(e) => { self.word_key(&e, window, cx); } Held::Down(e) => { self.down(&e, window, cx); self.drag = Drag::None } Held::Text(t) => self.add(t, false, cx), Held::Cell(n) => self.pick_cell(n, cx) }
+            match h { Held::Key(e) => if !self.word_key(&e, window, cx) && !self.writing() { if let Some(d) = self.pages.clone() { self.page_key(&d, &e, cx) } } Held::Down(e) => { self.down(&e, window, cx); (self.drag, self.edit.pull) = (Drag::None, None) } Held::Text(t) => self.add(t, false, cx), Held::Esc => { let _ = self.leave_caret(cx) || self.drop_picks(cx); } Held::Cell(n) => self.pick_cell(n, cx) }
             self.edit.held.append(&mut rest);
             self.loosen(window, cx);
         }
@@ -255,10 +271,12 @@ impl View {
 
     fn at_start(&self, [p, o]: Pos) -> bool { self.units(p).is_some_and(|u| u.first().is_none_or(|u| u.0.start >= o)) }
     /// 문서의 처음이나 끝
-    fn edge(&self, end: bool) -> Option<Pos> {
+    pub(super) fn edge(&self, end: bool) -> Option<Pos> {
         let d = self.pages.as_ref()?;
-        if !end { return d.seats.iter().map(|s| s.at).min() }
-        let p = d.spots.iter().map(|s| s.para).max()?;
+        let on = self.home();
+        let inside = |p: u32| (on[0]..=on[1]).contains(&p);
+        if !end { return d.seats.iter().map(|s| s.at).filter(|a| inside(a[0])).min() }
+        let p = d.spots.iter().map(|s| s.para).filter(|p| inside(*p)).max()?;
         d.units(p).last().map(|u| [p, u.0.end]).or_else(|| d.seats.iter().filter(|s| s.at[0] == p).map(|s| s.at).min())
     }
     fn line_edge(&mut self, end: bool, more: bool, cx: &mut Context<Self>) {
@@ -276,9 +294,10 @@ impl View {
         let keep = c.x.unwrap_or((x + s.scroll[0]) / s.zoom);
         let (x, row, by) = (keep * s.zoom - s.scroll[0], d.row_text(self.text[1], c.tail), if down { 1.0 } else { -1.0 });
         let from = (if down { b } else { a }) + by * far.map_or(1.0, |f| f - (b - a));
+        let on = self.home_text();
         // 문단 사이와 쪽 사이의 빈 곳을 건너뛴다.
         let to = (0..600).map(|i| from + by * i as f64 * 4.0 * s.zoom).find_map(|y| {
-            let (at, tail) = d.aim(s, [x, y])?;
+            let (at, tail) = d.aim_in(s, [x, y], &on)?;
             let [_, a2, b2] = d.caret(s, at, tail)?;
             (d.row_text(at, tail) != row && if down { b2 > b + 1.0 } else { a2 < a - 1.0 }).then_some((at, tail))
         });
@@ -290,7 +309,8 @@ impl View {
     fn next_cell(&mut self, cell: u32, ahead: bool, cx: &mut Context<Self>) {
         let Some(d) = self.pages.clone() else { return };
         // 칸 안의 표에서는 바깥 칸으로 나가지 않는다.
-        let l: Vec<&Spot> = d.spots.iter().collect();
+        let on = self.home();
+        let l: Vec<&Spot> = d.spots.iter().filter(|s| (on[0]..=on[1]).contains(&s.para)).collect();
         let Some(i) = l.iter().position(|s| Some(s.para) == self.caret().map(|c| c[0])) else { return };
         let to = if ahead { l[i..].iter().find(|s| s.cell != cell) } else { l[..i].iter().rev().find(|s| s.cell != cell) }.filter(|s| s.cell > 0);
         match to {
@@ -316,9 +336,10 @@ impl View {
     // ── 고치기 ──
 
     /// 엔진에게 고치게 한다. 고치지 못했으면 까닭을 알리고 거짓을 준다.
-    fn write(&mut self, path: &str, mut body: Value, cx: &mut Context<Self>) -> bool {
+    pub(super) fn write(&mut self, path: &str, mut body: Value, cx: &mut Context<Self>) -> bool {
         let Some(id) = self.pages.as_ref().map(|d| d.id).filter(|_| self.can_write()) else { return false };
         body["id"] = json!(id);
+        let kept = self.edit.caret.is_none() && (body["look"].is_object() || body["para"].is_object());
         let v: Value = match sheet::ask(path, body).and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string())) { Ok(v) => v, Err(e) => { cx.emit(note(e)); return false } };
         self.pin_tab(cx);
         self.edit.real = v["dirty"] == true;
@@ -328,8 +349,9 @@ impl View {
         if let Ok(p) = serde_json::from_value::<[Pos; 2]>(v["at"].clone()) {
             // 고른 방향은 그대로 둔다.
             let back = self.edit.caret.as_ref().is_some_and(|c| c.pick[0] > c.pick[1]);
-            self.set_caret(if back { [p[1], p[0]] } else { p }, false, cx);
-        }
+            // 도형을 골라 그 글을 모두 고쳤으면 도형을 고른 채로 둔다.
+            if !kept { self.set_caret(if back { [p[1], p[0]] } else { p }, false, cx) }
+        } else if v["at"].is_object() { self.landed_shapes(&v["at"], cx) }
         self.edit.follow = true;
         self.relay(cx);
         true
@@ -392,21 +414,25 @@ impl View {
         c.typed = open.then(|| [[end[0], end[1].saturating_sub(text.chars().count() as u32)], end]);
         if open { c.wear = wear }
     }
-    fn copy_text(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn copy_text(&mut self, cx: &mut Context<Self>) {
+        if self.edit.caret.is_none() && !self.edit.picked.l.is_empty() { return self.copy_shapes(cx) }
         let ([a, b], Some(d)) = (self.picked_text(), &self.pages) else { return };
         // shortcut: 글만 옮긴다. 서식까지 붙이려면 엔진이 조각을 내주어야 한다.
         if a < b { cx.write_to_clipboard(ClipboardItem::new_string(d.copy(a, b))) }
     }
     fn cut_text(&mut self, cx: &mut Context<Self>) {
+        if self.edit.caret.is_none() && !self.edit.picked.l.is_empty() { self.copy_shapes(cx); self.shapes(json!({ "do": "del" }), cx); return }
         let Some(at) = self.edit.caret.as_ref().map(|c| sorted(c.pick)).filter(|p| p[0] < p[1]) else { return };
         self.copy_text(cx);
         self.erase(at, false, cx);
     }
     fn paste_text(&mut self, cx: &mut Context<Self>) {
+        if self.is_deck() && self.paste_shapes(cx) { return }
         let Some(t) = cx.read_from_clipboard().and_then(|c| c.text()).filter(|t| !t.is_empty()) else { return cx.emit(note("붙여 넣을 글이 없습니다")) };
+        if !self.writing() { return cx.emit(note("글을 붙여 넣을 곳을 먼저 눌러 주세요")) }
         self.insert_text(&t.replace("\r\n", "\n").replace('\r', "\n"), cx);
     }
-    fn undo_word(&mut self, again: bool, cx: &mut Context<Self>) {
+    pub(super) fn undo_word(&mut self, again: bool, cx: &mut Context<Self>) {
         self.stop_pen(cx);
         self.write("/api/undo", json!({ "again": again }), cx);
     }
@@ -415,7 +441,7 @@ impl View {
 
     /// 고른 글이나, 고른 것이 없으면 다음에 적을 글의 서식. 섞여 있으면 켜진 것으로 치지 않는다.
     pub(super) fn wears(&self) -> Wear {
-        let [a, b] = self.picked_text();
+        let [a, b] = if self.writing() || !self.is_deck() { self.picked_text() } else { self.shape_text().map_or([0; 2], |r| [r.start, r.end]) };
         let l = self.pages.as_ref().map_or(vec![], |d| d.worn(a, b));
         let Some(first) = l.first() else { return Wear { font: String::new(), size: 10.0, bold: false, italic: false, under: false, strike: false, color: 0xff, back: 0, up: 0 } };
         let mut w = Wear { bold: l.iter().all(|w| w.bold), italic: l.iter().all(|w| w.italic), under: l.iter().all(|w| w.under), strike: l.iter().all(|w| w.strike), ..(*first).clone() };
@@ -430,6 +456,7 @@ impl View {
     }
     pub(super) fn dress_text(&mut self, look: Value, cx: &mut Context<Self>) {
         self.stop_pen(cx);
+        if self.edit.caret.is_none() && self.each_shape("look", &look, cx) { return }
         let Some(c) = &mut self.edit.caret else { return cx.emit(note("서식을 바꿀 글을 먼저 골라 주세요")) };
         let at = sorted(c.pick);
         if at[0] < at[1] { self.write("/api/edit", json!({ "at": at, "look": look }), cx); return }
@@ -439,29 +466,33 @@ impl View {
     }
     pub(super) fn shape(&mut self, para: Value, cx: &mut Context<Self>) {
         self.stop_pen(cx);
+        if self.edit.caret.is_none() && self.each_shape("para", &para, cx) { return }
         let Some(at) = self.edit.caret.as_ref().map(|c| sorted(c.pick)) else { return cx.emit(note("모양을 바꿀 문단을 먼저 눌러 주세요")) };
         self.write("/api/edit", json!({ "at": at, "para": para }), cx);
     }
     pub(super) fn table(&mut self, ask: Value, cx: &mut Context<Self>) {
+        if self.is_deck() && ask["do"] == "new" { return self.add_table(ask, cx) }
         self.stop_pen(cx);
         let Some(at) = self.edit.caret.as_ref().map(|c| sorted(c.pick)) else { return cx.emit(note("표를 넣을 곳을 먼저 눌러 주세요")) };
         self.write("/api/edit", json!({ "at": at, "table": ask }), cx);
     }
     /// 커서가 놓인 문단
-    pub(super) fn shaped(&self) -> Spot { self.para_at().cloned().unwrap_or(Spot { para: 0, style: String::new(), list: String::new(), align: "left".into(), cell: 0 }) }
+    pub(super) fn shaped(&self) -> Spot { self.para_at().or_else(|| self.first_para()).cloned().unwrap_or(Spot { para: 0, style: String::new(), list: String::new(), align: "left".into(), cell: 0 }) }
 
     pub(super) fn word_commands(&self, me: &Entity<View>) -> Vec<Cmd> {
         if !self.is_word() { return vec![] }
-        let (w, p, on) = (self.wears(), self.shaped(), self.writing());
+        let deck = self.is_deck();
+        let (w, p, held) = (self.wears(), self.shaped(), !self.writing() && !self.edit.picked.l.is_empty());
+        let on = self.writing() || held && self.shape_text().is_some();
         let redo = if MAC { "Ctrl+Shift+Z Ctrl+Y" } else { "Ctrl+Y Ctrl+Shift+Z" };
         let look = |name: &'static str, key: &'static str, v: Value| Cmd::new(name, key, act(me, move |s, _, cx| s.dress_text(v.clone(), cx))).of("서식").off(!on);
         let para = |name: &str, key: &'static str, v: Value| Cmd::new(name.to_string(), key, act(me, move |s, _, cx| s.shape(v.clone(), cx))).of("문단").off(!on);
-        let some = self.text[0] != self.text[1];
+        let some = held || self.writing() && self.text[0] != self.text[1];
         let mut l = vec![
             Cmd::new("되돌리기", "Ctrl+Z", act(me, |s, _, cx| s.undo_word(false, cx))).of("고치기").off(self.edit.steps[0] == 0),
             Cmd::new("다시 하기", redo, act(me, |s, _, cx| s.undo_word(true, cx))).of("고치기").off(self.edit.steps[1] == 0),
-            Cmd::new("잘라내기", "Ctrl+X", act(me, |s, _, cx| s.cut_text(cx))).of("고치기").off(!on || !some),
-            Cmd::new("붙여넣기", "Ctrl+V", act(me, |s, _, cx| s.paste_text(cx))).of("고치기").off(!on),
+            Cmd::new("잘라내기", "Ctrl+X", act(me, |s, _, cx| s.cut_text(cx))).of("고치기").off(!some),
+            Cmd::new("붙여넣기", "Ctrl+V", act(me, |s, _, cx| s.paste_text(cx))).of("고치기").off(!on && !deck),
             Cmd::new("쪽 나누기", "", act(me, |s, _, cx| s.insert_text("\u{c}", cx))).of("고치기").off(!on),
             look("굵게", "Ctrl+B", json!({ "b": !w.bold })).on(w.bold), look("기울임꼴", "Ctrl+I", json!({ "i": !w.italic })).on(w.italic), look("밑줄", "Ctrl+U", json!({ "u": !w.under })).on(w.under), look("취소선", "", json!({ "strike": !w.strike })).on(w.strike),
             look("위 첨자", "", json!({ "up": if w.up == 1 { "" } else { "super" } })).on(w.up == 1), look("아래 첨자", "", json!({ "up": if w.up == -1 { "" } else { "sub" } })).on(w.up == -1),
@@ -471,8 +502,8 @@ impl View {
             para("글머리 기호", "Ctrl+Shift+L", if p.list == "bullet" { json!({ "list": false }) } else { json!({ "list": "bullet" }) }).on(p.list == "bullet"), para("번호 매기기", "", if p.list == "number" { json!({ "list": false }) } else { json!({ "list": "number" }) }).on(p.list == "number"),
             para("들여쓰기", "", json!({ "indent": 1 })), para("내어쓰기", "", json!({ "indent": -1 })),
         ];
-        l.extend(self.styles(me));
-        if p.cell > 0 { l.extend(self.table_commands(me)) }
+        if deck { l.retain(|c| *c.name != *"쪽 나누기"); l.extend(self.slide_commands(me)) } else { l.extend(self.styles(me)) }
+        if p.cell > 0 && self.writing() { l.extend(self.table_commands(me)) }
         l.push(Cmd::new("서식 도구 줄", "", Rc::new(|_, cx| crate::prefs::change(cx, |p| p.tools = !p.tools))).of("서식").on(self.tools));
         for c in &mut l { c.own = !c.key.is_empty() }
         l.extend(self.save_commands(me));
@@ -486,12 +517,13 @@ impl View {
         for s in self.pages.iter().flat_map(|d| &d.spots) { if l.len() < 20 && !l.iter().any(|k| same(&k.0, &s.style)) { l.push((s.style.clone(), "")) } }
         l.into_iter().map(|(n, key)| { let v = json!({ "style": n }); Cmd::new(style_name(&n), key, act(me, move |s, _, cx| s.shape(v.clone(), cx))).of("스타일").on(same(&n, &now)).off(!self.writing()) }).collect()
     }
-    fn table_commands(&self, me: &Entity<View>) -> Vec<Cmd> {
+    pub(super) fn table_commands(&self, me: &Entity<View>) -> Vec<Cmd> {
         [("위에 행 넣기", "row-above"), ("아래에 행 넣기", "row-below"), ("왼쪽에 열 넣기", "col-left"), ("오른쪽에 열 넣기", "col-right"), ("행 삭제", "row-del"), ("열 삭제", "col-del"), ("표 삭제", "del")].map(|(n, k)| Cmd::new(n, "", act(me, move |s, _, cx| s.table(json!({ "do": k }), cx))).of("표")).into()
     }
     /// 오른쪽으로 누르면 뜨는 것
     pub(super) fn word_menu(&mut self, p: [f64; 2], cx: &mut Context<Self>) -> Vec<Cmd> {
         let Some(d) = self.pages.clone() else { return vec![] };
+        if self.is_deck() { return self.slide_menu(&d, p, cx) }
         let [a, b] = self.picked_text();
         // 고르지 않은 곳을 누르면 커서를 그리로 옮긴다.
         if let Some((at, tail)) = d.aim(self.sight(), p).filter(|(at, _)| !(a..b).contains(at) && !self.edit.stale) { self.text = [at, at]; self.aimed(tail, cx) }
@@ -525,7 +557,7 @@ impl View {
     }
     fn relaid(&mut self, d: Doc, cx: &mut Context<Self>) {
         // 그림은 번호로 찾으므로, 바뀌었으면 그려 둔 것을 버린다.
-        self.edit.repic |= self.pages.as_ref().is_none_or(|o| o.pics != d.pics);
+        if let Some(old) = self.pages.clone().filter(|o| o.pics != d.pics) { self.edit.repic.get_or_insert(old); }
         let n = d.text.len() as u32;
         self.pages = Some(Arc::new(d));
         if self.text.iter().any(|t| *t > n || !self.pages.as_ref().unwrap().text.is_char_boundary(*t as usize)) { self.text = [0; 2] }
@@ -535,6 +567,7 @@ impl View {
         self.show_pick();
         if !self.edit.stale {
             if let Some(c) = &mut self.edit.caret { c.units = None }
+            self.laid_shapes(cx);
             if std::mem::take(&mut self.edit.follow) { self.follow_caret() }
         }
         cx.notify();
@@ -542,30 +575,31 @@ impl View {
 
     /// 글 위에 얹는 것: 커서와, 글자를 치면 바로 받을 보이지 않는 입력칸. 입력기의 후보 창도 이 자리에 뜬다.
     pub(super) fn word_box(&mut self, d: &Doc, window: &mut Window, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
-        if std::mem::take(&mut self.edit.repic) { self.clear_shots(|_| false, window) }
+        if let Some(old) = self.edit.repic.take() { paper::reshoot(&old, d, &self.shots, window); paper::reshoot(&old, d, &self.read.thumbs, window) }
         if !self.edit.held.is_empty() && !self.edit.stale { self.loosen(window, cx) }
         let (s, t, alone) = (self.sight(), self.theme(), self.text[0] == self.text[1]);
-        let Some(c) = &mut self.edit.caret else { return vec![] };
-        let Some([x, a, b]) = d.caret(s, self.text[1], c.tail) else { return vec![self.edit.pen.clone().into_any_element()] };
+        let mut l = self.slide_box(d, window, cx);
+        let Some(c) = &mut self.edit.caret else { return l };
+        let Some([x, a, b]) = d.caret(s, self.text[1], c.tail) else { l.push(self.edit.pen.clone().into_any_element()); return l };
         let to = [(x + s.scroll[0]) / s.zoom, (a + s.scroll[1]) / s.zoom, (b + s.scroll[1]) / s.zoom];
         if to != c.to { c.to = to; if !c.now[0].is_nan() { window.request_animation_frame() } }
         let left = if c.now[0].is_nan() || (c.now[2] - to[2]).abs() > 2.0 { x } else { c.now[0] * s.zoom - s.scroll[0] };
         let show = c.on && alone && self.focus.is_focused(window) && window.is_window_active();
         let place = |x: f64, w: f64| div().absolute().left(px(x as f32)).top(px(a as f32)).w(px(w as f32)).h(px((b - a).max(4.0) as f32));
         self.edit.pen.update(cx, |p, _| p.quiet = true);
-        let mut l = vec![place(x, 2.0).child(self.edit.pen.clone()).into_any_element()];
+        l.push(place(x, 2.0).child(self.edit.pen.clone()).into_any_element());
         if show { l.push(place(left - 0.75, (1.5 * s.zoom).clamp(1.5, 3.0)).bg(rgba(t.tone.lift(0x000000ff))).into_any_element()) }
         l
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::view) mod tests {
     use super::*;
     use gpui::{TestAppContext, VisualTestContext};
 
     /// 견본을 임시 폴더에 베껴 연다.
-    fn open<'a>(tag: &str, file: &str, cx: &'a mut TestAppContext) -> (Entity<View>, String, &'a mut VisualTestContext) {
+    pub(in crate::view) fn open<'a>(tag: &str, file: &str, cx: &'a mut TestAppContext) -> (Entity<View>, String, &'a mut VisualTestContext) {
         let dir = std::env::temp_dir().join(format!("betterms-word-{}-{tag}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(file).to_string_lossy().into_owned();
@@ -577,11 +611,11 @@ mod tests {
         v.update_in(cx, |v, w, cx| { assert!(v.is_word(), "{:?}", v.fail.as_ref().map(|f| f.text.clone())); v.focus.focus(w, cx) });
         (v, path, cx)
     }
-    fn keys(cx: &mut VisualTestContext, k: &str) { cx.simulate_keystrokes(&if MAC { k.replace("ctrl", "cmd") } else { k.into() }); cx.run_until_parked() }
-    fn put(v: &Entity<View>, at: Pos, cx: &mut VisualTestContext) { v.update_in(cx, |v, w, cx| { v.set_caret([at, at], false, cx); v.show_pick(); v.focus.focus(w, cx) }); cx.run_until_parked() }
-    fn line(v: &Entity<View>, p: u32, cx: &mut VisualTestContext) -> String { v.read_with(cx, |v, _| v.pages.as_ref().unwrap().units(p).iter().map(|u| u.1).collect()) }
+    pub(in crate::view) fn keys(cx: &mut VisualTestContext, k: &str) { cx.simulate_keystrokes(&if MAC { k.replace("ctrl", "cmd") } else { k.into() }); cx.run_until_parked() }
+    pub(in crate::view) fn put(v: &Entity<View>, at: Pos, cx: &mut VisualTestContext) { v.update_in(cx, |v, w, cx| { v.set_caret([at, at], false, cx); v.show_pick(); v.focus.focus(w, cx) }); cx.run_until_parked() }
+    pub(in crate::view) fn line(v: &Entity<View>, p: u32, cx: &mut VisualTestContext) -> String { v.read_with(cx, |v, _| v.pages.as_ref().unwrap().units(p).iter().map(|u| u.1).collect()) }
     /// 글이 가장 긴, 표 밖의 문단
-    fn long(v: &Entity<View>, cx: &mut VisualTestContext) -> u32 { v.read_with(cx, |v, _| { let d = v.pages.as_ref().unwrap(); d.spots.iter().filter(|s| s.cell == 0).max_by_key(|s| d.units(s.para).len()).unwrap().para }) }
+    pub(in crate::view) fn long(v: &Entity<View>, cx: &mut VisualTestContext) -> u32 { v.read_with(cx, |v, _| { let d = v.pages.as_ref().unwrap(); d.spots.iter().filter(|s| s.cell == 0).max_by_key(|s| d.units(s.para).len()).unwrap().para }) }
 
     #[gpui::test]
     fn places_match(cx: &mut TestAppContext) {
@@ -669,6 +703,13 @@ mod tests {
         }
         assert_eq!(line(&v, p, cx), format!("한글{was}"));
         keys(cx, "ctrl-z");
+        assert_eq!(line(&v, p, cx), was);
+        // 쪽을 다시 놓기 전에 Esc를 눌러도 친 글은 남는다.
+        put(&v, [p, 0], cx);
+        for k in ["a", "left", "b", "c", "escape"] { let k = gpui::Keystroke::parse(k).unwrap(); cx.update(|w, cx| w.dispatch_keystroke(k, cx)); }
+        cx.run_until_parked();
+        assert_eq!((line(&v, p, cx), v.read_with(cx, |v, _| v.writing())), (format!("bca{was}"), false));
+        for _ in 0..3 { keys(cx, "ctrl-z") }
         assert_eq!(line(&v, p, cx), was);
         // 조합하다가 화살표를 누르면 거기까지 남는다.
         put(&v, [p, 0], cx);

@@ -178,6 +178,7 @@ impl View {
             d.talk.get(i)?.hot.iter().enumerate().rev().find(|(_, (_, r, _))| (r[0]..r[2]).contains(&q[0]) && (r[1]..r[3]).contains(&q[1])).map(|(k, h)| { let n = u32::MAX - (i * 1000 + k) as u32; (n..n, h.2.clone()) })
         })
     }
+    pub(super) fn goal_at(&self, d: &Doc, p: [f64; 2]) -> Option<Goal> { self.link(d, p).map(|l| l.1) }
     fn follow_goal(&mut self, d: &Doc, g: &Goal, cx: &mut Context<Self>) {
         let y = match g {
             Goal::App => return crate::os::launch(&self.path, cx),
@@ -197,7 +198,7 @@ impl View {
     /// 누른 자리에서 그대로 뗐다.
     pub(super) fn tap(&mut self, p: [f64; 2], cx: &mut Context<Self>) {
         let Some(d) = self.leaf().cloned() else { return };
-        if let Some((_, g)) = self.link(&d, p) { self.leave_caret(cx); return self.follow_goal(&d, &g, cx) }
+        if let Some((_, g)) = self.link(&d, p) { self.leave_caret(cx); if !matches!(g, Goal::Play(_) | Goal::App) { self.drop_picks(cx); } return self.follow_goal(&d, &g, cx) }
         let memo = self.read.way.marks.then(|| d.under(self.sight(), p)).flatten().and_then(|at| d.pinned(at).find_map(|p| match p.1 { Pin::Memo(m) => Some(m), _ => None }));
         if memo.is_some() { (self.read.memo, self.read.shut) = (memo, false); cx.notify() }
     }
@@ -206,6 +207,7 @@ impl View {
         let inside = p[0] >= 0.0 && p[1] >= 0.0 && p[0] < room[0] && p[1] < room[1];
         let link = inside.then(|| self.link(&d, p)).flatten();
         let cursor = if link.is_some() { Some(CursorStyle::PointingHand) } else { (inside && d.under(self.sight(), p).is_some()).then_some(CursorStyle::IBeam) };
+        let cursor = self.shape_cursor(&d, p).filter(|_| inside).unwrap_or(cursor);
         let on = link.as_ref().and_then(|(r, g)| Some((r.clone(), match g {
             Goal::Url(u) => u.chars().take(300).collect::<String>() + &if self.writing() { keys("\nCtrl+클릭으로 열기") } else { String::new() },
             Goal::Id(i) => d.pins.iter().find(|p| matches!(&p.1, Pin::Note(k) if k == i)).map(|p| d.copy(p.0.start, p.0.end).trim().chars().take(600).collect())?,
@@ -396,10 +398,12 @@ impl View {
                 let tall = d.pages.iter().map(|p| p.h / p.w).fold(0.0, f32::max).min(3.0) * wide;
                 let on = d.at(here);
                 now = Some(on);
-                let key = Arc::as_ptr(&d) as usize;
+                let key = d.pages.len();
                 if self.read.roll.as_ref().is_none_or(|r| (r.1, r.2) != (key, wide)) {
                     let l = ListState::new(0, ListAlignment::Top, px(300.0));
                     l.reset_with_uniform_height(d.pages.len(), px(tall + 14.0));
+                    // 슬라이드를 넣고 빼도 보던 곳에 머문다.
+                    if let Some(old) = &self.read.roll { l.scroll_to(old.0.logical_scroll_top()) }
                     (self.read.roll, self.read.now) = (Some((l, key, wide)), None);
                 }
                 let roll = self.read.roll.as_ref().unwrap().0.clone();
@@ -420,7 +424,8 @@ impl View {
                         .child(div().w(px(26.0)).text_right().text_size(px(12.0)).text_color(rgba(if cur { t.mark } else { t.ink2 })).when(cur, |d| d.font_weight(FontWeight::BOLD)).child((i + 1).to_string()))
                         .child(div().child(div().w(px(p.w * z + 4.0)).h(px(p.h * z + 4.0)).p(px(1.0)).rounded(px(3.0)).border_1().border_color(rgba(if cur { t.mark } else { t.line })).bg(rgba(t.tone.paper())).when(cur, |d| d.shadow_md()).child(div().size_full().when(hidden, |d| d.opacity(0.4)).child(draw.size_full())))
                             .children((!what.is_empty()).then(|| div().mt(px(2.0)).text_size(px(12.0)).text_color(rgba(t.ink2)).child(what))))
-                        .when(d.deck, |e| e.on_mouse_down(MouseButton::Right, cx.listener(move |s, e: &MouseDownEvent, _, cx| { let l = s.deck_menu(&cx.entity(), Some(i)); cx.emit(Say::List(e.position, l)) })))
+                        .when(d.deck, |e| e.on_mouse_down(MouseButton::Right, cx.listener(move |s, e: &MouseDownEvent, _, cx| { let mut l = s.thumb_menu(&cx.entity(), i); l.extend(s.deck_menu(&cx.entity(), Some(i))); cx.emit(Say::List(e.position, l)) })))
+                        .when(s.is_deck(), |e| e.on_drag(slide::Lift(i), move |_, _, _, cx| cx.new(|_| crate::Tip(format!("슬라이드 {}", i + 1).into(), t))).drag_over::<slide::Lift>(move |s, _, _, _| s.bg(rgba(t.pick))).on_drop(cx.listener(move |s, l: &slide::Lift, _, cx| s.move_slide(l.0, i, cx))))
                         .on_click(cx.listener(move |s, _, _, cx| s.jump(i, cx)))).into_any_element()
                 })).size_full())
             }
@@ -440,14 +445,14 @@ impl View {
                 let (mut l, area) = (self.read.thumbs.borrow_mut(), [0.0, 0.0, w, h]);
                 let shot = l.entry(k).or_insert(Shot { scale: 0.0, area, at: area, image: None, frame: 0, parts: vec![], job: Task::ready(()) });
                 if shot.scale == scale || w < 0.5 || h < 0.5 { continue }
-                shot.scale = scale;
+                (shot.scale, shot.area) = (scale, area);
                 let (d, svg, tone) = (d.clone(), cx.svg_renderer(), self.theme().tone);
                 let n = [w, h].map(|n| gpui::DevicePixels((n * scale).round().clamp(1.0, 1024.0) as i32));
                 let work = cx.background_spawn(async move { shoot(&d, k, area, n, scale, tone, &svg) });
                 shot.job = cx.spawn_in(window, async move |me, cx| {
                     let image = work.await;
                     let _ = me.update_in(cx, |s, window, cx| {
-                        if let (Some(t), Some((image, parts))) = (s.read.thumbs.borrow_mut().get_mut(&k), image) { t.parts = parts; if let Some(old) = t.image.replace(image) { let _ = window.drop_image(old); } }
+                        if let (Some(t), Some((image, parts))) = (s.read.thumbs.borrow_mut().get_mut(&k), image) { (t.at, t.parts) = (t.area, parts); if let Some(old) = t.image.replace(image) { let _ = window.drop_image(old); } }
                         cx.notify();
                     });
                 });

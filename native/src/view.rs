@@ -6,6 +6,7 @@ mod hunt;
 mod notes;
 mod player;
 mod read;
+mod slide;
 pub mod show;
 mod tabs;
 mod tools;
@@ -29,7 +30,7 @@ use std::time::{Duration, Instant};
 
 /// 끌고 있는 것
 #[derive(Clone, Copy, PartialEq)]
-enum Drag { None, Cells, Cols, Rows, Text, Bar(usize, f64), /** 머리글의 선: 가로 0 세로 1, 번호, 지금 자리 */ Size(usize, u32, f64), /** 그림을 잡은 자리와 그때 밀려 있던 만큼 */ Pan([f64; 2], [f64; 2]), /** 옆 목록의 폭. 목록의 왼쪽 끝 */ Side(f32), /** 노트의 높이. 노트의 아래 끝 */ Notes(f32), /** 수식에 넣을 자리 */ Aim }
+enum Drag { None, Cells, Cols, Rows, Text, Bar(usize, f64), /** 머리글의 선: 가로 0 세로 1, 번호, 지금 자리 */ Size(usize, u32, f64), /** 그림을 잡은 자리와 그때 밀려 있던 만큼 */ Pan([f64; 2], [f64; 2]), /** 옆 목록의 폭. 목록의 왼쪽 끝 */ Side(f32), /** 노트의 높이. 노트의 아래 끝 */ Notes(f32), /** 수식에 넣을 자리 */ Aim, /** 슬라이드의 도형 */ Shape }
 
 /// 통째로 그리는 PDF 쪽의 긴 변(점)
 const BIG: f32 = 3000.0;
@@ -74,7 +75,11 @@ fn read(path: &str, pass: Option<String>, tab: &str, ask: &Ask, csv: &[String; 2
 
 /// 엔진이 쥔 문서의 지금 모습. 저장하지 않은 것까지 담는다.
 fn now(open: Arc<sheet::Open>, maker: Maker) -> Result<Doc, String> {
-    let mut d = maker.open(sheet::ask("/api/pages", serde_json::json!({ "id": open.0 }))?)?;
+    #[derive(serde::Deserialize)]
+    struct Head { kind: String }
+    let body = sheet::ask("/api/pages", serde_json::json!({ "id": open.0 }))?;
+    let h: Head = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
+    let mut d = if h.kind == "pptx" { maker.slides(body) } else { maker.open(body) }?;
     d.open = Some(open);
     Ok(d)
 }
@@ -697,7 +702,8 @@ impl View {
         }
         if let Some(d) = self.pages.clone() {
             // 쪽을 다시 놓는 중이면 누른 자리를 알 수 없다.
-            if self.writing() && self.edit.stale { return self.edit.held.push_back(word::Held::Down(e.clone())) }
+            if (self.writing() || self.is_deck()) && self.edit.stale { return self.edit.held.push_back(word::Held::Down(e.clone())) }
+            if self.is_deck() { self.deck_down(&d, e, p, cx); return cx.notify() }
             // 글을 고치는 동안에는 링크도 글이다.
             self.book.press = (e.click_count == 1 && !e.modifiers.shift && (!self.writing() || ctrl(e.modifiers))).then_some(p);
             let Some((at, tail)) = d.aim(self.sight(), p) else { return };
@@ -746,6 +752,7 @@ impl View {
         if let Drag::Size(axis, i, _) = self.drag { self.drag = Drag::Size(axis, i, p[axis]); return cx.notify() }
         if let Drag::Side(left) = self.drag { self.drag_side(left, p[0]); return cx.notify() }
         if let Drag::Notes(bottom) = self.drag { self.drag_notes(bottom, p[1]); return cx.notify() }
+        if self.drag == Drag::Shape { return self.pull_shapes(p, cx) }
         if let Drag::Pan(from, at) = self.drag {
             self.scroll_to([0, 1].map(|i| at[i] - p[i] + from[i]));
             self.scroll = self.goal;
@@ -754,7 +761,7 @@ impl View {
         let q = [p[0].clamp(0.0, room[0]), p[1].clamp(0.0, room[1])];
         if let Some(d) = self.pages.clone() {
             if self.writing() && self.edit.stale { return }
-            if let Some((at, tail)) = d.aim(self.sight(), q) { self.text[1] = at; self.aimed(tail, cx) }
+            if let Some((at, tail)) = d.aim_in(self.sight(), q, &self.home_text()) { self.text[1] = at; self.aimed(tail, cx) }
             self.scroll_to([self.goal[0], self.goal[1] + p[1] - q[1]]);
             return cx.notify();
         }
@@ -1279,12 +1286,14 @@ impl Render for View {
         let root = div().id("view").size_full().flex().flex_col()
             .on_key_down(cx.listener(Self::key))
             .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, _, cx| {
+                s.edit.shift = e.modifiers.shift;
                 if s.drag != Drag::None && e.pressed_button == Some(MouseButton::Left) { s.moved(s.local(e.position), cx) } else { s.hover(s.local(e.position), cx) }
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|s, e: &gpui::MouseUpEvent, w, cx| {
                 let p = s.local(e.position);
                 s.drop_side(cx);
                 s.drop_notes(cx);
+                s.drop_shapes(cx);
                 if let Drag::Size(axis, i, at) = std::mem::replace(&mut s.drag, Drag::None) { s.sized(axis, i, at, cx) }
                 s.click(p, w, cx);
                 cx.notify();
