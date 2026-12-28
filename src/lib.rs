@@ -27,6 +27,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, RwLockReadGuard};
 use std::time::UNIX_EPOCH;
 
+pub use xlsx::{cramped, tall};
+
 /// 칸을 고칠 때 보일 글. 그대로 다시 넣으면 같은 값이 된다. `raw`는 시트가 준 글이고, `plain`이면 수식이나 수가 아니다.
 pub fn entry(raw: &str, plain: bool) -> Cow<'_, str> {
     if !plain {

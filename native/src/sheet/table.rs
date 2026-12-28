@@ -306,6 +306,16 @@ impl Sheet {
     /// 파일의 행 r이 숨었으면 그다음에 보이는 줄
     pub fn near(&self, r: u32) -> u32 { (r..=self.ends[0].max(r)).find_map(|r| self.shown(r)).unwrap_or(self.used[0]) }
 
+    /// 파일의 행 r에서 `y`만큼 내려간 자리: (행, 행 안의 자리). 파일에 숨은 행은 높이가 없다.
+    pub fn below(&self, mut r: u32, mut y: f64) -> (u32, f64) {
+        loop {
+            let h = if self.rows_off.contains(&r) { 0.0 } else { self.high.size(r) };
+            if y < h || r + 1 >= 1 << 20 { return (r, y) }
+            y -= h;
+            r += 1;
+        }
+    }
+
     // ── 크기와 숨기기 ──
 
     pub fn size_col(&mut self, new: impl IntoIterator<Item = (u32, f64)>) { self.cols.set(new) }

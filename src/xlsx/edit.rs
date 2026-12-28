@@ -6,10 +6,12 @@ use crate::raw::{attr, linked, plain, tag, with_attr, Tag, ODD};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write as _};
 
+mod figure;
 mod lines;
 mod look;
 mod table;
 mod tabs;
+pub(super) use figure::{anchor_id, anchors};
 pub use table::Table;
 
 /// (행, 열). 0부터 센다.
@@ -375,7 +377,7 @@ impl Book {
         let now = ask["now"].as_f64().unwrap_or(0.0);
         self.unsealed()?;
         // 행과 열, 시트를 옮기는 데는 값이 필요 없다.
-        if !ask["lines"].is_object() && !ask["tab"].is_object() {
+        if !ask["lines"].is_object() && !ask["tab"].is_object() && !ask["fig"].is_object() {
             self.wake(now)?;
         }
         let looks = self.styles.css.len();
@@ -391,9 +393,12 @@ impl Book {
             self.tab(i, &ask["tab"], now)
         } else if ask["sort"].is_object() {
             self.sort(i, &ask["sort"])
+        } else if ask["fig"].is_object() {
+            self.figure(i, &ask["fig"])
         } else {
             self.fill_in(i, ask, now)
         };
+        let done = done.and_then(|o| { if ask["look"].is_object() || ask["cells"].is_array() || ask["copy"].is_object() { self.grow(i)? } Ok(o) });
         if done.is_err() {
             // 셈하던 값이 파일과 어긋났을 수 있어 다시 읽게 한다.
             self.edit.model = None;

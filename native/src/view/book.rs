@@ -508,7 +508,8 @@ impl View {
         let (mut over, mut cursor) = (None, None);
         if inside {
             if let Some((axis, _)) = self.border(p) { cursor = Some(if axis == 0 { CursorStyle::ResizeColumn } else { CursorStyle::ResizeRow }) }
-            if p[0] >= 0.0 && p[1] >= 0.0 {
+            let held = if p[0] >= 0.0 && p[1] >= 0.0 { self.fig_cursor(&s, p) } else { None };
+            if held.is_some() { cursor = held } else if p[0] >= 0.0 && p[1] >= 0.0 {
                 let (c, r) = (f.hit(&s, 0, p[0]), f.hit(&s, 1, p[1]));
                 if f.button(&s, p).is_some() || self.link_at(r, c).is_some() { cursor = Some(CursorStyle::PointingHand) }
                 let (r, c) = s.base(r, c);
@@ -749,7 +750,7 @@ impl View {
         if had { self.focus.focus(window, cx); cx.notify() }
         // 쪽을 다시 놓기를 기다리는 글이 있으면 그것부터 적고 그만둔다.
         if !had && self.edit.stale && (self.writing() || self.is_deck()) { self.hold(word::Held::Esc, cx); return true }
-        had || self.leave_caret(cx) || self.drop_picks(cx)
+        had || self.leave_fig(cx) || self.leave_caret(cx) || self.drop_picks(cx)
     }
     /// 필터 상자에서 Enter: 찾은 값만 남기고 닫는다.
     pub(super) fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {

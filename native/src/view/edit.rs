@@ -99,13 +99,16 @@ pub struct Edit {
     pub(super) enter: bool,
     pub(super) near: bool,
     pub(super) shift: bool,
+    /// 시트: 고른 그림(시트, 차례, 번호)과, 끌고 있거나 옮긴 뒤 아직 다시 읽지 않은 그림
+    pub(super) fig: Option<(usize, usize, Option<String>)>,
+    pub(super) haul: Option<figure::Haul>,
 }
 
 impl Edit {
     pub(super) fn new(focus: &FocusHandle, cx: &mut Context<View>) -> Edit {
         let pen = cx.new(|cx| { let mut f = Field::new(cx); (f.focus, f.guest, f.quiet) = (focus.clone(), true, true); f });
         let watch = cx.observe(&pen, |s: &mut View, _, cx| s.penned(cx));
-        Edit { pen, _watch: watch, at: None, jobs: VecDeque::new(), task: Task::ready(()), busy: false, left: 0, real: false, steps: [0; 2], clip: None, early: vec![], stale: false, turn: 0, moving: false, moved: vec![], land: None, warned: false, clash: None, later: None, tag: None, dye: None, kept: 0, caret: None, held: VecDeque::new(), lay: Task::ready(()), shapes: Default::default(), laying: false, loose: false, follow: false, repic: None, sent: String::new(), grid: None, picked: Default::default(), pull: None, clip_at: None, enter: false, near: false, shift: false }
+        Edit { pen, _watch: watch, at: None, jobs: VecDeque::new(), task: Task::ready(()), busy: false, left: 0, real: false, steps: [0; 2], clip: None, early: vec![], stale: false, turn: 0, moving: false, moved: vec![], land: None, warned: false, clash: None, later: None, tag: None, dye: None, kept: 0, caret: None, held: VecDeque::new(), lay: Task::ready(()), shapes: Default::default(), laying: false, loose: false, follow: false, repic: None, sent: String::new(), grid: None, picked: Default::default(), pull: None, clip_at: None, enter: false, near: false, shift: false, fig: None, haul: None }
     }
 }
 
@@ -189,6 +192,7 @@ impl View {
     fn start(&mut self, quick: bool, bar: bool, cx: &mut Context<Self>) {
         let Some(s) = self.sheet.clone() else { return };
         if self.edit.moving { return }
+        self.leave_fig(cx);
         if let Some(a) = &mut self.edit.at { a.bar = bar; return cx.notify() }
         let (r, c) = s.base(self.sel[0], self.sel[1]);
         let was = self.entry(&s, r, c);
@@ -530,6 +534,7 @@ impl View {
                 if body["key"].as_str() == self.meta.as_ref().and_then(|m| m.keys.get(self.tab)).map(String::as_str) { self.sort_shown(n(&body["sort"]["at"][0]), n(&body["by"][0]), body["by"][1] == true, e, cx) }
             }
             (Job::Put { one, .. }, Err(e)) => {
+                if self.drag != Drag::Shape { self.edit.haul = None }
                 // 넣지 못한 것이 있으면 저장하고 닫는 일도 멈춘다.
                 self.edit.jobs.retain(|j| !matches!(j, Job::Save { .. }));
                 let mut say = Note::new("edit", e);
@@ -560,7 +565,11 @@ impl View {
         let moved = self.edit.moved.clone();
         self.stash();
         self.dress(&mut s);
-        if !s.follow(&old, &moved) { self.clear_shots(|_| false, window) }
+        if !s.follow(&old, &moved) {
+            // 그림 하나를 바꿨다고 나머지까지 깜빡이지 않게 그려 둔 것을 이어 쓴다.
+            if let (Some(a), Some(b)) = (&old.art, &s.art) { crate::paper::reshoot(a, b, &self.shots, window) } else { self.clear_shots(|_| false, window) }
+        }
+        if self.edit.left == 0 && self.drag != Drag::Shape { self.edit.haul = None }
         s.freeze = self.held(&s);
         self.edit.early.retain(|e| !e.1);
         let land = self.edit.land.take().and_then(|a| Some([s.shown(a[0])?, a[1], s.shown(a[2])?, a[3]].map(|n| n))).map(|a| [0, 1, 2, 3].map(|i| a[i].min(s.count[i % 2] - 1)));
@@ -593,7 +602,7 @@ impl View {
         for (One(tab, r, c, text), _) in &self.edit.early {
             // 수식은 답이 나올 때까지 그대로 둔다.
             if *tab != self.tab || text.starts_with('=') { continue }
-            if let Some(b) = cell(*r, *c) { out.push(place([b[0] + 1.0, b[1] + 1.0, b[2] - 1.0, b[3] - 1.0]).flex().items_center().overflow_hidden().whitespace_nowrap().px(px(3.0)).bg(rgba(paper)).text_color(rgba(t.tone.lift(0x1a1f28ff))).text_size(px((14.67 * self.zoom) as f32)).child(text.clone()).into_any_element()) }
+            if let Some(b) = cell(*r, *c) { out.push(place([b[0] + 1.0, b[1] + 1.0, b[2] - 1.0, b[3] - 1.0]).flex().items_center().overflow_hidden().whitespace_nowrap().px(px(3.0)).bg(rgba(paper)).text_color(rgba(t.tone.lift(0x1a1f28ff))).text_size(px(s.at(*r, *c).map_or(14.67, |v| s.look(v.s).size) * self.zoom as f32)).line_height(gpui::relative(1.25)).child(text.clone()).into_any_element()) }
         }
         if let Some((_, a, to)) = self.edit.at.as_ref().and_then(|a| a.aim.as_ref()) {
             if let (Some(p), Some(q)) = (cell(a[0].min(to[0]), a[1].min(to[1])), cell(a[0].max(to[0]), a[1].max(to[1]))) { out.push(place([p[0], p[1], q[2], q[3]]).border_2().border_dashed().border_color(rgba(t.mark)).bg(rgba(t.mark & !0xff | 0x1a)).into_any_element()) }

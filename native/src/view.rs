@@ -2,6 +2,7 @@
 
 mod book;
 mod edit;
+mod figure;
 mod hunt;
 mod notes;
 mod player;
@@ -719,6 +720,7 @@ impl View {
             if on && self.aim(r, c, e.modifiers.shift, cx) { self.drag = Drag::Aim; return }
             self.commit(window, cx);
         }
+        if on && self.fig_down(&s, p, cx) { return }
         if let Some((axis, i)) = self.border(p) {
             if e.click_count == 2 { self.drag = Drag::None; return self.fit_edge(axis, i, window, cx) }
             self.drag = Drag::Size(axis, i, p[axis]);
@@ -752,7 +754,7 @@ impl View {
         if let Drag::Size(axis, i, _) = self.drag { self.drag = Drag::Size(axis, i, p[axis]); return cx.notify() }
         if let Drag::Side(left) = self.drag { self.drag_side(left, p[0]); return cx.notify() }
         if let Drag::Notes(bottom) = self.drag { self.drag_notes(bottom, p[1]); return cx.notify() }
-        if self.drag == Drag::Shape { return self.pull_shapes(p, cx) }
+        if self.drag == Drag::Shape { return if self.sheet.is_some() { self.pull_fig(p, cx) } else { self.pull_shapes(p, cx) } }
         if let Drag::Pan(from, at) = self.drag {
             self.scroll_to([0, 1].map(|i| at[i] - p[i] + from[i]));
             self.scroll = self.goal;
@@ -802,7 +804,7 @@ impl View {
     fn grid_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.word_key(e, window, cx) { return }
         if let Some(d) = self.pages.clone() { return self.page_key(&d, e, cx) }
-        if self.pen_key(e, window, cx) || self.edit_key(e, window, cx) || e.keystroke.modifiers.alt { return }
+        if self.fig_key(e, window, cx) || self.pen_key(e, window, cx) || self.edit_key(e, window, cx) || e.keystroke.modifiers.alt { return }
         if self.book_key(e, cx) { return cx.stop_propagation() }
         let (Some(s), k) = (self.sheet.clone(), &e.keystroke) else { return };
         let (m, [_, _, r, c]) = (k.modifiers, self.sel);
@@ -1009,6 +1011,8 @@ impl View {
             let [a, b] = self.picked_text();
             if a < b { picked = d.copy(a, b); let t = picked.clone(); l.push(Cmd::new("복사", "Ctrl+C", act(&me, move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(t.clone()))))) }
             if d.deck { if a < b { l.push(Cmd::line()) } l.extend(self.deck_menu(&me, d.over(self.sight(), p).map(|o| o.0))) }
+        } else if self.sheet.clone().is_some_and(|s| p[0] >= 0.0 && p[1] >= 0.0 && self.fig_pick(&s, p)) {
+            l = self.fig_menu(&me);
         } else if let Some(s) = self.sheet.clone() {
             // 고르지 않은 칸을 누르면 그 칸을 고른다.
             let (c, r, n) = (self.frame().hit(&s, 0, p[0]), self.frame().hit(&s, 1, p[1]), self.norm());
@@ -1255,7 +1259,8 @@ impl View {
             });
         });
         let pen = self.pen_box(s, window, cx);
-        self.stage(draw, cx).bg(rgba(self.theme().tone.paper())).children(pen)
+        let held = self.fig_box(s);
+        self.stage(draw, cx).bg(rgba(self.theme().tone.paper())).children(pen).children(held)
     }
 
     /// 그린 것을 놓고 스크롤 막대와 찾기 칸을 얹는다.
@@ -1293,7 +1298,7 @@ impl Render for View {
                 let p = s.local(e.position);
                 s.drop_side(cx);
                 s.drop_notes(cx);
-                s.drop_shapes(cx);
+                if s.sheet.is_some() { s.drop_fig(w, cx) } else { s.drop_shapes(cx) }
                 if let Drag::Size(axis, i, at) = std::mem::replace(&mut s.drag, Drag::None) { s.sized(axis, i, at, cx) }
                 s.click(p, w, cx);
                 cx.notify();

@@ -18,7 +18,7 @@ pub(super) struct Pull { from: [f64; 2], knob: Option<usize>, to: Vec<[f32; 4]>,
 pub(super) struct Clip { mark: String, body: Value, slide: usize, n: usize }
 
 /// 손잡이가 상자에서 놓이는 곳. 왼쪽 위부터 시계 방향이다.
-const KNOBS: [[f32; 2]; 8] = [[0.0, 0.0], [0.5, 0.0], [1.0, 0.0], [1.0, 0.5], [1.0, 1.0], [0.5, 1.0], [0.0, 1.0], [0.0, 0.5]];
+pub(super) const KNOBS: [[f32; 2]; 8] = [[0.0, 0.0], [0.5, 0.0], [1.0, 0.0], [1.0, 0.5], [1.0, 1.0], [0.5, 1.0], [0.0, 1.0], [0.0, 0.5]];
 const SHAPES: [(&str, &str); 7] = [("사각형", "rect"), ("둥근 사각형", "round"), ("타원", "ellipse"), ("삼각형", "triangle"), ("오른쪽 화살표", "right"), ("선", "line"), ("화살표 선", "arrow")];
 const WIDES: [f64; 6] = [0.5, 1.0, 1.5, 2.25, 3.0, 6.0];
 
@@ -39,14 +39,20 @@ fn hull(t: [f32; 6], [_, _, w, h]: [f32; 4]) -> [f32; 4] {
     let l = [[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]].map(|p| to(t, p));
     [0, 1].map(|i| l.iter().map(|p| p[i]).fold(f32::MAX, f32::min)).into_iter().chain([0, 1].map(|i| l.iter().map(|p| p[i]).fold(f32::MIN, f32::max))).collect::<Vec<_>>().try_into().unwrap()
 }
+/// 손잡이가 늘리는 쪽의 마우스 모양
+pub(super) fn stretch(turn: [f32; 6], k: usize) -> CursorStyle {
+    let (o, q) = (to(turn, [0.0; 2]), to(turn, [(KNOBS[k][0] - 0.5) * 2.0, (KNOBS[k][1] - 0.5) * 2.0]));
+    let a = (q[1] - o[1]).atan2(q[0] - o[0]).to_degrees().rem_euclid(180.0);
+    match ((a + 22.5) / 45.0) as u32 % 4 { 0 => CursorStyle::ResizeLeftRight, 1 => CursorStyle::ResizeUpLeftDownRight, 2 => CursorStyle::ResizeUpDown, _ => CursorStyle::ResizeUpRightDownLeft }
+}
 /// 손잡이 `k`를 `by`만큼(상자 안의 자리로) 끌었을 때의 새 상자. `same`이면 모서리는 비율을 지킨다.
-fn sized(f: &Frame, k: usize, by: [f32; 2], same: bool) -> [f32; 4] {
-    let (n, at) = ([f.at[2], f.at[3]], KNOBS[k]);
+pub(super) fn sized(turn: [f32; 6], n: [f32; 2], k: usize, by: [f32; 2], same: bool) -> [f32; 4] {
+    let at = KNOBS[k];
     let mut m = [0, 1].map(|i| n[i] + by[i] * (at[i] * 2.0 - 1.0));
     if same && k % 2 == 0 && n[0] > 0.5 && n[1] > 0.5 { let r = (m[0] / n[0]).max(m[1] / n[1]); m = n.map(|n| n * r) }
     let m = [0, 1].map(|i| if at[i] == 0.5 { n[i] } else { m[i].max(n[i].min(6.0)) });
     // 맞은편은 제자리에 있다.
-    let mid = to(f.turn, [0, 1].map(|i| n[i] / 2.0 + (m[i] - n[i]) * (at[i] - 0.5)));
+    let mid = to(turn, [0, 1].map(|i| n[i] / 2.0 + (m[i] - n[i]) * (at[i] - 0.5)));
     [mid[0] - m[0] / 2.0, mid[1] - m[1] / 2.0, m[0], m[1]]
 }
 
@@ -115,7 +121,7 @@ impl View {
         d.place(self.edit.picked.slide, s)?;
         let q = d.inside(self.edit.picked.slide, s, p);
         if let [f] = l[..] {
-            if let Some(k) = (0..8).find(|k| shown(f, *k, z) && { let [x, y] = to(f.turn, [KNOBS[*k][0] * f.at[2], KNOBS[*k][1] * f.at[3]]); ((x - q[0]) * z).hypot((y - q[1]) * z) <= 7.0 }) { return Some(Some(k)) }
+            if let Some(k) = (0..8).find(|k| shown(&f.at, *k, z) && { let [x, y] = to(f.turn, [KNOBS[*k][0] * f.at[2], KNOBS[*k][1] * f.at[3]]); ((x - q[0]) * z).hypot((y - q[1]) * z) <= 7.0 }) { return Some(Some(k)) }
         }
         let near = |f: &&Frame| { let ([x, y], [_, _, w, h], m) = (back(f.turn, q), f.at, 5.0 / z); (-m..=w + m).contains(&x) && (-m..=h + m).contains(&y) && (x.min(w - x) <= m || y.min(h - y) <= m) };
         l.iter().any(near).then_some(None)
@@ -172,7 +178,7 @@ impl View {
         let l = self.picks(&d);
         if let (true, Some(k), [f]) = (m.on, m.knob, &l[..]) {
             let t = f.turn;
-            m.to = vec![sized(f, k, back([t[0], t[1], t[2], t[3], 0.0, 0.0], by), self.edit.shift != f.photo)];
+            m.to = vec![sized(f.turn, [f.at[2], f.at[3]], k, back([t[0], t[1], t[2], t[3], 0.0, 0.0], by), self.edit.shift != f.photo)];
         } else if m.on && !l.is_empty() {
             // Shift를 누르면 한 방향으로만 간다.
             if self.edit.shift { by[(by[0].abs() > by[1].abs()) as usize] = 0.0 }
@@ -203,9 +209,7 @@ impl View {
         let k = self.knob(d, p);
         if let Some(Some(k)) = k {
             let f = *self.picks(d).first()?;
-            let (o, q) = (to(f.turn, [0.0; 2]), to(f.turn, [(KNOBS[k][0] - 0.5) * 2.0, (KNOBS[k][1] - 0.5) * 2.0]));
-            let a = (q[1] - o[1]).atan2(q[0] - o[0]).to_degrees().rem_euclid(180.0);
-            return Some(Some(match ((a + 22.5) / 45.0) as u32 % 4 { 0 => CursorStyle::ResizeLeftRight, 1 => CursorStyle::ResizeUpLeftDownRight, 2 => CursorStyle::ResizeUpDown, _ => CursorStyle::ResizeUpRightDownLeft }));
+            return Some(Some(stretch(f.turn, k)));
         }
         k.map(|_| Some(CursorStyle::OpenHand))
     }
@@ -454,7 +458,7 @@ impl View {
             let at = pull.map_or(f.at, |m| m.to[i]);
             let turn = turned(f.turn, at);
             edges.push([[0.0, 0.0], [at[2], 0.0], [at[2], at[3]], [0.0, at[3]]].map(|p| on(to(turn, p))));
-            if single { knobs.extend((0..8).filter(|k| shown(f, *k, z)).map(|k| on(to(turn, [KNOBS[k][0] * at[2], KNOBS[k][1] * at[3]])))) }
+            if single { knobs.extend((0..8).filter(|k| shown(&f.at, *k, z)).map(|k| on(to(turn, [KNOBS[k][0] * at[2], KNOBS[k][1] * at[3]])))) }
         }
         let lines: Vec<_> = pull.iter().flat_map(|m| &m.lines).copied().collect();
         let (page, moving) = (on([d.pages[self.edit.picked.slide].w, d.pages[self.edit.picked.slide].h]), pull.is_some());
@@ -484,8 +488,8 @@ impl View {
 }
 
 /// 작은 도형에서는 모서리의 손잡이만 보인다. 선은 두 끝만 있다.
-fn shown(f: &Frame, k: usize, z: f32) -> bool {
-    let ([kx, ky], w, h) = (KNOBS[k], f.at[2] * z, f.at[3] * z);
+pub(super) fn shown(at: &[f32; 4], k: usize, z: f32) -> bool {
+    let ([kx, ky], w, h) = (KNOBS[k], at[2] * z, at[3] * z);
     if w < 1.0 { return kx == 0.0 && ky != 0.5 }
     if h < 1.0 { return ky == 0.0 && kx != 0.5 }
     (kx != 0.5 || w > 36.0) && (ky != 0.5 || h > 36.0)

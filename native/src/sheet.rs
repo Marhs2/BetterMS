@@ -116,7 +116,16 @@ const UPRIGHT: f32 = 360.0;
 
 /// 시트 위에 놓인 그림이나 차트: (시작하는 행, 행 안의 자리, 열, 열 안의 자리)와 크기
 #[derive(Clone, Deserialize)]
-pub struct Fig { pub at: (u32, f64, u32, f64), pub w: f64, pub h: f64, #[serde(default)] html: String }
+pub struct Fig {
+    pub at: (u32, f64, u32, f64), pub w: f64, pub h: f64,
+    #[serde(default)] html: String,
+    /// 엔진이 부르는 차례와 번호. 옮길 수 없는 것(돌린 글)이면 없다.
+    #[serde(default)] pub n: Option<usize>,
+    #[serde(default)] pub id: Option<String>,
+    /// 사진이라 비율을 지키며 키우는지와, 안쪽을 눌러도 잡히는지
+    #[serde(default)] pub pic: bool,
+    #[serde(default)] pub solid: bool,
+}
 
 /// 글 안의 첫 색. `#rrggbb`나 `rgba(r,g,b,a)`
 pub fn color(s: &str) -> Option<u32> {
@@ -380,13 +389,7 @@ impl Body {
     /// 글을 다 보이려면 필요한 행 높이. `wide`는 열의 너비
     fn height(&self, wide: f64, st: usize, text: &str) -> f64 {
         let l = &self.looks[st];
-        // 위아래 여백까지. 기본 글자(11pt)는 엑셀처럼 20px에 들어간다.
-        let (line, pad) = (l.size as f64 * 1.25, l.size as f64 * 0.1);
-        if !l.wrap || l.turn.is_some() { return (line + pad).ceil() }
-        // shortcut: 글자 폭을 어림한다. 글꼴마다 한 줄쯤 틀릴 수 있어, 정확해야 하면 화면에서 재야 한다.
-        let room = (wide - 6.0).max(8.0);
-        let rows: f64 = text.split('\n').map(|t| (t.chars().map(|c| if c as u32 > 0x1100 { 0.95 } else { 0.55 }).sum::<f64>() * l.size as f64 / room).ceil().max(1.0)).sum();
-        (rows * line + pad).ceil().min(546.0)
+        betterms::tall(l.size as f64, (l.wrap && l.turn.is_none()).then_some(wide), text)
     }
 
     /// 파일의 행 r에 있는 칸들의 번호
@@ -457,13 +460,16 @@ impl Sheet {
         let off: BTreeMap<u32, f64> = list("hidden").iter().map(|h| (n(&h[0]) as u32, n(&h[1]))).collect();
         let mut heights: Vec<(u32, f64)> = list("heights").iter().map(|h| (n(&h[0]) as u32, n(&h[1]))).map(|(r, h)| (r, off.get(&r).copied().unwrap_or(h))).collect();
         let (fixed, high) = (heights.len(), n(&v["defH"]));
+        // 사람이 높이를 정한 행과, 여러 행을 합친 칸의 첫 자리
+        let own: BTreeSet<u32> = list("own").iter().map(|r| n(r) as u32).collect();
+        let deep: BTreeSet<(u32, u32)> = list("merges").iter().map(four).filter(|m| m[2] > m[0]).map(|m| (m[0], m[1])).collect();
         let cols = Axis::new(n(&v["defW"]), list("cols").iter().flat_map(|c| (n(&c[0]) as u32..=n(&c[1]) as u32).map(|i| (i, n(&c[2])))).collect());
         let mut b = Body { looks: base.to_vec(), ..Body::default() };
         if b.looks.is_empty() { b.looks.push(Look::default()) }
         for p in parts {
             for (r, row) in serde_json::from_slice::<Vec<(u32, Vec<Item>)>>(p).map_err(bad)? {
                 b.rows.push((r, b.cells.len() as u32));
-                let mut tall = 0.0f64;
+                let (mut tall, mut big) = (0.0f64, 0.0f64);
                 for Item(c, st, text, kind, num, raw, css, html) in row {
                     let (i, st) = (b.cells.len() as u32, (st as usize).min(base.len().saturating_sub(1)));
                     // shortcut: 글이 4GB를 넘는 시트는 자리를 u32로 적을 수 없어 열지 않는다.
@@ -473,7 +479,7 @@ impl Sheet {
                         b.text.push('\0');
                         b.text += r;
                     }
-                    if !text.is_empty() { tall = tall.max(b.height(cols.size(c), st, &text)) }
+                    if !text.is_empty() && !deep.contains(&(r, c)) { tall = tall.max(b.height(cols.size(c), st, &text)); big = big.max(b.looks[st].size as f64) }
                     b.cells.push(Cell { at, c: c as u16 & COL | if raw.is_some() { RAW } else { 0 } | if kind == 2 { MID } else { 0 }, s: st as u16, num: num.filter(|_| kind == 1).unwrap_or(f64::NAN) });
                     if let Some(l) = html.and_then(|h| spans(&h, &text, &b.looks[st])) { b.rich.push((i, l)) }
                     if let Some(css) = css {
@@ -483,8 +489,12 @@ impl Sheet {
                         b.own.push((i, k as u32));
                     }
                 }
-                // 높이가 적혀 있지 않은 행만 글에 맞춘다.
-                if tall > high && heights[..fixed].binary_search_by_key(&r, |h| h.0).is_err() { heights.push((r, tall)) }
+                // 높이가 적혀 있지 않은 행은 글에 맞춘다. 적혀 있어도 사람이 정한 것이 아니면 글자가 잘리지 않게 한다.
+                match heights[..fixed].binary_search_by_key(&r, |h| h.0) {
+                    Err(_) if tall > high => heights.push((r, tall)),
+                    Ok(i) if heights[i].1 > 0.0 && !own.contains(&r) && betterms::cramped(big, heights[i].1) => heights[i].1 = betterms::tall(big, None, ""),
+                    _ => {}
+                }
             }
         }
         b.rows.push((u32::MAX, b.cells.len() as u32));
@@ -527,7 +537,7 @@ impl Sheet {
             figs.extend(turned.map(|(i, v)| {
                 let m = self.merges.iter().find(|m| m[0] == i && m[1] == v.c).copied().unwrap_or([i, v.c, i, v.c]);
                 let (w, h) = (self.cols.pos(m[3] + 1) - self.cols.pos(v.c), self.lines.pos(m[2] + 1) - self.lines.pos(i));
-                Fig { at: (self.file(i), 0.0, v.c, 0.0), w, h, html: turned_html(self.look(v.s), v.text, v.num.is_some(), [w, h], &maker) }
+                Fig { at: (self.file(i), 0.0, v.c, 0.0), w, h, n: None, id: None, pic: false, solid: false, html: turned_html(self.look(v.s), v.text, v.num.is_some(), [w, h], &maker) }
             }));
         }
         if figs.is_empty() { return }
@@ -549,7 +559,7 @@ impl Sheet {
     /// `moved`: 그사이에 넣거나 뺀 행과 열
     pub fn follow(&mut self, old: &Sheet, moved: &[Moved]) -> bool {
         let same = self.drawn == old.drawn;
-        if same { (self.art, self.figs) = (old.art.clone(), old.figs.clone()) }
+        if same { self.art = old.art.clone() }
         self.line_up(old.order.as_deref().map(|o| moved.iter().fold(o.clone(), |o, m| o.moved(m))).as_ref());
         for i in [0, 1] { self.count[i] = self.count[i].max(old.count[i]) }
         same
@@ -759,6 +769,9 @@ mod tests {
         // 높이가 적힌 행은 그대로 두고, 적히지 않은 행은 큰 글자에 맞춘다.
         let big = Sheet::parse(format!("{head}\n[[1,[[0,1,\"가\",0]]],[2,[[0,1,\"가\",0]]]]").as_bytes(), &[Look::default(), Look { size: 32.0, ..Look::default() }]).unwrap();
         assert_eq!([0, 1, 2].map(|r| big.lines.size(r)), [20.0, 44.0, 40.0]);
+        // 적혀 있어도 사람이 정한 높이가 아니면 글자가 잘리지 않을 만큼 높인다.
+        let low = |own: &str| Sheet::parse(format!("{}\n[[2,[[0,1,\"가\",0]]]]", head.replace("[[2,40]]", &format!("[[2,22]],\"own\":{own}"))).as_bytes(), &[Look::default(), Look { size: 32.0, ..Look::default() }]).unwrap().lines.size(2);
+        assert_eq!((low("[]"), low("[2]")), (44.0, 22.0));
         assert_eq!([0, 1, 2, 3, 4].map(|c| s.cols.pos(c)), [0.0, 50.0, 100.0, 160.0, 160.0]);
         assert_eq!((s.lines.at(79.0, 99), s.lines.at(80.0, 99), s.cols.step(2, 1, 9)), (2, 3, 4));
     }

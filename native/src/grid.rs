@@ -305,8 +305,8 @@ impl Pane<'_> {
         let Some(d) = &self.s.art else { return };
         let (o, e) = (clip.origin, clip.bottom_right());
         for (i, p) in self.seen([o.x, o.y, e.x, e.y].map(|n| f32::from(n) as f64)) {
-            // 그림마다 층을 나눠야 뒤의 그림이 앞의 글을 덮는다.
-            window.paint_layer(|window| crate::paper::page(d, &d.pages[i], [p[0] as f32, p[1] as f32], self.v.zoom as f32, self.v.theme, ([0; 2], &[], 0, &[]), shots, clip, window));
+            // 층(`paint_layer`)으로 묶으면 그 안에서는 글자를 먼저, 그림 조각을 나중에 그려 도형의 테두리가 글자를 가린다.
+            crate::paper::page(d, &d.pages[i], [p[0] as f32, p[1] as f32], self.v.zoom as f32, self.v.theme, ([0; 2], &[], 0, &[]), shots, clip, window);
         }
     }
 
@@ -333,10 +333,10 @@ impl Pane<'_> {
                 if at[2] <= at[0] { continue }
                 boxes.push((at, c.s));
                 if c.text.is_empty() || s.look(c.s).turn.is_some() { continue }
-                // 옆 칸이 비어 있으면 글이 그 위로 넘친다.
-                let busy = |j: usize| Some(s.view(j)).filter(|v| !v.text.is_empty()).map(|v| v.c);
-                let right = (i + 1..row.end).take(40).find_map(busy).unwrap_or(c.c + 40).min(s.count[1]);
-                let left = (row.start.max(i.saturating_sub(40))..i).rev().find_map(busy).map_or(c.c.saturating_sub(40), |c| c + 1);
+                // 옆 칸이 비어 있으면 글이 그 위로 넘친다. 표의 칸이 섞여 보이지 않게 세로 테두리는 넘지 않는다.
+                let line = |v: &View, k: usize| s.look(v.s).line[k].is_some();
+                let right = (i..row.end).take(41).find_map(|j| { let v = s.view(j); if j > i && (!v.text.is_empty() || line(&v, 0)) { Some(v.c) } else { line(&v, 1).then_some(v.c + 1) } }).unwrap_or(c.c + 40).min(s.count[1]);
+                let left = (row.start.max(i.saturating_sub(40))..=i).rev().find_map(|j| { let v = s.view(j); if j < i && (!v.text.is_empty() || line(&v, 1)) { Some(v.c + 1) } else { line(&v, 0).then_some(v.c) } }).unwrap_or(c.c.saturating_sub(40));
                 let stop = merges.iter().filter(|m| m[0] <= r && r <= m[2]).fold((left, right), |t, m| if m[1] > c.c { (t.0, t.1.min(m[1])) } else { (t.0.max(m[3] + 1), t.1) });
                 let link = s.links.contains_key(&(s.file(r), c.c));
                 puts.push(Put(c, at, [self.x + s.cols.pos(stop.0) * z, self.x + s.cols.pos(stop.1) * z], link));
@@ -419,8 +419,8 @@ impl Pane<'_> {
         let room = r - l - pl - pr;
         let y = |tall: Pixels| {
             let free = (b - t) - f32::from(tall) as f64;
-            // 칸보다 긴 글은 위쪽부터 보인다.
-            (t - 1.0 + match look.v { _ if free < 0.0 => 0.0, Side::Start => 0.0, Side::Mid => free / 2.0, _ => free }) as f32
+            // 칸보다 긴 글은 위쪽부터 보인다. 한 줄은 위아래 여백이 먼저 잘리게 가운데에 놓는다.
+            (t - 1.0 + match look.v { _ if free < 0.0 => if tall > high { 0.0 } else { free / 2.0 }, Side::Start => 0.0, Side::Mid => free / 2.0, _ => free }) as f32
         };
         let h = if look.h == Side::Auto { if c.num.is_some() { Side::End } else if c.mid { Side::Mid } else { Side::Start } } else { look.h };
         // 글자마다 다른 모양은 굵기와 색, 밑줄만 따른다.
@@ -458,6 +458,8 @@ impl Pane<'_> {
         let x = match h { Side::Mid => l + pl + (room - w) / 2.0, Side::End => r - pr - 1.0 - w, _ => l + pl };
         let spill = c.num.is_none() && look.h != Side::Fill && w > room;
         let (from, to) = if spill { (if h == Side::Start { *l } else { *far_l }, if h == Side::End { *r } else { *far_r }) } else { (*l, *r) };
+        // 가운데 맞춘 글이 왼쪽으로 잘리면 첫 글자부터 보인다.
+        let x = if spill && h == Side::Mid { x.max(from + pl) } else { x };
         pen.clip(rect(from, *t - 1.0, to - from, b - t), |pen| pen.line(&line, point(px(x as f32), px(y(high))), high, ink));
     }
 }

@@ -92,6 +92,8 @@ struct Part {
     cells: Vec<Cell>,
     /// 높이가 정해진 행. 숨은 행은 0이다.
     heights: Vec<(u32, f64)>,
+    /// 사람이 높이를 정한 행. 나머지는 글에 맞춰 커진다.
+    own: Vec<u32>,
     /// 숨은 행과 원래 높이
     hidden: Vec<(u32, Option<f64>)>,
     /// 아래로 채운 수식은 첫 칸에만 글이 있다: 묶음 번호 → (행, 열, 수식)
@@ -107,7 +109,7 @@ const HOLE: &str = "…";
 
 impl Part {
     /// row는 1부터
-    fn row(&mut self, row: u32, ht: Option<f64>, hidden: bool) {
+    fn row(&mut self, row: u32, ht: Option<f64>, hidden: bool, own: bool) {
         if row == 0 || row > MAX_ROW {
             return;
         }
@@ -117,6 +119,7 @@ impl Part {
             self.heights.push((row - 1, 0.0));
         } else if let Some(h) = h {
             self.heights.push((row - 1, h));
+            if own { self.own.push(row - 1) }
         }
     }
 
@@ -147,6 +150,7 @@ impl Part {
         let n = self.cells.len();
         self.cells.extend(p.cells);
         self.heights.extend(p.heights);
+        self.own.extend(p.own);
         self.hidden.extend(p.hidden);
         self.masters.extend(p.masters);
         self.shared.extend(p.shared.into_iter().map(|(i, si)| (n + i, si)));
@@ -198,7 +202,7 @@ impl Book {
             if row == 0 || row > MAX_ROW || self.pkg.size.full(0) {
                 return;
             }
-            p.row(row, r.num("ht"), is_true(r.a("hidden")));
+            p.row(row, r.num("ht"), is_true(r.a("hidden")), is_true(r.a("customHeight")));
             let mut col = 0;
             for c in r.cs("c") {
                 col = c.a("r").and_then(parse_ref).map_or(col + 1, |p| p.1 + 1);
@@ -235,7 +239,7 @@ impl Book {
         drop(text);
         self.pkg.size.check()?;
         part.unshare();
-        let Part { mut cells, heights, hidden, .. } = part;
+        let Part { mut cells, heights, own, hidden, .. } = part;
 
         let fmt = x.c("sheetFormatPr");
         let digit = self.styles.digit;
@@ -317,7 +321,7 @@ impl Book {
         let setup = x.c("pageSetup");
         let margin = |n: &str, d: f64| x.c("pageMargins").and_then(|m| m.num(n)).filter(|v| (0.0..5.0).contains(v)).unwrap_or(d);
         let mut out = json!({
-            "cols": cols, "heights": heights, "defW": def_w, "defH": def_h, "merges": merges,
+            "cols": cols, "heights": heights, "own": own, "defW": def_w, "defH": def_h, "merges": merges,
             "freeze": [split("ySplit"), split("xSplit")], "links": links, "drawings": drawings,
             "grid": view.is_none_or(|v| !matches!(v.a("showGridLines"), Some("0" | "false"))) && x.name != "chartsheet",
             "maxR": max_r, "maxC": max_c,
@@ -440,12 +444,13 @@ impl Book {
             match ev {
                 Event::Start(e) | Event::Empty(e) => match e.name().as_ref() {
                     "row" => {
-                        let (mut r, mut ht, mut hidden) = (None, None, false);
+                        let (mut r, mut ht, mut hidden, mut own) = (None, None, false, false);
                         for a in e.attributes().with_checks(false).flatten() {
                             match a.key.as_ref() {
                                 "r" => r = num(&a.value).map(|n| n as u32),
                                 "ht" => ht = num(&a.value),
                                 "hidden" => hidden = is_true(Some(&a.value)),
+                                "customHeight" => own = is_true(Some(&a.value)),
                                 _ => {}
                             }
                         }
@@ -455,7 +460,7 @@ impl Book {
                         }
                         row = r.unwrap_or(row + 1);
                         col = 0;
-                        p.row(row, ht, hidden);
+                        p.row(row, ht, hidden, own);
                     }
                     "c" => {
                         (s, is, si) = (0, None, None);
@@ -832,7 +837,10 @@ impl Book {
         let fill = |x: &mut El| self.fill_refs(x, &mut sheets.borrow_mut());
         let dc = Dc { pkg: &self.pkg, theme: &self.theme, rels: &rels, ids: &ids, slide_no: 0, table_styles: None, inherit: &none, text: None, chart_fill: Some(&fill) };
         let mut out = vec![];
-        for a in &x.kids {
+        // 고칠 때 원문에서 찾을 수 있게 차례와 번호를 함께 보낸다.
+        let raw = self.pkg.text(path).unwrap_or_default();
+        let raw = edit::anchors(&raw);
+        for (i, a) in x.kids.iter().enumerate() {
             // (행, 행 안에서의 자리, 열, 열 안에서의 자리)
             let mark = |n: &str| {
                 let m = a.c(n)?;
@@ -851,13 +859,41 @@ impl Book {
                 self.pkg.size.set(was + body.len());
             }
             if !body.is_empty() {
-                out.push(json!({ "at": at, "w": w, "h": h, "html": body }));
+                let id = raw.get(i).filter(|_| raw.len() == x.kids.len()).and_then(|r| edit::anchor_id(r));
+                out.push(json!({ "at": at, "to": mark("to"), "w": w, "h": h, "n": id.is_some().then_some(i), "id": id, "pic": a.c("pic").is_some(), "solid": a.kids.iter().any(solid), "html": body }));
             }
         }
         *last = ids.get();
         out
     }
 }
+
+/// 빈 곳을 눌러도 잡히는 것인지. 칠하지 않은 도형과 선은 뒤의 칸에 누르기를 내준다.
+fn solid(x: &El) -> bool {
+    let said = |t: &El| t.find("t").is_some_and(|t| !t.text.trim().is_empty());
+    match x.name.as_str() {
+        "pic" | "graphicFrame" | "grpSp" | "AlternateContent" => true,
+        "sp" => {
+            let p = x.c("spPr");
+            let has = |n: &str| p.is_some_and(|p| p.c(n).is_some());
+            ["solidFill", "gradFill", "blipFill", "pattFill"].into_iter().any(has) || !has("noFill") && x.at("style/fillRef").and_then(|f| f.a("idx")).is_some_and(|i| i != "0") || x.c("txBody").is_some_and(said)
+        }
+        _ => false,
+    }
+}
+
+/// 글을 다 보이려면 필요한 행 높이(px). `size`는 글자 크기, `wide`는 줄을 바꾸는 칸의 너비
+pub fn tall(size: f64, wide: Option<f64>, text: &str) -> f64 {
+    // 위아래 여백까지. 기본 글자(11pt)는 엑셀처럼 20px에 들어간다.
+    let (line, pad) = (size * 1.25, size * 0.1);
+    let Some(wide) = wide else { return (line + pad).ceil() };
+    // shortcut: 글자 폭을 어림한다. 글꼴마다 한 줄쯤 틀릴 수 있어, 정확해야 하면 화면에서 재야 한다.
+    let room = (wide - 6.0).max(8.0);
+    let rows: f64 = text.split('\n').map(|t| (t.chars().map(|c| if c as u32 > 0x1100 { 0.95 } else { 0.55 }).sum::<f64>() * size / room).ceil().max(1.0)).sum();
+    (rows * line + pad).ceil().min(546.0)
+}
+/// 높이가 정해지지 않은 행에서 한 줄의 글이 잘리는지
+pub fn cramped(size: f64, high: f64) -> bool { size * 1.15 > high }
 
 fn threads() -> usize {
     std::thread::available_parallelism().map_or(1, |n| n.get()).min(8)

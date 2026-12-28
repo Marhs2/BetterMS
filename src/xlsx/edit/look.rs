@@ -435,6 +435,53 @@ impl Book {
         })
     }
 
+    /// 방금 고친 칸의 글이 잘리면 그 행을 높인다. 사람이 높이를 정한 행은 그대로 둔다.
+    // shortcut: 높이기만 한다. 글자를 도로 줄였을 때 낮추려면 행의 모든 칸을 재야 한다.
+    pub(super) fn grow(&mut self, i: usize) -> Res<()> {
+        let Some(step) = self.edit.undo.last() else { return Ok(()) };
+        let keys: BTreeSet<Pos> = step.cells.iter().filter(|c| c.0 == i).flat_map(|c| c.1.iter().map(|c| c.0)).collect();
+        let (at, text) = (step.at, self.text(i)?);
+        let on = |r: u32, c: u32| if keys.is_empty() { at[0] <= r && r <= at[2] && at[1] <= c && c <= at[3] } else { keys.contains(&(r, c)) };
+        let (first, last) = keys.first().zip(keys.last()).map_or((at[0], at[2]), |k| (k.0.0, k.1.0));
+        let (joined, digit) = (merges(&text), self.styles.digit);
+        let wide = piece(&text, "cols").map_or(vec![], |(a, b)| kids(&text[a..b]).iter().filter_map(|k| { let t = tag(k.1, 0)?; let n = |k| attr(t.attrs, k)?.parse::<f64>().ok(); Some((n("min")? as u32 - 1, n("max")? as u32 - 1, n("width")? * digit)) }).collect());
+        let basic = piece(&text, "sheetFormatPr").and_then(|(a, _)| attr(tag(&text, a)?.attrs, "defaultColWidth")?.parse::<f64>().ok()).unwrap_or(9.0) * digit;
+        let width = |c: u32| wide.iter().find(|k| k.0 <= c && c <= k.1).map_or(basic, |k| k.2);
+        let mut new: BTreeMap<u32, f64> = BTreeMap::new();
+        for row in rows(&text, body(&text)?.ok_or(ODD)?) {
+            let row = row?;
+            if row.n > last { break }
+            let a = |k| attr(row.tag.attrs, k);
+            // 높이가 적히지 않은 행은 여는 프로그램이 맞춘다.
+            let Some(high) = a("ht").and_then(|h| h.parse::<f64>().ok()).map(|h| h / 0.75).filter(|h| *h > 0.0 && row.n >= first && !is_true(a("customHeight")) && !is_true(a("hidden"))) else { continue };
+            for c in cells(&text, row.body) {
+                let (c, from, to) = c?;
+                if !on(row.n, c) { continue }
+                let (xml, m) = (&text[from..to], joined.iter().find(|m| m[0] <= row.n && row.n <= m[2] && m[1] <= c && c <= m[3]));
+                let said = match self.value(xml) { V::None => continue, V::T(t) if t.is_empty() => continue, V::T(t) => Some(t), _ => None };
+                if m.is_some_and(|m| m[0] != m[2]) { continue }
+                let css = self.styles.css.get(style_of(xml) as usize).map_or("", |c| c.as_str());
+                let size = css.split_once("font-size:").and_then(|c| c.1.split_once("px")?.0.parse::<f64>().ok()).unwrap_or(44.0 / 3.0);
+                let room = said.as_ref().filter(|_| css.contains("--wrap:1")).map(|_| m.map_or(c..=c, |m| m[1]..=m[3]).map(width).sum::<f64>());
+                let need = tall(size, room, said.as_deref().unwrap_or(""));
+                if need > high + 0.5 && (room.is_some() || cramped(size, high)) { new.entry(row.n).and_modify(|n| *n = n.max(need)).or_insert(need); }
+            }
+        }
+        if new.is_empty() { return Ok(()) }
+        let path = self.sheets[i].path.clone();
+        let step = self.edit.undo.last_mut().expect("위에서 보았다");
+        if let Some(k) = step.cells.iter().position(|c| c.0 == i) {
+            // 되돌리면 행의 높이도 돌아오게 칸 대신 시트를 통째로 간직한다.
+            let old = step.cells.remove(k).1;
+            let mut it = old.iter();
+            let (t, _) = patch(&text, &keys, &mut |_, _, _| it.next().and_then(|c| c.1.clone()))?;
+            step.parts.push((path.clone(), Some(Packed::new(&t))));
+        }
+        let t = set_rows(&text, &new.keys().copied().collect(), &mut |r, x| with_attr(x, "ht", &number(new[&r] * 0.75)))?;
+        self.pkg.parts.insert(path, t);
+        Ok(())
+    }
+
     /// 열의 폭과 행의 높이(px). 0이면 숨긴다.
     pub(super) fn sizes(&mut self, i: usize, ask: &Value) -> Res<Value> {
         let list = |k: &str| ask[k].as_array().into_iter().flatten().filter_map(|p| Some((p[0].as_u64()? as u32, p[1].as_f64()?))).collect::<BTreeMap<u32, f64>>();
@@ -477,6 +524,27 @@ mod tests {
         assert!(look(&mut b, [0, 0, 0, 0], json!({ "font": { "b": "1", "name": "바탕", "sz": "14" }, "fill": "FFFF00", "align": { "horizontal": "center" } }))["css"].is_null());
         look(&mut b, [0, 0, 0, 0], json!({ "clear": true }));
         assert!(xml(&b, "s.xml").contains(r#"<c r="A1" s="0">"#));
+    }
+
+    #[test]
+    fn rows_grow_with_their_text() {
+        let mut b = book(r#"<cols><col min="2" max="2" width="10"/></cols><sheetData><row r="1" ht="16.5"><c r="A1" t="str"><v>제목</v></c></row><row r="2" ht="16.5" customHeight="1"><c r="A2" t="str"><v>제목</v></c></row><row r="3" ht="16.5"><c r="A3" t="str"><v>제목</v></c><c r="B3" t="str"><v>칸보다 훨씬 긴 글이라 여러 줄이 됩니다</v></c></row></sheetData><mergeCells><mergeCell ref="A3:A4"/></mergeCells>"#, &[("st.xml", STYLES)]);
+        let was = xml(&b, "s.xml");
+        look(&mut b, [0, 0, 2, 0], json!({ "font": { "sz": "24" } }));
+        // 사람이 정한 높이와 여러 행을 합친 칸은 그대로다.
+        let s = xml(&b, "s.xml");
+        assert!(s.contains(r#"<row r="1" ht="33">"#) && s.contains(r#"<row r="2" ht="16.5" customHeight="1">"#) && s.contains(r#"<row r="3" ht="16.5">"#), "{s}");
+        look(&mut b, [2, 1, 2, 1], json!({ "align": { "wrapText": "1" } }));
+        assert!(!xml(&b, "s.xml").contains(r#"<row r="3" ht="16.5">"#));
+        b.turn(false).unwrap();
+        assert_eq!(xml(&b, "s.xml"), s);
+        b.turn(false).unwrap();
+        assert_eq!(xml(&b, "s.xml"), was);
+        b.turn(true).unwrap();
+        assert_eq!(xml(&b, "s.xml"), s);
+        // 글을 적어도 높아진다.
+        b.edit(&json!({ "sheet": 0, "cells": [[0, 0, "더 긴 제목"]] })).unwrap();
+        assert!(xml(&b, "s.xml").contains(r#"<row r="1" ht="33">"#));
     }
 
     #[test]
