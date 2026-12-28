@@ -198,6 +198,8 @@ pub struct Doc {
 impl Doc {
     /// 글의 `at`이 문서의 어디인지. 고칠 수 없는 곳이면 같은 문단에서 가장 가까운 자리다.
     pub fn pos(&self, at: u32) -> Option<Pos> {
+        // 텍스트는 글 전체가 문단 하나이고 바이트로 센다.
+        if self.plain.is_some() { return Some([0, at]) }
         // 두 도막 사이는 앞 도막의 끝이다.
         if let Some(s) = self.seats.iter().filter(|s| s.text.start <= at && at <= s.text.end).min_by_key(|s| (s.text.start == at, s.text.len())) {
             let n = match s.solid { Some(n) => if at > s.text.start { n } else { 0 }, None => self.text[s.text.start as usize..at as usize].chars().count() as u32 };
@@ -228,6 +230,7 @@ impl Doc {
     fn seat_len(&self, s: &Seat) -> u32 { s.solid.unwrap_or_else(|| self.text[s.text.start as usize..s.text.end as usize].chars().count() as u32) }
     /// 문서의 자리가 글의 어디인지. 보이지 않는 자리는 바로 앞의 글 뒤다.
     pub fn byte(&self, [para, off]: Pos) -> Option<u32> {
+        if self.plain.is_some() { return Some(off.min(self.text.len() as u32)) }
         let own = || self.seats.iter().filter(|s| s.at[0] == para);
         let next = own().filter(|s| s.at[1] == off).min_by_key(|s| s.text.start);
         let Some(s) = own().filter(|s| s.at[1] < off).max_by_key(|s| s.at[1]) else { return next.or_else(|| own().min_by_key(|s| s.at[1])).map(|s| s.text.start) };

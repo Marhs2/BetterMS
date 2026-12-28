@@ -139,23 +139,52 @@ impl Rows {
     /// 글의 `from`(줄의 처음)부터 뒤를 나눈다. 뒤에 덧붙은 글은 마지막 줄부터만 다시 나눈다.
     fn lay(&mut self, text: &str, from: u32, ts: &Arc<TextSystem>) {
         self.rows.truncate(self.rows.partition_point(|r| r.at < from));
-        let mut no = self.rows.last().map_or(0, |r| r.line + 1);
+        let no = self.rows.last().map_or(0, |r| r.line + 1);
         let window = WindowTextSystem::new(ts.clone());
         let mut w = Widths { ts: &window, font: self.look.font(), size: self.look.em(), low: vec![f32::NAN; 0x10000], more: Default::default() };
-        let count = no as usize + text[from as usize..].bytes().filter(|b| *b == b'\n').count() + 1;
-        self.gut = if self.look.nums { count.to_string().len() as f32 * w.of('0') + 34.0 } else { 0.0 };
+        self.gut = self.gutter(no as usize + text[from as usize..].bytes().filter(|b| *b == b'\n').count() + 1, &mut w);
+        self.lines(text, from as usize, text.len(), no, &mut w);
+        self.close(text);
+    }
+    /// 글의 끝에 놓을 빈 줄과 줄 수
+    fn close(&mut self, text: &str) {
+        // 줄 바꿈으로 끝나면 빈 줄이 하나 더 있다. 글의 끝을 고르거나 찾아갈 자리가 된다.
+        if self.rows.is_empty() || text.ends_with('\n') && self.rows.last().is_some_and(|r| (r.at as usize) < text.len()) { let line = self.rows.last().map_or(0, |r| r.line + 1); self.rows.push(Row { at: text.len() as u32, line }) }
+        self.lines = self.rows.last().map_or(0, |r| r.line + (r.at < text.len() as u32) as u32).max(1);
+    }
+    fn gutter(&self, lines: usize, w: &mut Widths) -> f32 { if self.look.nums { lines.to_string().len() as f32 * w.of('0') + 34.0 } else { 0.0 } }
+
+    /// `a`부터 `old`바이트를 `new`바이트로 바꾼 글에 맞춘다. 고친 줄만 다시 나누고 뒤의 줄은 자리만 옮긴다.
+    pub fn splice(&mut self, text: &str, a: usize, old: usize, new: usize, ts: &Arc<TextSystem>) {
+        let from = text[..a].rfind('\n').map_or(0, |i| i + 1);
+        let end = text[a + new..].find('\n').map(|i| a + new + i + 1);
+        let i = self.rows.partition_point(|r| (r.at as usize) < from);
+        let k = end.map_or(self.rows.len(), |e| self.rows.partition_point(|r| (r.at as usize) < e - new + old));
+        let mut tail = self.rows.split_off(k);
+        let no = self.rows.get(i).map_or(0, |r| r.line);
+        self.rows.truncate(i);
+        let window = WindowTextSystem::new(ts.clone());
+        let mut w = Widths { ts: &window, font: self.look.font(), size: self.look.em(), low: vec![f32::NAN; 0x10000], more: Default::default() };
+        let next = self.lines(text, from, end.unwrap_or(text.len()), no, &mut w);
+        if let Some(was) = tail.first().map(|r| r.line) { for r in &mut tail { (r.at, r.line) = ((r.at as usize + new - old) as u32, r.line - was + next) } }
+        self.rows.append(&mut tail);
+        self.close(text);
+        let gut = self.gutter(self.rows.last().map_or(0, |r| r.line as usize) + 1, &mut w);
+        // 줄 번호의 자릿수가 바뀌면 글을 놓을 폭도 바뀐다.
+        if gut != self.gut { if self.look.wrap { self.rows.clear(); self.lay(text, 0, ts) } else { self.gut = gut } }
+    }
+
+    /// `a`부터 `end`까지의 줄들을 나누고 다음 줄의 번호를 준다.
+    fn lines(&mut self, text: &str, mut a: usize, end: usize, mut no: u32, w: &mut Widths) -> u32 {
         let wide = if self.look.wrap { (self.look.wide - self.look.pad()[0] * 2.0 - if self.look.nums { self.gut - self.look.pad()[0] } else { 0.0 }).max(80.0) } else { f32::MAX };
         let tab = w.of(' ') * TAB;
-        let mut a = from as usize;
-        while a < text.len() {
+        while a < end {
             let e = text[a..].find('\n').map_or(text.len(), |i| a + i);
-            self.split(&text[a..e], a, no, wide, tab, &mut w);
+            self.split(&text[a..e], a, no, wide, tab, w);
             no += 1;
             a = e + 1;
         }
-        // 줄 바꿈으로 끝나면 빈 줄이 하나 더 있다. 글의 끝을 고르거나 찾아갈 자리가 된다.
-        if self.rows.is_empty() || text.ends_with('\n') && from as usize <= text.len() { self.rows.push(Row { at: text.len() as u32, line: no }) }
-        self.lines = self.rows.last().map_or(0, |r| r.line + (r.at < text.len() as u32) as u32).max(1);
+        no
     }
 
     fn split(&mut self, s: &str, base: usize, line: u32, wide: f32, tab: f32, w: &mut Widths) {
@@ -247,19 +276,39 @@ impl Plain {
         let r = Arc::make_mut(&mut r);
         r.lay(text, text[..was].rfind('\n').map_or(0, |i| i as u32 + 1), &self.ts);
     }
+    /// 글의 여러 곳이 바뀌었다: [처음, 있던 길이, 새 길이]. 자리는 바뀌기 전의 글에서 센다.
+    pub fn edited(&self, text: &str, l: &[[usize; 3]]) {
+        let mut r = self.rows.write().unwrap_or_else(|e| e.into_inner());
+        let r = Arc::make_mut(&mut r);
+        match l { [[a, old, new]] => r.splice(text, *a, *old, *new, &self.ts), _ => { r.rows.clear(); r.lay(text, 0, &self.ts) } }
+    }
+    /// 글과 함께 새 문서에 옮긴다.
+    pub fn twin(&self) -> Plain { Plain { rows: RwLock::new(self.rows()), ts: self.ts.clone(), facts: self.facts.clone(), ..*self } }
     /// 파일의 끝부분만 읽었다.
     pub fn tail(&self) -> bool { self.facts.cut.is_some_and(|c| c[0] > 0) }
 
     fn left(&self, r: &Rows, s: Sight) -> f64 { ((s.room[0] - r.size()[0] * s.zoom) / 2.0).max(0.0) - s.scroll[0] }
 
-    pub fn hit(&self, text: &str, s: Sight, p: [f64; 2]) -> u32 {
+    /// 화면 자리에서 가장 가까운 글의 자리와, 그것이 이어지는 줄의 끝인지
+    pub fn hit(&self, text: &str, s: Sight, p: [f64; 2]) -> (u32, bool) { self.hit_row(text, s, p[0], self.rows().over((p[1] + s.scroll[1]) / s.zoom)) }
+    pub fn hit_row(&self, text: &str, s: Sight, x: f64, row: usize) -> (u32, bool) {
         let r = self.rows();
-        let row = r.over((p[1] + s.scroll[1]) / s.zoom);
         let span = r.span(text, row);
         let b = bits(&WindowTextSystem::new(self.ts.clone()), text, span.clone(), r.look, s.zoom as f32, 0);
-        let x = (p[0] - self.left(&r, s)) as f32 - r.left() * s.zoom as f32;
+        let x = (x - self.left(&r, s)) as f32 - r.left() * s.zoom as f32;
         let k = &b[b.partition_point(|b| b.x <= x).max(1) - 1];
-        (k.at + k.line.closest_index_for_x(px(x - k.x))).min(span.end) as u32
+        let at = (k.at + k.line.closest_index_for_x(px(x - k.x))).min(span.end);
+        (at as u32, at > span.start && r.rows.get(row + 1).is_some_and(|n| n.at as usize == at))
+    }
+    /// 커서가 놓인 줄. `tail`이면 `at`에서 끝나는 줄이다.
+    pub fn row(&self, at: u32, tail: bool) -> usize { let r = self.rows(); let i = r.row(at); if tail && i > 0 && r.at(i) == at && r.line(i - 1) == r.line(i) { i - 1 } else { i } }
+    /// 커서가 놓이는 화면 자리: 왼쪽, 위, 아래
+    pub fn caret(&self, text: &str, s: Sight, at: u32, tail: bool) -> [f64; 3] {
+        let (r, row) = (self.rows(), self.row(at, tail));
+        let x = r.left() + across(&bits(&WindowTextSystem::new(self.ts.clone()), text, r.span(text, row), r.look, 1.0, 0), at as usize);
+        let [y, z] = [r.y(row) - s.scroll[1] / s.zoom, s.zoom];
+        let gap = (r.look.high() - r.look.em() * 1.3) as f64 / 2.0;
+        [self.left(&r, s) + x as f64 * z, (y + gap) * z, (y + r.look.high() as f64 - gap) * z]
     }
 
     /// 글의 자리가 종이 왼쪽에서 얼마나 떨어졌는지(배율 1)
@@ -363,6 +412,29 @@ mod tests {
         p.grown(&more, text.len());
         let (whole, _) = rows(&more, look);
         assert_eq!((p.rows().rows.iter().map(|r| (r.at, r.line)).collect::<Vec<_>>(), p.rows().lines), (whole.rows.iter().map(|r| (r.at, r.line)).collect(), 5));
+    }
+
+    #[test]
+    fn edits_lay_only_their_lines() {
+        let ts = Arc::new(TextSystem::new(crate::grid::test_text()));
+        for look in [Look { wrap: true, code: true, nums: true, wide: 48.0 + 140.0, ..Look::default() }, Look { wide: 300.0, ..Look::default() }] {
+            let mut text = "가 나 다 라 마 바 사 아 자 차 카 타 파 하 이어지는 긴 줄\n둘\n\n넷 하나 둘 셋 넷 다섯 여섯 일곱 여덟\n".to_string();
+            let mut r = Rows::new(&text, look, &ts);
+            let mut seed = 7usize;
+            for i in 0..400 {
+                let mut next = |n: usize| { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (seed >> 33) % n };
+                let at = |n: usize| (n..).find(|i| text.is_char_boundary(*i)).unwrap();
+                let (mut a, mut b) = (at(next(text.len() + 1)), at(next(text.len() + 1)));
+                if a > b { (a, b) = (b, a) }
+                if i % 9 > 0 { b = at((a + next(6)).min(text.len())).max(a) }
+                let new = ["", "가", "\n", "나\n\n다", "긴 글을 넣어 줄이 여러 개가 되게 한다", "\n\n\n\n\n\n\n"][next(6)];
+                text.replace_range(a..b, new);
+                r.splice(&text, a, b - a, new.len(), &ts);
+                let whole = Rows::new(&text, look, &ts);
+                let of = |r: &Rows| (r.rows.iter().map(|r| (r.at, r.line)).collect::<Vec<_>>(), r.lines, r.gut);
+                assert_eq!(of(&r), of(&whole), "{i} {a}..{b} {new:?} {text:?}");
+            }
+        }
     }
 
     #[test]

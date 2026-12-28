@@ -129,7 +129,7 @@ impl Doc {
     pub fn aim(&self, s: Sight, p: [f64; 2]) -> Option<(u32, bool)> { self.aim_in(s, p, &(0..u32::MAX)) }
     /// `on` 안의 글에서만 찾는다.
     pub fn aim_in(&self, s: Sight, p: [f64; 2], on: &Range<u32>) -> Option<(u32, bool)> {
-        if let Some(t) = &self.plain { return Some((t.hit(&self.text, s, p), false)) }
+        if let Some(t) = &self.plain { return Some(t.hit(&self.text, s, p)) }
         let y = ((p[1] + s.scroll[1]) / s.zoom) as f32;
         let away = |v: f32, a: f32, b: f32| (a - v).max(v - b).max(0.0);
         let row = self.row(self.pages.partition_point(|p| p.y - GAP / 2.0 <= y).max(1) - 1);
@@ -163,9 +163,13 @@ impl Doc {
         end
     }
     /// 커서가 놓인 줄의 글
-    pub fn row_text(&self, at: u32, tail: bool) -> Option<Range<u32>> { self.row_at(at, tail).map(|r| r.2.text.clone()) }
+    pub fn row_text(&self, at: u32, tail: bool) -> Option<Range<u32>> {
+        if let Some(t) = &self.plain { let (r, i) = (t.rows(), t.row(at, tail)); return Some(r.at(i)..if i + 1 < r.count() { r.at(i + 1) } else { self.text.len() as u32 }) }
+        self.row_at(at, tail).map(|r| r.2.text.clone())
+    }
     /// 커서가 놓이는 화면 자리: 왼쪽, 위, 아래
     pub fn caret(&self, s: Sight, at: u32, tail: bool) -> Option<[f64; 3]> {
+        if let Some(t) = &self.plain { return Some(t.caret(&self.text, s, at, tail)) }
         let (p, c, l) = self.row_at(at, tail)?;
         let g: Vec<_> = self.glyphs(c, l).collect();
         let end = |i: usize| g.get(i + 1).map_or(l.w, |g| g.x);
@@ -247,6 +251,7 @@ impl Doc {
     }
 
     pub fn copy(&self, a: u32, b: u32) -> String {
+        if self.plain.is_some() { return self.text[a as usize..b as usize].into() }
         let one = |r: Range<u32>| self.text[r.start as usize..r.end as usize].replace('\u{fffc}', "");
         let Some(l) = self.block([a, b]) else { return one(a..b) };
         let (mut o, mut row) = (String::new(), None);

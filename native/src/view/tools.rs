@@ -168,13 +168,25 @@ impl View {
 
     pub(super) fn tool_bar(&self, window: &Window, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let word = self.is_word();
-        if !self.tools || !word && !self.is_sheets() { return None }
+        if !self.tools || !word && !self.is_sheets() && !self.is_md() { return None }
         let me = cx.entity();
         // 펼친 목록을 설명이 가리지 않게 한다.
         let calm = self.edit.dye.is_none() && self.edit.grid.is_none() && self.focus.is_focused(window);
-        let b = Bar { v: self, t: self.theme(), calm, cmds: if word { self.word_commands(&me) } else { self.edit_commands(&me) } };
+        let b = Bar { v: self, t: self.theme(), calm, cmds: if word { self.word_commands(&me) } else if self.is_md() { self.pad_commands(&me) } else { self.edit_commands(&me) } };
         let root = div().id("tools").flex().flex_none().items_center().gap(px(1.0)).h(px(38.0)).px(px(8.0)).bg(rgba(b.t.surface)).border_b_1().border_color(rgba(b.t.line)).overflow_x_scroll();
-        Some(if word { self.word_bar(root, b, cx) } else { self.cell_bar(root, b, cx) })
+        Some(if word { self.word_bar(root, b, cx) } else if self.is_md() { self.md_bar(root, b, cx) } else { self.cell_bar(root, b, cx) })
+    }
+    /// 읽기 모양과 원문을 오가는 단추와, 원문에서 자주 쓰는 기호
+    fn md_bar(&self, root: Stateful<Div>, b: Bar, cx: &mut Context<Self>) -> Stateful<Div> {
+        let raw = self.ask.raw;
+        let way = |id: &'static str, say: &'static str, to: bool, cx: &mut Context<Self>| b.tip(self.button(id, id).when(raw == to, |d| d.bg(rgba(b.t.pick)).text_color(rgba(b.t.mark)).font_weight(FontWeight::SEMIBOLD)), say)
+            .on_click(cx.listener(move |s, _, w, cx| { s.set_raw(to, w, cx); s.focus.focus(w, cx) }));
+        root.child(way("읽기", "읽기 모양으로 보기 (Ctrl+U)", false, cx)).child(way("원문", "원문 고치기 (Ctrl+U)", true, cx)).when(raw, |r| r.child(b.bar())
+            .child(b.one("head", "제목").child(b.pic("heading")).on_click(cx.listener(|s, e: &gpui::ClickEvent, _, cx| { let l = s.pad_commands(&cx.entity()).into_iter().filter(|c| c.name.starts_with("제목") || *c.name == *"본문").collect(); s.drop_list(e.position(), l, cx) })))
+            .child(b.tool("굵게", "굵게 (Ctrl+B)", b.word(false).font_weight(FontWeight::BOLD).child("가").into_any_element()))
+            .child(b.tool("기울임꼴", "기울임꼴 (Ctrl+I)", b.word(false).italic().child("가").into_any_element()))
+            .child(b.tool("코드", "코드 (Ctrl+E)", b.pic("code"))).child(b.tool("링크 넣기", "링크 (Ctrl+Shift+K)", b.pic("link")))
+            .child(b.tool("글머리 목록", "글머리 목록 (Ctrl+Shift+L)", b.pic("bullets"))).child(b.tool("번호 목록", "번호 목록", b.pic("numbers"))))
     }
     fn cell_bar(&self, root: Stateful<Div>, b: Bar, cx: &mut Context<Self>) -> Stateful<Div> {
         let l = self.worn();

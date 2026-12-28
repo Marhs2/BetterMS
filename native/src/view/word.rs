@@ -19,9 +19,9 @@ pub(super) struct Caret {
     /// 붙든 끝과 커서
     pub(super) pick: [Pos; 2],
     /// 커서가 이어지는 줄의 끝에 있다. 다음 줄의 처음과 글에서는 같은 자리다.
-    tail: bool,
+    pub(super) tail: bool,
     /// 위아래로 옮기는 동안 지키는 가로 자리 (배율 1에서)
-    x: Option<f64>,
+    pub(super) x: Option<f64>,
     /// 글이 없는 자리에서 고른 서식. 다음에 적는 글에 입힌다.
     wear: Value,
     /// 입력기가 아직 조합하는 글이 문서에서 놓인 곳
@@ -50,7 +50,7 @@ pub(super) fn style_name(s: &str) -> String {
 impl View {
     /// 글을 고칠 수 있는 문서
     pub fn is_word(&self) -> bool { self.is_deck() || self.pages.as_ref().is_some_and(|d| !d.seats.is_empty()) }
-    fn can_write(&self) -> bool { self.is_word() && !self.edit.moving }
+    pub(super) fn can_write(&self) -> bool { (self.is_word() || self.is_pad()) && !self.edit.moving }
     pub(super) fn writing(&self) -> bool { self.edit.caret.is_some() }
     fn caret(&self) -> Option<Pos> { self.edit.caret.as_ref().map(|c| c.pick[1]) }
 
@@ -101,14 +101,14 @@ impl View {
         let (Some(c), Some(d)) = (&self.edit.caret, &self.pages) else { return };
         if let [Some(a), Some(b)] = c.pick.map(|p| d.byte(p)) { self.text = [a, b] }
     }
-    fn go(&mut self, to: Pos, tail: bool, more: bool, cx: &mut Context<Self>) {
+    pub(super) fn go(&mut self, to: Pos, tail: bool, more: bool, cx: &mut Context<Self>) {
         let Some(c) = &self.edit.caret else { return };
         self.set_caret([if more { c.pick[0] } else { to }, to], tail, cx);
         self.show_pick();
         self.follow_caret();
     }
     /// 커서가 보이게 민다.
-    fn follow_caret(&mut self) {
+    pub(super) fn follow_caret(&mut self) {
         let (Some(c), Some(d), room) = (&self.edit.caret, &self.pages, self.room()) else { return };
         let Some([x, a, b]) = d.caret(Sight { scroll: self.goal, ..self.sight() }, self.text[1], c.tail) else { return };
         let push = |a: f64, b: f64, room: f64, edge: f64| if a < edge { a - edge } else { (b - room + edge).max(0.0) };
@@ -166,6 +166,7 @@ impl View {
 
     /// 글을 고치는 동안의 키. 받았으면 참
     pub(super) fn word_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.is_text() { return self.pad_key(e, window, cx) }
         if !self.can_write() { return false }
         let combo = combo(&e.keystroke);
         // 앞의 일을 마쳐야 할 수 있게 되는 명령도 있다.
@@ -279,7 +280,7 @@ impl View {
         let p = d.spots.iter().map(|s| s.para).filter(|p| inside(*p)).max()?;
         d.units(p).last().map(|u| [p, u.0.end]).or_else(|| d.seats.iter().filter(|s| s.at[0] == p).map(|s| s.at).min())
     }
-    fn line_edge(&mut self, end: bool, more: bool, cx: &mut Context<Self>) {
+    pub(super) fn line_edge(&mut self, end: bool, more: bool, cx: &mut Context<Self>) {
         let (Some(d), Some(c)) = (self.pages.clone(), &self.edit.caret) else { return };
         let Some(r) = d.row_text(self.text[1], c.tail) else { return };
         let hard = d.text[r.start as usize..r.end as usize].ends_with('\n');
@@ -373,6 +374,7 @@ impl View {
     }
     /// 고른 것을 `text`로 바꾼다.
     fn replace(&mut self, at: [Pos; 2], text: &str, join: bool, cx: &mut Context<Self>) -> bool {
+        if self.is_text() { return self.pad_replace(at, text, join, cx) }
         // 문단 안의 일은 쪽을 다시 놓기 전에도 이어서 할 수 있게 글을 따라 고쳐 둔다.
         let units = (at[0][0] == at[1][0] && !text.contains(['\u{b}', '\u{c}'])).then(|| self.units(at[0][0])).flatten().and_then(|mut u| {
             let (a, b) = (at[0][1], at[1][1]);
@@ -400,7 +402,7 @@ impl View {
         let Some(at) = self.edit.caret.as_ref().map(|c| sorted(c.pick)) else { return };
         self.replace(at, text, false, cx);
     }
-    fn erase(&mut self, at: [Pos; 2], more: bool, cx: &mut Context<Self>) {
+    pub(super) fn erase(&mut self, at: [Pos; 2], more: bool, cx: &mut Context<Self>) {
         let join = more && self.edit.caret.as_ref().is_some_and(|c| c.last == Some((Did::Erase, c.pick[1])));
         if self.replace(at, "", join, cx) && more { if let Some(c) = &mut self.edit.caret { c.last = Some((Did::Erase, c.pick[1])) } }
     }
@@ -423,10 +425,11 @@ impl View {
         let same = typed.is_some_and(|_| self.edit.sent == text);
         if !same && !self.replace(at, &text, join, cx) { self.edit.pen.update(cx, |p, cx| { p.take(); cx.notify() }); return }
         self.edit.sent = text.clone();
+        let n = if self.is_text() { text.len() } else { text.chars().count() } as u32;
         let Some(c) = &mut self.edit.caret else { return };
         let end = c.pick[1];
         c.last = Some((Did::Type, end));
-        c.typed = open.then(|| [[end[0], end[1].saturating_sub(text.chars().count() as u32)], end]);
+        c.typed = open.then(|| [[end[0], end[1].saturating_sub(n)], end]);
         if open { c.wear = wear }
     }
     pub(super) fn copy_text(&mut self, cx: &mut Context<Self>) {
@@ -436,25 +439,26 @@ impl View {
         // shortcut: 글만 옮긴다. 서식까지 붙이려면 엔진이 조각을 내주어야 한다.
         if a < b { cx.write_to_clipboard(ClipboardItem::new_string(d.copy(a, b))) }
     }
-    fn cut_text(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn cut_text(&mut self, cx: &mut Context<Self>) {
         if self.edit.caret.is_none() && !self.edit.picked.l.is_empty() { self.copy_shapes(cx); self.shapes(json!({ "do": "del" }), cx); return }
         let Some(at) = self.edit.caret.as_ref().map(|c| sorted(c.pick)).filter(|p| p[0] < p[1]) else { return };
         self.copy_text(cx);
         self.erase(at, false, cx);
     }
-    fn paste_text(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn paste_text(&mut self, cx: &mut Context<Self>) {
         if self.is_deck() && self.paste_shapes(cx) { return }
         let c = cx.read_from_clipboard();
         if !self.writing() { return cx.emit(note("붙여 넣을 곳을 먼저 눌러 주세요")) }
         // 표나 글을 복사하면 글과 함께 그 모습의 그림도 담는 프로그램이 있다.
         let Some(t) = c.as_ref().and_then(|c| c.text()).filter(|t| !t.is_empty()) else {
-            if !c.is_some_and(|c| !self.is_deck() && self.paste_photos(&c, cx)) { cx.emit(note("붙여 넣을 것이 없습니다")) }
+            if !c.is_some_and(|c| !self.is_deck() && !self.is_text() && self.paste_photos(&c, cx)) { cx.emit(note("붙여 넣을 것이 없습니다")) }
             return;
         };
         self.insert_text(&t.replace("\r\n", "\n").replace('\r', "\n"), cx);
     }
     pub(super) fn undo_word(&mut self, again: bool, cx: &mut Context<Self>) {
         self.stop_pen(cx);
+        if self.is_text() { return self.pad_turn(again, cx) }
         self.write("/api/undo", json!({ "again": again }), cx);
     }
 

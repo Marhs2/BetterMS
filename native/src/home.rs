@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 pub enum Go { Open(Vec<String>), Pick, /** 이 확장자의 새 문서 */ New(&'static str) }
 /// 새로 만들 수 있는 것: (확장자, 그림, 이름)
-pub const NEW: [(&str, &str, &str); 4] = [("docx", "docx", "Word"), ("xlsx", "xlsx", "Excel"), ("pptx", "pptx", "PowerPoint"), ("hwpx", "hwp", "한글")];
+pub const NEW: [(&str, &str, &str); 6] = [("docx", "docx", "Word"), ("xlsx", "xlsx", "Excel"), ("pptx", "pptx", "PowerPoint"), ("hwpx", "hwp", "한글"), ("txt", "text", "텍스트"), ("md", "text", "Markdown")];
 impl EventEmitter<Go> for Home {}
 
 pub struct Home {
@@ -155,7 +155,7 @@ impl Home {
                 .on_click(cx.listener(|s, _, _, cx| cx.emit(Go::Open(s.again.clone()))))
         });
         let make = div().flex().flex_col().items_center().gap(px(6.0)).child(div().text_size(px(12.5 * k)).text_color(rgba(t.ink2)).child("새로 만들기"))
-            .child(div().flex().gap(px(4.0)).children(NEW.map(|(ext, kind, name)| div().id(ext).flex().flex_col().items_center().gap(px(6.0)).w(px(80.0 * k)).py(px(9.0)).rounded(px(12.0)).hover(|s| s.bg(rgba(t.surface & !0xff | 0xb8))).role(gpui::Role::Button).aria_label(format!("새 {name} 문서"))
+            .child(div().flex().flex_wrap().justify_center().max_w(px(260.0 * k)).gap(px(4.0)).children(NEW.map(|(ext, kind, name)| div().id(ext).flex().flex_col().items_center().gap(px(6.0)).w(px(80.0 * k)).py(px(9.0)).rounded(px(12.0)).hover(|s| s.bg(rgba(t.surface & !0xff | 0xb8))).role(gpui::Role::Button).aria_label(format!("새 {name} 문서"))
                 .child(icon::file(kind, 24.0 * k)).child(div().text_size(px(12.5 * k)).font_weight(FontWeight::MEDIUM).child(name)).on_click(cx.listener(move |_, _, _, cx| cx.emit(Go::New(ext)))))));
         div().flex().flex_none().flex_col().items_center().gap(px(22.0)).when(!first, |s| s.w(px(340.0 * k))).child(drop.when(!first, |s| s.w_full())).child(make).children(again)
     }

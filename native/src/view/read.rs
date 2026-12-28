@@ -203,6 +203,7 @@ impl View {
         if memo.is_some() { (self.read.memo, self.read.shut) = (memo, false); cx.notify() }
     }
     pub(super) fn hover_page(&mut self, p: [f64; 2], cx: &mut Context<Self>) {
+        if self.plain().is_some() { let c = (p[0] >= 0.0 && p[1] >= 0.0).then_some(CursorStyle::IBeam); if self.book.cursor != c { self.book.cursor = c; cx.notify() } return }
         let (Some(d), room) = (self.leaf().cloned(), self.room()) else { return };
         let inside = p[0] >= 0.0 && p[1] >= 0.0 && p[0] < room[0] && p[1] < room[1];
         let link = inside.then(|| self.link(&d, p)).flatten();

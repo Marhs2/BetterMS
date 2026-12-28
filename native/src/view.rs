@@ -5,6 +5,7 @@ mod edit;
 mod extra;
 mod figure;
 mod hunt;
+mod pad;
 mod notes;
 mod player;
 mod read;
@@ -276,6 +277,8 @@ impl View {
         let focus = cx.focus_handle();
         let edit = edit::Edit::new(&focus, cx);
         let mut v = View { dark, tools: cx.try_global::<Prefs>().is_none_or(|p| p.tools), tone: cx.try_global::<Prefs>().map_or(Tone::White, |p| p.tone), focus, edit, path, name, kind, slot: from.as_ref().map(|d| Slot::of(d.file.clone())), from, guard: None, slow: Duration::ZERO, peek: false, lost: false, told: false, share: 1.0, went: None, meta: None, sheet: None, pages: None, player: None, text: [0; 2], shots: Default::default(), tab: 0, wait: false, fail: None, about: About::default(), pass: None, ask: Ask::default(), fit: false, leap: false, reel: None, laying: (Look::default(), Task::ready(())), back, still: false, print: None, zoom: 1.0, scroll: [0.0; 2], goal: [0.0; 2], sel: [0; 4], ring: [0.0; 4], slide: 0.0, last: Instant::now(), drag: Drag::None, area: Bounds::default(), tally: vec![], book, read: Default::default(), find: None, hunt: Default::default(), hits: Default::default(), hit: 0, job: Task::ready(()), search: Task::ready(()) };
+        // 새 글은 쓰려고 만든 것이라 원문부터 보인다.
+        v.ask.raw = v.fresh() && v.kind == "text";
         v.open(window, cx);
         v
     }
@@ -371,6 +374,9 @@ impl View {
 
     /// 텍스트를 다른 방법으로 다시 읽는다.
     fn reask(&mut self, ask: Ask, window: &mut Window, cx: &mut Context<Self>) {
+        let (edited, near) = (self.edit.real || self.edit.steps != [0; 2], (ask.encoding, ask.part) == (self.ask.encoding, self.ask.part));
+        if near && self.is_text() && self.plain().is_none_or(|p| p.facts.cut.is_none()) && (edited || ask.raw != self.ask.raw) { return self.flip(ask, Some(window), cx) }
+        if self.edit.real { return cx.emit(Say::Note(Note::new("edit", "고친 것을 먼저 저장하세요. 파일을 다시 읽으면 사라집니다"))) }
         self.leap = ask.part.is_some() && ask.part != self.ask.part;
         let same = (ask.part, ask.pretty, ask.raw) == (self.ask.part, self.ask.pretty, self.ask.raw);
         self.ask = ask;
@@ -459,17 +465,17 @@ impl View {
         if let Some(l) = self.reviewed(cx) { return vec![l] }
         let (Some(d), Some(p)) = (&self.pages, self.plain()) else { return vec![] };
         let mut l = vec![];
-        if self.ask.pretty { l.push(("읽기 좋게 줄을 나눈 모습입니다. 파일은 그대로입니다.".into(), Some(("원래 모양으로", act(&me, Self::tidy))))) }
+        if self.ask.pretty { l.push(("읽기 좋게 줄을 나눈 모습입니다. 고치려면 원래 모양으로 돌아가세요.".into(), Some(("원래 모양으로", act(&me, Self::tidy))))) }
         else if p.json && p.rows().lines < 4 && d.text.len() > 400 { l.push(("한 줄로 이어 쓴 JSON입니다.".into(), Some(("정리해서 보기", act(&me, Self::tidy))))) }
         if p.facts.bad { l.push(("읽을 수 없는 글자가 있습니다. 글자가 깨져 보이면 인코딩을 바꿔 보세요.".into(), Some(("인코딩 바꾸기", act(&me, Self::encodings))))) }
         if let Some(c) = p.facts.cut {
             let (tail, size) = (p.tail(), crate::desk::size);
             let side = if tail { "끝" } else { "앞" };
             let part = if tail { None } else { Some("tail") };
-            l.push((if self.ask.pretty { format!("정리한 글이 길어 {side}부분만 보입니다.") } else { format!("파일이 커서 {side}부분만 보입니다 (전체 {} 가운데 {}).", size(p.facts.size), size(c[1] - c[0])) },
+            l.push((if self.ask.pretty { format!("정리한 글이 길어 {side}부분만 보입니다.") } else { format!("파일이 커서 {side}부분만 보입니다 (전체 {} 가운데 {}). 고칠 수 없습니다.", size(p.facts.size), size(c[1] - c[0])) },
                 Some((if tail { "앞부분 보기" } else { "끝부분 보기" }, act(&me, move |s, w, cx| { let a = Ask { part, ..s.ask.clone() }; s.reask(a, w, cx) })))));
         }
-        if d.text.is_empty() { l.push(("빈 파일입니다.".into(), None)) }
+        if d.text.is_empty() && !self.is_pad() { l.push(("빈 파일입니다.".into(), None)) }
         l
     }
 
@@ -499,6 +505,7 @@ impl View {
             let _ = me.update_in(cx, |s, window, cx| {
                 match done {
                     Ok((doc, about)) => {
+                        let on = s.writing() && s.plain().is_some();
                         if s.from.is_none() { s.forsake(cx) }
                         (s.wait, s.fail, s.about, s.still) = (false, None, about, again);
                         // 되살린 것은 아직 저장하지 않은 것이다. 그사이에 바뀐 파일을 덮어쓰지 않게 그때의 도장을 쓴다.
@@ -536,6 +543,7 @@ impl View {
                             s.restore(&b, cx);
                             if !again && s.goal.iter().any(|g| *g > 40.0) { cx.emit(Say::Note(Note::new("place", "지난번에 보던 곳입니다").act("처음으로", act(&cx.entity(), |s, _, cx| s.top(cx))))) }
                         }
+                        if on { s.aimed(false, cx) }
                         s.read.auto = (s.zoom - fit).abs() < 0.01;
                         s.landed_again(fit, cx);
                         if std::mem::take(&mut s.leap) || end { s.scroll_to([0.0, f64::MAX]); s.scroll = s.goal }
@@ -963,6 +971,7 @@ impl View {
         }
         l.extend(s.book_commands(me));
         l.extend(s.word_commands(me));
+        l.extend(s.pad_commands(me));
         l.extend(s.read_commands(me));
         l.extend(s.deck_commands(me));
         if let Some(p) = s.plain() {
@@ -972,10 +981,10 @@ impl View {
                 l.push(Cmd::new(name, key, act(me, move |_, _, cx| crate::prefs::change(cx, |p| { let l = if code { &mut p.code } else { &mut p.prose }; l[i] = !l[i] }))).of("이 문서").on(now[i] && !(i == 1 && p.tail())).off(i == 1 && p.tail()));
             }
             if p.json { l.push(Cmd::new(if s.ask.pretty { "JSON 원래 모양으로 보기" } else { "JSON 정리해서 보기" }, "Ctrl+U", act(me, Self::tidy)).of("이 문서")) }
-            if p.md { l.push(Cmd::new("읽기 모양으로 보기", "Ctrl+U", act(me, |s, w, cx| { let a = Ask { raw: false, ..s.ask.clone() }; s.reask(a, w, cx) })).of("이 문서")) }
+            if p.md { l.push(Cmd::new("읽기 모양으로 보기", "Ctrl+U", act(me, |s, w, cx| s.set_raw(false, w, cx))).of("이 문서")) }
             l.push(Cmd::new(format!("인코딩 바꾸기 (지금 {})", p.facts.encoding), "", act(me, Self::encodings)).of("이 문서"));
         }
-        if s.pages.as_ref().is_some_and(|d| d.html.is_some()) { l.push(Cmd::new("원문 그대로 보기", "Ctrl+U", act(me, |s, w, cx| { let a = Ask { raw: true, ..s.ask.clone() }; s.reask(a, w, cx) })).of("이 문서")) }
+        if s.pages.as_ref().is_some_and(|d| d.html.is_some()) { l.push(Cmd::new("원문 고치기", "Ctrl+U", act(me, |s, w, cx| s.set_raw(true, w, cx))).of("이 문서")) }
         if s.photo().is_some() {
             l.push(Cmd::new("창에 맞춤 / 실제 크기", "", act(me, |s, _, cx| s.swap(s.middle(), cx))).of("이 문서"));
             l.push(Cmd::new("왼쪽으로 돌리기", "Ctrl+[", act(me, |s, w, cx| s.rotate(3, w, cx))).of("이 문서"));
@@ -1010,7 +1019,8 @@ impl View {
             let r = p.rows();
             if i >= r.lines as usize { cx.emit(Say::Note(Note::new("line", format!("마지막 줄은 {}줄입니다", number(r.lines as f64))))) }
             let at = r.start((i as u32).min(r.lines - 1));
-            self.text = d.para(at);
+            self.text = if self.writing() { [at, at] } else { d.para(at) };
+            if self.writing() { self.aimed(false, cx) }
             self.scroll_to([0.0, r.y(r.row(at)) * self.zoom - self.room()[1] * 0.3]);
             return cx.notify();
         }
@@ -1035,6 +1045,10 @@ impl View {
             let [a, b] = self.picked_text();
             picked = self.pages.as_ref().map_or(String::new(), |d| d.copy(a, b));
             if a < b { l.push(Cmd::line()) }
+        } else if self.is_pad() {
+            l = self.pad_menu(p, cx);
+            let [a, b] = self.picked_text();
+            picked = self.pages.as_ref().map_or(String::new(), |d| d.copy(a, b));
         } else if let Some(d) = &self.pages {
             let [a, b] = self.picked_text();
             if a < b { picked = d.copy(a, b); let t = picked.clone(); l.push(Cmd::new("복사", "Ctrl+C", act(&me, move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(t.clone()))))) }
