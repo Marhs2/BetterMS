@@ -10,6 +10,7 @@ use crate::raw::{attr, clean, hits, letters, linked, node, places, plain, stretc
 use serde_json::{json, Value};
 
 mod look;
+pub(crate) mod memo;
 mod table;
 
 type Pos = (usize, u32);
@@ -51,6 +52,7 @@ impl Word {
         let was = self.pkg.parts.clone();
         self.only = ask["only"].as_array().map(|l| l.iter().filter_map(|i| i.as_u64()).map(|i| i as usize).chain([at[0].0, at[1].0]).collect());
         let done = self.act(ask, at).and_then(|after| {
+            if let Some(t) = was.get(&self.main).and_then(|t| memo::sweep(t, self.text())) { self.pkg.parts.insert(self.main.clone(), t); }
             // 고친 뒤에도 자리를 셀 수 있어야 한다.
             self.paras = Some(places(self.text(), "p")?);
             Ok(after)
@@ -93,6 +95,9 @@ impl Word {
         }
         if ask["table"].is_object() {
             return self.table(at, &ask["table"]);
+        }
+        if ask["memo"].is_object() {
+            return self.memo(at, &ask["memo"]);
         }
         if let Some(l) = ask.get("link") {
             return self.link(at, l.as_str());
@@ -845,7 +850,7 @@ mod tests {
 
     const NS: &str = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"";
 
-    fn word(body: &str) -> Word {
+    pub(super) fn word(body: &str) -> Word {
         let mut z = zip::ZipWriter::new(std::io::Cursor::new(vec![]));
         let styles = format!("<w:styles {NS}><w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"a\"><w:name w:val=\"Normal\"/></w:style><w:style w:type=\"paragraph\" w:styleId=\"1\"><w:name w:val=\"heading 1\"/><w:next w:val=\"a\"/></w:style></w:styles>");
         for (n, t) in [
@@ -860,7 +865,7 @@ mod tests {
         }
         Word::new(Package::open(1, z.finish().unwrap().into_inner()).unwrap(), false)
     }
-    fn body(w: &Word) -> String {
+    pub(super) fn body(w: &Word) -> String {
         let t = w.pkg.text("w/doc.xml").unwrap();
         t.split_once("<w:body>").unwrap().1.split_once("</w:body>").unwrap().0.replace(" xml:space=\"preserve\"", "")
     }

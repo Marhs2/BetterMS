@@ -119,6 +119,19 @@ pub fn address(raw: &str) -> Res<String> {
     Ok(if s.contains('@') && !s.contains('/') { format!("mailto:{s}") } else { format!("https://{s}") })
 }
 /// 링크를 걸 글이 없을 때 대신 적을 글
+/// 1970년부터 센 지금의 초
+pub fn now() -> i64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.as_secs() as i64) }
+/// 1970년부터 센 초 → `2026-01-02T03:04:05Z`
+pub fn utc(s: i64) -> String {
+    // 3월에 시작하는 해로 세면 윤일이 해의 끝에 온다.
+    let day = s.div_euclid(86_400) + 719_468;
+    let (era, d) = (day.div_euclid(146_097), day.rem_euclid(146_097));
+    let y = (d - d / 1460 + d / 36_524 - d / 146_096) / 365;
+    let doy = d - (365 * y + y / 4 - y / 100);
+    let m = (5 * doy + 2) / 153;
+    let (dd, mm) = (doy - (153 * m + 2) / 5 + 1, if m < 10 { m + 3 } else { m - 9 });
+    format!("{:04}-{mm:02}-{dd:02}T{:02}:{:02}:{:02}Z", y + era * 400 + (mm < 3) as i64, s.rem_euclid(86_400) / 3600, s.rem_euclid(3600) / 60, s.rem_euclid(60))
+}
 pub fn shown(url: &str) -> &str { url.strip_prefix("mailto:").unwrap_or(url) }
 
 impl Package {
