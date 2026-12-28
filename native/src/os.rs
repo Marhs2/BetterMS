@@ -12,6 +12,21 @@ pub fn browse(url: &str, cx: &App) -> bool {
 
 pub fn reveal(path: &str, cx: &App) { cx.reveal_path(std::path::Path::new(path)) }
 
+/// 이 맥에 있는 글꼴인지. 목록은 처음 물을 때 한 번만 읽는다.
+#[cfg(target_os = "macos")]
+pub fn has_font(name: &str) -> bool {
+    static ALL: std::sync::LazyLock<std::collections::HashSet<String>> = std::sync::LazyLock::new(|| {
+        let all = unsafe { objc2_core_text::CTFontManagerCopyAvailableFontFamilyNames() };
+        // 이 함수는 글의 목록만 준다.
+        unsafe { all.cast_unchecked::<objc2_core_foundation::CFString>() }.iter().map(|n| n.to_string()).collect()
+    });
+    ALL.contains(name)
+}
+
+/// Finder가 넘긴 `file://` 주소의 경로
+#[cfg(target_os = "macos")]
+pub fn from_url(url: &str) -> Option<String> { Some(url::Url::parse(url).ok()?.to_file_path().ok()?.to_string_lossy().into_owned()) }
+
 /// 어떤 앱으로 열지 묻는 창을 띄운다.
 #[cfg(windows)]
 pub fn launch(path: &str, _: &App) {
@@ -35,20 +50,39 @@ pub fn awake(on: bool) {
         use windows::Win32::System::Power::{SetThreadExecutionState, ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED};
         unsafe { SetThreadExecutionState(if on { ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED } else { ES_CONTINUOUS }) };
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::{rc::Retained, runtime::{NSObjectProtocol, ProtocolObject}};
+        use objc2_foundation::{ns_string, NSActivityOptions, NSProcessInfo};
+        thread_local!(static HELD: std::cell::RefCell<Option<Retained<ProtocolObject<dyn NSObjectProtocol>>>> = Default::default());
+        let info = NSProcessInfo::processInfo();
+        let next = on.then(|| info.beginActivityWithOptions_reason(NSActivityOptions::UserInitiated | NSActivityOptions::IdleDisplaySleepDisabled, ns_string!("발표")));
+        if let Some(old) = HELD.replace(next) { unsafe { info.endActivity(&old) } }
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     let _ = on;
 }
 /// 마우스 화살표를 숨긴다. 움직이면 운영체제가 다시 보인다.
 pub fn hide_mouse() {
     #[cfg(windows)]
     unsafe { windows::Win32::UI::WindowsAndMessaging::SetCursor(None) };
+    #[cfg(target_os = "macos")]
+    objc2_app_kit::NSCursor::setHiddenUntilMouseMoves(true);
 }
 
 /// 글을 클립보드에 넣는다. `html`이 있으면 서식을 아는 앱(엑셀, 워드, 메일)은 그것을 붙인다.
 pub fn copy(text: String, html: Option<String>, cx: &App) {
     #[cfg(windows)]
     if let Some(h) = &html { if put(&text, &cf_html(h)).is_some() { return } }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    if let Some(h) = &html {
+        use objc2_app_kit::{NSPasteboard, NSPasteboardTypeHTML, NSPasteboardTypeString};
+        use objc2_foundation::NSString;
+        let (b, h) = (NSPasteboard::generalPasteboard(), format!("<html><head><meta charset=\"utf-8\"></head><body>{h}</body></html>"));
+        b.clearContents();
+        if unsafe { b.setString_forType(&NSString::from_str(&text), NSPasteboardTypeString) && b.setString_forType(&NSString::from_str(&h), NSPasteboardTypeHTML) } { return }
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     let _ = html;
     cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
 }

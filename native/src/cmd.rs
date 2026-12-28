@@ -1,6 +1,6 @@
 //! 지금 쓸 수 있는 기능 하나. 단축키, 오른쪽 클릭 메뉴, 검색 상자, 단축키 창이 모두 이것을 본다.
 
-use gpui::{App, Context, Entity, Keystroke, SharedString, Window};
+use gpui::{App, Context, Entity, Keystroke, Modifiers, SharedString, Window};
 use std::rc::Rc;
 
 pub type Act = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -37,16 +37,26 @@ pub fn act<T: 'static>(e: &Entity<T>, f: impl Fn(&mut T, &mut Window, &mut Conte
     Rc::new(move |w, cx| { let _ = e.update(cx, |s, cx| f(s, w, cx)); })
 }
 
+pub const MAC: bool = cfg!(target_os = "macos");
+
+/// 단축키의 `Ctrl`. 맥에서는 ⌘이다.
+pub fn ctrl(m: Modifiers) -> bool { if MAC { m.platform } else { m.control } }
+
+/// 글 속의 키 이름을 맥의 자판에 맞춘다: `지우개 (Ctrl+E)` → `지우개 (⌘E)`
+pub fn keys(s: &str) -> String { if MAC { s.replace("Ctrl+", "⌘").replace("Alt+", "⌥").replace("Shift+", "⇧") } else { s.into() } }
+
 /// 누른 키: `Ctrl+Shift+t`
 pub fn combo(k: &Keystroke) -> String {
     let m = k.modifiers;
-    [(m.control, "Ctrl+"), (m.alt, "Alt+"), (m.shift, "Shift+")].iter().filter(|m| m.0).map(|m| m.1).collect::<String>() + &k.key
+    // 맥에서 ⌘Tab은 앱을 바꾸는 키라, 탭은 다른 맥 앱처럼 ⌃Tab으로 넘긴다. 다른 ⌃ 키는 ⌘과 섞이지 않게 따로 적는다.
+    let tab = MAC && m.control && k.key == "tab";
+    [(MAC && m.control && !tab, "^+"), (ctrl(m) || tab, "Ctrl+"), (m.alt, "Alt+"), (m.shift, "Shift+")].iter().filter(|m| m.0).map(|m| m.1).collect::<String>() + &k.key
 }
 
 /// 자판에 적힌 이름: `Alt+Left` → [Alt, ←]
 pub fn caps(key: &str) -> Vec<&str> {
-    let Some(k) = key.split(' ').next().filter(|k| !k.is_empty()) else { return vec![] };
-    k.split('+').map(|k| match k { "Left" => "←", "Right" => "→", "Up" => "↑", "Down" => "↓", "PageUp" => "PgUp", "PageDown" => "PgDn", "Escape" => "Esc", "" => "+", k => k }).collect()
+    let Some(key) = key.split(' ').next().filter(|k| !k.is_empty()) else { return vec![] };
+    key.split('+').map(|k| match k { "Left" => "←", "Right" => "→", "Up" => "↑", "Down" => "↓", "PageUp" => "PgUp", "PageDown" => "PgDn", "Escape" => "Esc", "" => "+", "^" => "⌃", "Ctrl" if MAC && key.ends_with("Tab") => "⌃", "Ctrl" if MAC => "⌘", "Alt" if MAC => "⌥", "Shift" if MAC => "⇧", k => k }).collect()
 }
 
 /// 잠깐 떴다 사라지는 말. 같은 `key`의 것은 새것으로 바뀐다.
@@ -54,4 +64,14 @@ pub struct Note { pub key: String, pub text: String, pub act: Option<(&'static s
 impl Note {
     pub fn new(key: impl Into<String>, text: impl Into<String>) -> Note { Note { key: key.into(), text: text.into(), act: None } }
     pub fn act(self, name: &'static str, act: Act) -> Note { Note { act: Some((name, act)), ..self } }
+}
+
+#[cfg(test)]
+#[test]
+fn keys_follow_the_machine() {
+    fn press(s: &'static str) -> String { combo(&Keystroke::parse(s).unwrap()) }
+    let (main, tab) = if MAC { ("cmd-shift-t", "⌃") } else { ("ctrl-shift-t", "Ctrl") };
+    assert_eq!((press(main).as_str(), press("ctrl-tab").as_str()), ("Ctrl+Shift+t", "Ctrl+tab"));
+    assert_eq!(caps("Ctrl+Tab Ctrl+W"), [tab, "Tab"]);
+    if MAC { assert_eq!((press("ctrl-c").as_str(), caps("Ctrl+C"), keys("지우개 (Ctrl+E)").as_str()), ("^+c", vec!["⌘", "C"], "지우개 (⌘E)")) }
 }

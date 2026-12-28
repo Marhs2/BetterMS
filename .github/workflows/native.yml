@@ -6,7 +6,7 @@ on:
   push:
     branches: ["**"]
     tags: ["native-v*"]
-    paths: ["native/**", ".github/workflows/native.yml"]
+    paths: ["native/**", "!native/mac.*", "!native/src/print/mac.rs", ".github/workflows/native.yml"]
   workflow_dispatch:
 
 permissions:

@@ -30,7 +30,7 @@ mod solo;
 mod view;
 
 use gpui::{div, prelude::*, px, rgba, size, Animation, AnimationExt, App, Bounds, Context, Div, DragMoveEvent, Entity, EntityId, ExternalPaths, FontWeight, MouseButton, MouseDownEvent, PathPromptOptions, ScrollHandle, SharedString, Task, TitlebarOptions, Window, WindowBounds, WindowControlArea, WindowOptions};
-use cmd::Note;
+use cmd::{Note, MAC};
 use desk::{Veil, Watch};
 use folder::Folder;
 use grid::{Theme, FONT};
@@ -96,11 +96,7 @@ impl Shell {
         // 닫을 때 창과 문서마다 보던 자리를 적어 둔다.
         let me = cx.weak_entity();
         window.on_window_should_close(cx, move |w, cx| {
-            let b = w.bounds();
-            let (max, at) = (w.is_maximized(), [b.origin.x, b.origin.y, b.size.width, b.size.height].map(f32::from));
-            let full = w.is_fullscreen();
-            prefs::change(cx, |p| { p.max = max; if !max && !full { p.place = Some(at) } });
-            let _ = me.update(cx, |s, cx| { s.mark(cx); s.stop(w, cx) });
+            let _ = me.update(cx, |s, cx| s.leave(w, cx));
             true
         });
         Shell::watch(window, cx);
@@ -111,6 +107,15 @@ impl Shell {
         if paths.is_empty() { s.show(None, window, cx) } else { s.open(paths, window, cx) }
         if cx.global::<Prefs>().folder && s.at.is_some() { s.folder(window, cx) }
         s
+    }
+
+    /// 닫히기 전에 적어 둘 것을 적는다.
+    fn leave(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let b = w.bounds();
+        let (max, full, at) = (w.is_maximized(), w.is_fullscreen(), [b.origin.x, b.origin.y, b.size.width, b.size.height].map(f32::from));
+        prefs::change(cx, |p| { p.max = max; if !max && !full { p.place = Some(at) } });
+        self.mark(cx);
+        self.stop(w, cx);
     }
 
     /// 밝고 어두움이 바뀌었다.
@@ -272,7 +277,9 @@ impl Shell {
         };
         // 이름(86)과 더하기 단추(40), 창 단추(138), 나란히 보기와 검색, 끌 자리(90)를 뺀 폭을 나눠 가진다. 더 좁아지면 밀어서 본다.
         let n = self.tabs.len();
-        let w = ((f32::from(window.viewport_size().width) - if cfg!(windows) { 394.0 } else { 256.0 }) / n.max(1) as f32).clamp(118.0, 196.0);
+        // 맥의 창 단추는 왼쪽에 있고, 전체 화면에서는 숨는다.
+        let lead = if MAC && !window.is_fullscreen() { 76.0 } else { 0.0 };
+        let w = ((f32::from(window.viewport_size().width) - lead - if cfg!(windows) { 394.0 } else { 256.0 }) / n.max(1) as f32).clamp(118.0, 196.0);
         if let Some(to) = self.at.map(|i| i as f32) {
             let dt = self.last.elapsed().as_secs_f32().min(0.034);
             self.glide = to + (self.glide - to) * (-20.0 * dt).exp();
@@ -283,10 +290,10 @@ impl Shell {
         let under = div().children(self.at.map(|_| div().absolute().left(px(self.glide * w)).top_0().w(px(w)).h(px(38.0)).rounded_t(px(9.0)).bg(rgba(t.desk)).child(div().absolute().top_0().left(px(10.0)).right(px(10.0)).h(px(2.0)).rounded_b(px(2.0)).bg(rgba(t.mark)))));
         let tabs: Vec<_> = (0..n).map(|i| self.tab(i, w, t, cx).into_any_element()).collect();
         div().flex().flex_none().items_end().h(px(44.0)).bg(rgba(t.bar))
-            .child(button(t, "home", "BetterMS").mb(px(8.0)).ml(px(6.0)).mr(px(4.0)).font_weight(FontWeight::BOLD).text_color(rgba(t.ink)).on_click(cx.listener(|s, _, w, cx| s.show(None, w, cx))))
+            .child(button(t, "home", "BetterMS").mb(px(8.0)).ml(px(6.0 + lead)).mr(px(4.0)).font_weight(FontWeight::BOLD).text_color(rgba(t.ink)).on_click(cx.listener(|s, _, w, cx| s.show(None, w, cx))))
             .child(div().id("tabs").relative().flex().min_w_0().h(px(38.0)).overflow_x_scroll().track_scroll(&self.bar).child(under).children(tabs))
             .child(button(t, "add", "").aria_label("파일 열기").mb(px(8.0)).mx(px(4.0)).child(icon::line("plus", t.ink, 16.0)).on_click(cx.listener(|s, _, w, cx| s.pick(w, cx))))
-            .child(div().flex_1().h_full().window_control_area(WindowControlArea::Drag))
+            .child(div().flex_1().h_full().window_control_area(WindowControlArea::Drag).when(MAC, |d| d.on_mouse_down(MouseButton::Left, |e, w, _| if e.click_count == 2 { w.titlebar_double_click() } else { w.start_window_move() })))
             .children(self.at.map(|_| button(t, "split", "").aria_label("나란히 보기").mb(px(8.0)).when(self.two(), |d| d.bg(rgba(t.ink & !0xff | 0x17))).child(icon::line("split", t.ink, 16.0)).on_click(cx.listener(|s, _, w, cx| s.split(w, cx))).on_mouse_down(MouseButton::Right, cx.listener(|s, e, w, cx| s.pair_menu(e, w, cx)))))
             .child(button(t, "seek", "").aria_label("검색").mb(px(8.0)).mx(px(4.0)).child(icon::line("find", t.ink, 16.0)).on_click(cx.listener(|s, _, w, cx| s.palette(w, cx))))
             .children(cfg!(windows).then(|| div().flex().flex_none().h_full().child(icon("min", "\u{e921}", WindowControlArea::Min)).child(icon("max", if window.is_maximized() { "\u{e923}" } else { "\u{e922}" }, WindowControlArea::Max)).child(icon("close", "\u{e8bb}", WindowControlArea::Close))))
@@ -313,6 +320,27 @@ impl Render for Shell {
     }
 }
 
+#[cfg(target_os = "macos")]
+gpui::actions!(betterms, [Hide, HideOthers, ShowAll, Quit, Minimize, Zoom]);
+
+/// 맥의 메뉴 막대. 문서의 기능은 다른 운영체제와 같이 검색(⌘K)과 오른쪽 클릭 메뉴에 있다.
+#[cfg(target_os = "macos")]
+fn menus(cx: &mut App) {
+    use gpui::{KeyBinding, Menu, MenuItem};
+    fn on(cx: &mut App, f: fn(&mut Window)) { if let Some(w) = cx.active_window() { let _ = w.update(cx, |_, w, _| f(w)); } }
+    cx.on_action(|_: &Hide, cx| cx.hide());
+    cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
+    cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
+    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.on_action(|_: &Minimize, cx| on(cx, |w| w.minimize_window()));
+    cx.on_action(|_: &Zoom, cx| on(cx, |w| w.zoom_window()));
+    cx.bind_keys([KeyBinding::new("cmd-h", Hide, None), KeyBinding::new("alt-cmd-h", HideOthers, None), KeyBinding::new("cmd-q", Quit, None), KeyBinding::new("cmd-m", Minimize, None)]);
+    cx.set_menus([
+        Menu::new("BetterMS").items([MenuItem::action("BetterMS 가리기", Hide), MenuItem::action("기타 가리기", HideOthers), MenuItem::action("모두 보기", ShowAll), MenuItem::separator(), MenuItem::action("BetterMS 종료", Quit)]),
+        Menu::new("윈도우").items([MenuItem::action("최소화", Minimize), MenuItem::action("확대/축소", Zoom)]),
+    ]);
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let [flag, to, path] = &args[..] {
@@ -328,8 +356,14 @@ fn main() {
     // 경로는 이 프로그램이 켜진 폴더에서 풀어 보낸다.
     let args: Vec<String> = args.into_iter().map(|p| std::path::absolute(&p).map_or(p, |a| a.to_string_lossy().into_owned())).collect();
     // 이미 떠 있는 창이 있으면 그 창의 탭으로 넘기고 끝난다.
-    let Some(later) = solo::claim(&args) else { return };
-    gpui_platform::application().run(move |cx: &mut App| {
+    let Some((to, later)) = solo::claim(&args) else { return };
+    let app = gpui_platform::application();
+    // 맥은 Finder에서 연 문서를 인자가 아니라 이쪽으로 보낸다.
+    #[cfg(target_os = "macos")]
+    app.on_open_urls(move |urls| { let _ = to.send(urls.iter().filter_map(|u| os::from_url(u)).collect()); });
+    #[cfg(not(target_os = "macos"))]
+    drop(to);
+    app.run(move |cx: &mut App| {
         cx.on_window_closed(|cx, _| if cx.windows().is_empty() { cx.quit() }).detach();
         let p = Prefs::load();
         // 모니터가 바뀌어 보이지 않는 자리면 가운데에 새로 연다.
@@ -337,14 +371,20 @@ fn main() {
         let options = WindowOptions {
             window_bounds: Some(if p.max { WindowBounds::Maximized(at) } else { WindowBounds::Windowed(at) }),
             window_min_size: Some(size(px(720.0), px(480.0))),
-            titlebar: Some(TitlebarOptions { title: Some("BetterMS".into()), appears_transparent: true, traffic_light_position: None }),
+            titlebar: Some(TitlebarOptions { title: Some("BetterMS".into()), appears_transparent: true, traffic_light_position: Some(gpui::point(px(15.0), px(15.0))) }),
+            // 제목 줄에서 탭을 끌면 창이 아니라 탭이 움직이게 한다.
+            app_owns_titlebar_drag: true,
             ..Default::default()
         };
         cx.set_global(p);
+        #[cfg(target_os = "macos")]
+        menus(cx);
         let window = cx.open_window(options, |window, cx| cx.new(|cx| Shell::new(args, window, cx)));
         cx.activate(true);
         cx.spawn(async move |cx| {
             let Ok(window) = window.await else { return };
+            // 창을 닫지 않고 끝내는 길도 있다: 맥의 ⌘Q와 Dock의 종료.
+            cx.update(|cx| cx.on_app_quit(move |cx| { let _ = window.update(cx, |s, w, cx| s.leave(w, cx)); async {} }).detach());
             // 다른 스레드가 받은 문서를 이쪽으로 옮긴다.
             let later = std::sync::Arc::new(std::sync::Mutex::new(later));
             loop {

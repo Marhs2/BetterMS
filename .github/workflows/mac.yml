@@ -1,0 +1,65 @@
+# 네이티브 버전(native/)을 맥에서 빌드하고 확인한다. 맥 러너는 사용 시간이 10배로 계산되므로, 커밋 메시지에 "맥"이 있을 때와 릴리즈할 때만 돈다.
+name: Mac
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["native-v*"]
+    paths: ["native/**", ".github/workflows/mac.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-${{ github.ref }}
+
+jobs:
+  build:
+    if: github.event_name != 'push' || startsWith(github.ref, 'refs/tags/') || contains(github.event.head_commit.message, '맥')
+    # metal 컴파일러가 Xcode에 들어 있는 마지막 이미지다.
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            native/target
+          key: mac-${{ hashFiles('native/Cargo.lock', 'native/Cargo.toml', 'native/rust-toolchain.toml') }}
+          restore-keys: mac-
+      - run: native/mac.sh
+      - name: 시험
+        # 시험이 틀려도 아래에서 앱을 확인한다.
+        id: test
+        continue-on-error: true
+        run: cargo test --locked
+        working-directory: native
+      - name: 앱 확인
+        run: |
+          python3 -m pip install -q --break-system-packages pypdf
+          python3 native/mac.py native/target/mac/dmg/BetterMS.app
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: BetterMS-mac
+          path: native/target/mac/*.dmg
+      - if: steps.test.outcome == 'failure'
+        run: exit 1
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/native-v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: BetterMS-mac
+      # 태그와 native/Cargo.toml의 버전이 다르면 파일 이름이 달라 여기서 멈춘다.
+      - run: gh release upload "$GITHUB_REF_NAME" "BetterMS-native_${GITHUB_REF_NAME#native-v}_mac.dmg" --clobber

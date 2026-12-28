@@ -123,7 +123,7 @@ impl Look {
     fn pad(&self) -> [f32; 2] { if self.code { [24.0, 20.0] } else { [52.0, 44.0] } }
     pub fn font(&self) -> Font {
         if !self.mono { return font(FONT) }
-        let mut f = font(if cfg!(windows) { "Consolas" } else { "DejaVu Sans Mono" });
+        let mut f = font(if cfg!(windows) { "Consolas" } else if crate::cmd::MAC { "Menlo" } else { "DejaVu Sans Mono" });
         f.fallbacks = Some(FontFallbacks::from_fonts(vec![FONT.into(), "Malgun Gothic".into()]));
         f
     }

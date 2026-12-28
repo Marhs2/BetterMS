@@ -168,7 +168,7 @@ impl Render for Player {
                 let toggle = cx.listener(move |s: &mut Player, _: &gpui::ClickEvent, _, cx| if let Some(i) = s.reels.iter().position(|r| r.key == key) { let on = s.reels[i].clip.still(); s.set(i, on, cx) });
                 box_(b).id(("bar", id)).flex().items_center().px(px(4.0)).bg(rgba(BACK - 0x1a)).when(r.sound, |d| d.rounded(px(10.0)).border_1().border_color(rgba(EDGE))).text_size(px(13.0)).text_color(rgba(PALE))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(tool(if still { "play" } else { "pause" }, if still { "재생 (Alt+P)" } else { "멈춤 (Alt+P)" }, false, "", 32.0).on_click(toggle))
+                    .child(tool(if still { "play" } else { "pause" }, match (still, MAC) { (true, true) => "재생 (⌥P)", (true, _) => "재생 (Alt+P)", (_, true) => "멈춤 (⌥P)", _ => "멈춤 (Alt+P)" }, false, "", 32.0).on_click(toggle))
                     .when(left > 100.0, |d| d.child(div().ml(px(6.0)).child(format!("{} / {}", clock(now as u64), clock(end.round() as u64)))))
                     .child(box_([left, 0.0, wide, TALL]).id("track").cursor_pointer().role(gpui::Role::Slider).aria_label("재생 자리")
                         .on_mouse_down(MouseButton::Left, cx.listener(move |s, e: &MouseDownEvent, _, cx| { s.drag = Some(key); s.seek(key, f32::from(e.position.x), cx); cx.stop_propagation() }))

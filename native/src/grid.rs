@@ -12,8 +12,22 @@ use std::ops::Range;
 pub const HEAD: [f64; 2] = [52.0, 24.0];
 #[cfg(windows)]
 pub const FONT: &str = "Malgun Gothic";
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub const FONT: &str = "Apple SD Gothic Neo";
+#[cfg(not(any(windows, target_os = "macos")))]
 pub const FONT: &str = "NanumGothic";
+
+/// 문서가 바라는 글꼴. 이 컴퓨터에 없으면 우리 것을 쓴다.
+fn family(l: &Look) -> SharedString {
+    // 문서의 글꼴은 거의 Windows 글꼴이라, 개발용으로 띄우는 Linux에서는 하나로 통일한다.
+    let have = |f: &String| {
+        #[cfg(target_os = "macos")]
+        return crate::os::has_font(f);
+        #[cfg(not(target_os = "macos"))]
+        { let _ = f; cfg!(windows) }
+    };
+    l.font.clone().filter(have).map_or(FONT.into(), Into::into)
+}
 
 #[derive(Clone, Copy)]
 pub struct Theme { pub desk: u32, pub bar: u32, pub line: u32, pub surface: u32, pub ink: u32, pub ink2: u32, pub mark: u32, pub pick: u32, pub accent: u32, pub head: u32, pub head_ink: u32, pub head_line: u32, pub head_on: u32, pub head_on_ink: u32, /** 종이 색. 어두운 화면에서도 따로 고르지 않으면 희다. */ pub tone: Tone }
@@ -127,7 +141,7 @@ pub fn measure(text: &str, l: &Look, window: &Window) -> f64 {
     f32::from(shape(window.text_system(), text, l).width()) as f64
 }
 pub fn shape(ts: &gpui::WindowTextSystem, text: &str, l: &Look) -> gpui::ShapedLine {
-    let k = run(text.len(), l.font.clone().filter(|_| cfg!(windows)).map_or(FONT.into(), Into::into), l, rgba(0xff).into());
+    let k = run(text.len(), family(l), l, rgba(0xff).into());
     ts.shape_line(text.to_string().into(), px(l.size), &[k], None)
 }
 
@@ -388,8 +402,7 @@ impl Pane<'_> {
         let (look, z) = (self.s.look(c.s), self.v.zoom);
         let em = px((look.size as f64 * z) as f32);
         let high = em * 1.25;
-        // 문서의 글꼴은 거의 Windows 글꼴이라, 개발용으로 다른 OS에서 띄울 때는 하나로 통일한다.
-        let family: SharedString = look.font.clone().filter(|_| cfg!(windows)).map_or(FONT.into(), Into::into);
+        let own = family(look);
         let fg = if *link { 0x0563c1ff } else { look.fg.unwrap_or(0x000000ff) };
         let ink = (if look.bg.is_some() { fg } else { self.v.theme.tone.lift(fg) }, look.under || *link, look.strike);
         let color: Hsla = rgba(ink.0).into();
@@ -404,9 +417,9 @@ impl Pane<'_> {
         // 글자마다 다른 모양은 굵기와 색, 밑줄만 따른다.
         // shortcut: 크기는 칸의 것을 쓰고, 인쇄할 때 색은 칸의 것을 쓴다. GPUI는 한 줄에 크기 하나만 받는다.
         let runs = |len: usize| {
-            let Some(l) = c.rich.filter(|_| c.num.is_none() && !link) else { return vec![run(len, family.clone(), look, color)] };
+            let Some(l) = c.rich.filter(|_| c.num.is_none() && !link) else { return vec![run(len, own.clone(), look, color)] };
             let mut left = len;
-            l.iter().map(|(n, l)| { let n = (*n).min(left); left -= n; run(n, l.font.clone().filter(|_| cfg!(windows)).map_or(FONT.into(), Into::into), l, rgba(l.fg.map_or(ink.0, |c| if look.bg.is_some() { c } else { self.v.theme.tone.lift(c) })).into()) }).filter(|r| r.len > 0).collect()
+            l.iter().map(|(n, l)| { let n = (*n).min(left); left -= n; run(n, family(l), l, rgba(l.fg.map_or(ink.0, |c| if look.bg.is_some() { c } else { self.v.theme.tone.lift(c) })).into()) }).filter(|r| r.len > 0).collect()
         };
         let shape = |text: SharedString, pen: &Pen| { let k = runs(text.len()); pen.ts().shape_line(text, em, &k, None) };
 

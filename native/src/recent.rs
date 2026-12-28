@@ -32,7 +32,8 @@ pub struct Recent {
 
 /// 지금 앱의 자료가 있는 폴더를 같이 쓴다.
 pub fn file() -> Option<PathBuf> {
-    let base = if cfg!(windows) { std::env::var_os("LOCALAPPDATA").map(PathBuf::from) } else { std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/share"))) };
+    let (env, home) = if cfg!(windows) { ("LOCALAPPDATA", "AppData/Local") } else if crate::cmd::MAC { ("", "Library/Application Support") } else { ("XDG_DATA_HOME", ".local/share") };
+    let base = Some(env).filter(|e| !e.is_empty()).and_then(std::env::var_os).map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(home)));
     Some(base?.join("com.betterms.viewer").join("native.json"))
 }
 

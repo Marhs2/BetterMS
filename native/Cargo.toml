@@ -30,6 +30,19 @@ windows = { version = "0.62", features = ["Win32_Graphics_Gdi", "Win32_Graphics_
 # windows의 implement 매크로가 이 이름으로 찾는다.
 windows-core = "0.62"
 
+# 맥의 글꼴, 클립보드, 화면 켜 두기, 인쇄. objc2-pdf-kit 말고는 GPUI가 이미 쓰는 것이다.
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui_platform = { version = "0.3.0", features = ["font-kit"] }
+dispatch2 = "0.3"
+objc2 = "0.6"
+objc2-app-kit = "0.3"
+objc2-core-foundation = "0.3"
+objc2-core-graphics = "0.3"
+objc2-core-text = "0.3"
+objc2-foundation = "0.3"
+objc2-pdf-kit = "0.3"
+url = "2"
+
 # GPUI가 이미 쓰는 것. 아이콘과 버전을 실행 파일에 넣는다.
 [build-dependencies]
 embed-resource = "3"

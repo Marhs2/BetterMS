@@ -446,9 +446,13 @@ impl Show {
     }
     fn wheel(&mut self, e: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
         let (dy, notch) = match e.delta { ScrollDelta::Pixels(p) => (f32::from(p.y), false), ScrollDelta::Lines(p) => (p.y, true) };
-        if e.modifiers.control { self.scale(if notch { 1.2f32.powf(dy.signum()) } else { (dy * 0.01).exp() }, Some(e.position), window); return cx.notify() }
-        if (notch && dy != 0.0 || dy.abs() > 3.0) && self.wheel.elapsed() > Duration::from_millis(350) { self.wheel = Instant::now(); self.step(if dy < 0.0 { 1 } else { -1 }, cx) }
+        if ctrl(e.modifiers) { self.scale(if notch { 1.2f32.powf(dy.signum()) } else { (dy * 0.01).exp() }, Some(e.position), window); return cx.notify() }
+        // 터치패드는 손을 뗀 뒤에도 한동안 움직임을 보낸다. 끊기지 않고 이어지는 동안은 한 번으로 친다.
+        let fresh = self.wheel.elapsed() > Duration::from_millis(if notch { 350 } else { 150 });
+        if !notch || fresh { self.wheel = Instant::now() }
+        if fresh && (notch && dy != 0.0 || dy.abs() > 3.0) { self.step(if dy < 0.0 { 1 } else { -1 }, cx) }
     }
+    fn pinch(&mut self, e: &PinchEvent, window: &mut Window, cx: &mut Context<Self>) { self.scale(e.delta.exp(), Some(e.position), window); cx.notify() }
     fn menu(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let me = cx.entity();
         let one = |name: &'static str, key: &'static str, k: &'static str| Cmd::new(name, key, act(&me, move |s: &mut Show, w, cx| { s.press(k, w, cx); }));
@@ -478,7 +482,7 @@ impl Show {
         let tray = matches!(self.tool, Tool::Pen | Tool::Rub).then(|| bar()
             .children(INKS.iter().map(|(name, c)| tool("=ink", name, false, "", 36.0).id(*name).px_0().when(self.tool == Tool::Pen && self.color == *c, |d| d.bg(rgba(0xffffff33)).border_2().border_color(rgba(PALE)))
                 .child(div().size(px(18.0)).rounded_full().bg(rgba(*c)).border_1().border_color(rgba(0xffffff80))).on_click(cx.listener(move |s, _, _, cx| { (s.color, s.tool) = (*c, Tool::Pen); cx.notify() }))))
-            .child(gap()).child(tool("rub", "지우개 (Ctrl+E)", self.tool == Tool::Rub, "", 36.0).on_click(press("ctrl+e"))).child(tool("=wipe", "이 슬라이드의 선 모두 지우기 (E)", false, "모두 지우기", 36.0).on_click(press("e"))));
+            .child(gap()).child(tool("rub", if MAC { "지우개 (⌘E)" } else { "지우개 (Ctrl+E)" }, self.tool == Tool::Rub, "", 36.0).on_click(press("ctrl+e"))).child(tool("=wipe", "이 슬라이드의 선 모두 지우기 (E)", false, "모두 지우기", 36.0).on_click(press("e"))));
         let steps = self.doc.talk.iter().any(|t| !t.steps.is_empty()).then(|| tool("=steps", "누를 때마다 하나씩 보입니다. 끄면 처음부터 모두 보입니다.", false, "", 36.0)
             .child(div().flex().items_center().justify_center().size(px(14.0)).rounded(px(4.0)).border_1().border_color(rgba(SOFT)).when(on, |d| d.bg(rgba(PALE)).child(icon::line("check", BACK, 11.0)))).child("단계별로 보이기")
             .on_click(cx.listener(|s, _, _, cx| { crate::prefs::change(cx, |p| p.stepped = !p.stepped); (s.run, s.turn) = (None, None); s.n = s.steps(cx); cx.notify() })));
@@ -560,10 +564,10 @@ impl Render for Show {
         };
         let dot = (self.tool == Tool::Dot && self.veil == Veil::No).then(|| div().absolute().left(self.mouse.x - px(10.0)).top(self.mouse.y - px(10.0)).size(px(20.0)).rounded_full().bg(rgba(0xff2a2aff)).border_2().border_color(rgba(0xffffffff)).shadow_md());
         let help = self.help.then(|| div().absolute().inset_0().flex().items_center().justify_center().child(div().w(px(460.0)).max_w_full().px(px(24.0)).py(px(20.0)).rounded(px(14.0)).bg(rgba(BACK)).border_1().border_color(rgba(EDGE)).shadow_lg().text_size(px(14.0))
-            .child(div().mb(px(10.0)).text_size(px(16.0)).font_weight(FontWeight::BOLD).child("발표 단축키")).children(KEYS.map(|(k, t)| div().flex().justify_between().gap(px(20.0)).py(px(4.0)).child(div().text_color(rgba(SOFT)).child(k)).child(t)))));
+            .child(div().mb(px(10.0)).text_size(px(16.0)).font_weight(FontWeight::BOLD).child("발표 단축키")).children(KEYS.map(|(k, t)| div().flex().justify_between().gap(px(20.0)).py(px(4.0)).child(div().text_color(rgba(SOFT)).child(keys(k))).child(t)))));
         let cursor = match self.tool { Tool::Pen | Tool::Rub => CursorStyle::Crosshair, Tool::No if self.zoom.0 > 1.0 => if self.from.is_some() { CursorStyle::ClosedHand } else { CursorStyle::OpenHand }, _ => if self.link(self.mouse, window, cx).is_some() { CursorStyle::PointingHand } else { CursorStyle::Arrow } };
         div().id("show").track_focus(&self.focus).absolute().inset_0().size_full().overflow_hidden().occlude().bg(rgba(0x000000ff)).text_color(rgba(0xffffffff)).font_family(grid::FONT).cursor(cursor).aria_label(format!("슬라이드 {} {}", self.at + 1, self.talk().title))
-            .on_key_down(cx.listener(Self::key)).on_scroll(cx.listener(Self::wheel))
+            .on_key_down(cx.listener(Self::key)).on_scroll(cx.listener(Self::wheel)).on_pinch(cx.listener(Self::pinch))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::down)).on_mouse_down(MouseButton::Right, cx.listener(Self::menu))
             .on_mouse_move(cx.listener(Self::moved)).on_mouse_up(MouseButton::Left, cx.listener(Self::up))
             .child(abs(div(), now).overflow_hidden().children(shown).child(self.player.clone()).children(ink))

@@ -208,7 +208,7 @@ impl View {
             Goal::Url(u) => u.chars().take(300).collect(),
             Goal::Id(i) => d.pins.iter().find(|p| matches!(&p.1, Pin::Note(k) if k == i)).map(|p| d.copy(p.0.start, p.0.end).trim().chars().take(600).collect())?,
             Goal::App => "다른 앱으로 열기".into(),
-            Goal::Play(_) => "재생 (Alt+P)".into(),
+            Goal::Play(_) => keys("재생 (Alt+P)"),
             Goal::At(..) | Goal::Show(_) => return None,
         }))).or_else(|| {
             let at = Some(()).filter(|_| inside && self.read.way.marks).and_then(|_| d.under(self.sight(), p))?;

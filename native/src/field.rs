@@ -1,6 +1,7 @@
 //! 한 줄 입력칸. 한글처럼 조합하는 글자는 운영체제의 입력기가 `EntityInputHandler`로 넣어 준다.
 
 use crate::grid::FONT;
+use crate::cmd::ctrl;
 use gpui::{canvas, div, fill, font, point, prelude::*, px, rgba, size, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, FocusHandle, KeyDownEvent, Pixels, ShapedLine, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window};
 use std::ops::Range;
 
@@ -58,9 +59,9 @@ impl Field {
                 if self.pick.is_empty() { self.pick = if k.key == "delete" { self.pick.end..after } else { before..self.pick.start } }
                 self.put(None, "");
             }
-            "a" if m.control => self.select_all(),
-            "c" if m.control && !self.pick.is_empty() && !self.secret => cx.write_to_clipboard(ClipboardItem::new_string(self.text[self.pick.clone()].into())),
-            "v" if m.control => if let Some(t) = cx.read_from_clipboard().and_then(|c| c.text()) { self.put(None, &t.replace(['\n', '\r', '\t'], " ")); },
+            "a" if ctrl(m) => self.select_all(),
+            "c" if ctrl(m) && !self.pick.is_empty() && !self.secret => cx.write_to_clipboard(ClipboardItem::new_string(self.text[self.pick.clone()].into())),
+            "v" if ctrl(m) => if let Some(t) = cx.read_from_clipboard().and_then(|c| c.text()) { self.put(None, &t.replace(['\n', '\r', '\t'], " ")); },
             _ => return,
         }
         cx.stop_propagation();

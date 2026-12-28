@@ -5,6 +5,7 @@ use crate::grid::{theme, Theme};
 use crate::icon;
 use crate::recent::{self, now, when, Doc, Place, Recent};
 use crate::view::{button, name_of};
+use crate::cmd::{caps, ctrl};
 use gpui::{div, prelude::*, px, rgba, Animation, AnimationExt, AnyElement, Context, Div, Entity, EventEmitter, FontWeight, KeyDownEvent, ScrollHandle, Task, Window};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -100,7 +101,7 @@ impl Home {
 
     fn key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let (k, m) = (e.keystroke.key.as_str(), e.keystroke.modifiers);
-        if m.control || m.alt { return }
+        if ctrl(m) || m.alt { return }
         let q = self.ask.read(cx).text.trim().to_string();
         let list = sift(&self.recent.docs, &q);
         match (k, self.at) {
@@ -143,7 +144,7 @@ impl Home {
             .on_hover(cx.listener(|s, on, _, cx| { s.hover = *on; cx.notify() })).on_click(cx.listener(|_, _, _, cx| cx.emit(Go::Pick)))
             .child(icon::fan(self.open as f32, if first { 1.2 } else { 1.0 } * k))
             .child(div().mt(px(if first { 34.0 } else { 26.0 } * k)).text_size(px(if first { 25.0 } else { 21.0 } * k)).font_weight(FontWeight::BOLD).child(if self.over { "놓으면 엽니다" } else { "파일을 여기에 놓으세요" }))
-            .child(div().flex().items_center().gap(px(4.0)).text_color(rgba(t.ink2)).when(self.over, |s| s.opacity(0.0)).child(div().mr(px(5.0)).child("눌러서 고르기")).child(key("Ctrl")).child(key("O")));
+            .child(div().flex().items_center().gap(px(4.0)).text_color(rgba(t.ink2)).when(self.over, |s| s.opacity(0.0)).child(div().mr(px(5.0)).child("눌러서 고르기")).children(caps("Ctrl+O").into_iter().map(key)));
         let again = (!self.tabs && !self.again.is_empty()).then(|| {
             let names: Vec<_> = self.again.iter().map(|p| name_of(p)).collect();
             div().id("again").flex().items_center().gap(px(14.0)).w_full().max_w(px(320.0 * k)).px(px(14.0)).py(px(11.0)).rounded(px(12.0)).border_1().border_color(rgba(t.line)).bg(rgba(t.surface & !0xff | 0xb8)).hover(|s| s.bg(rgba(t.surface))).role(gpui::Role::Button).aria_label("지난번 문서 다시 열기")

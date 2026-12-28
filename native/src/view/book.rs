@@ -655,7 +655,7 @@ impl View {
         let (Some(s), k) = (self.sheet.clone(), &e.keystroke) else { return false };
         let (m, n) = (k.modifiers, self.norm());
         match k.key.as_str() {
-            "space" if m.control => self.sel = [0, n[1], s.count[0] - 1, n[3]],
+            "space" if ctrl(m) => self.sel = [0, n[1], s.count[0] - 1, n[3]],
             "space" if m.shift => self.sel = [n[0], 0, n[2], s.count[1] - 1],
             "space" => { self.toggle_side(Side::Row, cx); return true }
             _ => return false,

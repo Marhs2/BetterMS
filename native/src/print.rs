@@ -13,6 +13,8 @@ use std::sync::Arc;
 
 #[cfg(windows)]
 mod gdi;
+#[cfg(target_os = "macos")]
+mod mac;
 
 /// 찍을 문서
 pub enum What { Pages(Arc<Doc>), Book(Arc<Sheet>) }
@@ -303,8 +305,12 @@ pub fn run(job: &Job, owner: Option<isize>) -> Result<bool, String> { gdi::run(j
 /// 창 없이 PDF 파일로 찍는다.
 #[cfg(windows)]
 fn save(job: &Job, to: &std::path::Path) -> Result<bool, String> { gdi::run(job, None, Some(to)) }
-#[cfg(not(windows))]
-fn save(_: &Job, _: &std::path::Path) -> Result<bool, String> { Err("인쇄는 Windows에서만 됩니다".into()) }
+#[cfg(target_os = "macos")]
+pub fn run(job: &Job, _: Option<isize>) -> Result<bool, String> { mac::run(job, None) }
+#[cfg(target_os = "macos")]
+fn save(job: &Job, to: &std::path::Path) -> Result<bool, String> { mac::run(job, Some(to)) }
+#[cfg(not(any(windows, target_os = "macos")))]
+fn save(_: &Job, _: &std::path::Path) -> Result<bool, String> { Err("인쇄는 Windows와 맥에서만 됩니다".into()) }
 /// `--print 저장할.pdf 문서`: 창 없이 PDF로 찍는다.
 pub fn command(to: &str, path: &str, cx: &App) -> Result<bool, String> {
     let what = match load(path, crate::page::Maker::new(cx.text_system().clone()))? { Opened::Book(_, s) => What::Book(Arc::new(s)), Opened::Pages(d) => What::Pages(Arc::new(d)) };
@@ -318,8 +324,8 @@ pub fn owner() -> Option<isize> {
     #[cfg(not(windows))]
     { None }
 }
-#[cfg(not(windows))]
-pub fn run(_: &Job, _: Option<isize>) -> Result<bool, String> { Err("인쇄는 Windows에서만 됩니다".into()) }
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn run(_: &Job, _: Option<isize>) -> Result<bool, String> { Err("인쇄는 Windows와 맥에서만 됩니다".into()) }
 
 #[cfg(test)]
 mod tests {

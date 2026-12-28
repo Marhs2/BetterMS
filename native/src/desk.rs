@@ -2,7 +2,7 @@
 
 use crate::view::show::{Aside, End, Show};
 use crate::Play;
-use crate::cmd::{act, combo, Cmd, Note};
+use crate::cmd::{act, combo, Cmd, Note, MAC};
 use crate::folder::{self, Folder, Pick};
 use crate::grid::{theme, Theme};
 use crate::over::{Done, Entry, Held, Kind, Menu, Panel};
@@ -52,7 +52,7 @@ impl Shell {
             Cmd::new("새 탭", "Ctrl+T", act(&me, |s, w, cx| s.show(None, w, cx))).of("탭"),
             Cmd::new("다음 탭", "Ctrl+Tab", turn(1)).of("탭").off(n == 0),
             Cmd::new("이전 탭", "Ctrl+Shift+Tab", turn(usize::MAX)).of("탭").off(n == 0),
-            Cmd::new("전체 화면", "F11", Rc::new(|w, _| w.toggle_fullscreen())).of("보기"),
+            Cmd::new("전체 화면", if MAC { "^+Ctrl+F F11" } else { "F11" }, Rc::new(|w, _| w.toggle_fullscreen())).of("보기"),
             Cmd::new("어두운 화면", "", act(&me, |s, _, cx| { let d = !s.dark; prefs::change(cx, |p| p.dark = Some(d)) })).of("보기").on(self.dark),
         ];
         l.extend(self.pair_commands(cx));
@@ -75,7 +75,7 @@ impl Shell {
         if !matches!(self.veil, Veil::None) || self.play.is_some() { return }
         let k = combo(&e.keystroke);
         let fun = |k: &str| k.len() > 1 && k.starts_with('f') && k[1..].parse::<u8>().is_ok();
-        if !k.starts_with("Ctrl+") && !k.starts_with("Alt+") && !fun(k.trim_start_matches("Shift+")) { return }
+        if !k.starts_with("Ctrl+") && !k.starts_with("^+") && !k.starts_with("Alt+") && !fun(k.trim_start_matches("Shift+")) { return }
         let (n, digit) = (self.tabs.len(), k.strip_prefix("Ctrl+").and_then(|d| d.parse::<usize>().ok()).filter(|d| (1..10).contains(d)));
         if let Some(d) = digit {
             let i = if d == 9 { n.wrapping_sub(1) } else { d - 1 };

@@ -3,17 +3,17 @@
 use std::io::{Read, Write};
 use std::sync::mpsc::{channel, Receiver, Sender};
 
-/// 떠 있는 창에 넘겼으면 None. 처음 뜨는 것이면 뒤에 오는 문서들을 받을 곳
-pub fn claim(paths: &[String]) -> Option<Receiver<Vec<String>>> {
+/// 떠 있는 창에 넘겼으면 None. 처음 뜨는 것이면 뒤에 오는 문서들을 보내고 받을 곳
+pub fn claim(paths: &[String]) -> Option<(Sender<Vec<String>>, Receiver<Vec<String>>)> {
     let (to, from) = channel();
     // 여럿을 골라 열면 문서마다 프로그램이 한꺼번에 켜진다. 먼저 자리를 잡지 못한 쪽은 다시 보내 본다.
     for _ in 0..20 {
         if send(paths) { return None }
-        if listen(to.clone()) { return Some(from) }
+        if listen(to.clone()) { return Some((to, from)) }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     // 앞의 창이 답하지 않으면 따로 뜬다.
-    Some(from)
+    Some((to, from))
 }
 
 fn write(mut to: impl Write, paths: &[String]) -> bool { serde_json::to_vec(paths).is_ok_and(|b| to.write_all(&b).is_ok()) }

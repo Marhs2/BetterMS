@@ -8,7 +8,7 @@ pub const WIDE: f32 = 756.0;
 const EM: f32 = 15.5;
 const DEEP: usize = 12;
 const BODY: &str = "font-family:Pretendard;color:#1a1f28;";
-const MONO: &str = "font-family:Cascadia Mono,Consolas,D2Coding,DejaVu Sans Mono;";
+const MONO: &str = "font-family:Cascadia Mono,Consolas,D2Coding,Menlo,DejaVu Sans Mono;";
 
 /// 그림의 주소를 받아 보여 줘도 되면 (주소, 폭, 높이)를 준다.
 type Pic<'a> = &'a dyn Fn(&str) -> Option<(String, f32, f32)>;

@@ -7,9 +7,9 @@ mod player;
 mod read;
 pub mod show;
 
-use crate::cmd::{act, Cmd, Note};
+use crate::cmd::{act, ctrl, keys, Cmd, Note, MAC};
 use crate::field::Field;
-use gpui::{canvas, div, prelude::*, px, rgba, size, AnimationExt, Bounds, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, ScrollDelta, ScrollEvent, SharedString, Stateful, Task, Window};
+use gpui::{canvas, div, prelude::*, px, rgba, size, AnimationExt, Bounds, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, PinchEvent, Pixels, Point, ScrollDelta, ScrollEvent, SharedString, Stateful, Task, Window};
 use crate::grid::{self, theme, Frame, Theme, HEAD};
 use crate::page::{pdf, photo, plain::{Look, Plain, Rows}, Doc, Maker};
 use crate::paper::{self, Shot, Sight};
@@ -738,7 +738,7 @@ impl View {
             ScrollDelta::Pixels(p) => [f32::from(p.x) as f64, f32::from(p.y) as f64],
             ScrollDelta::Lines(p) => [p.x as f64 * 36.0, p.y as f64 * 36.0],
         };
-        if e.modifiers.control { return self.set_zoom(self.zoom * (d[1] / 360.0).exp(), self.local(e.position), cx) }
+        if ctrl(e.modifiers) { return self.set_zoom(self.zoom * (d[1] / 360.0).exp(), self.local(e.position), cx) }
         // 그림에서는 휠이 확대이고, 터치패드의 잘게 들어오는 움직임은 이동이다.
         if self.photo().is_some() && matches!(e.delta, ScrollDelta::Lines(_)) && !e.modifiers.shift && d[0] == 0.0 { return self.set_zoom(self.zoom * (d[1] / 600.0).exp(), self.local(e.position), cx) }
         let d = if e.modifiers.shift && d[0] == 0.0 { [d[1], 0.0] } else { d };
@@ -747,6 +747,9 @@ impl View {
         if matches!(e.delta, ScrollDelta::Pixels(_)) { self.scroll = self.goal }
         cx.notify();
     }
+
+    /// 터치패드에서 두 손가락을 벌리거나 오므린다.
+    fn pinch(&mut self, e: &PinchEvent, _: &mut Window, cx: &mut Context<Self>) { self.set_zoom(self.zoom * (e.delta as f64).exp(), self.local(e.position), cx) }
 
     /// 격자에 있을 때의 키
     fn grid_key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -773,22 +776,22 @@ impl View {
             }
         };
         let (r, c) = match k.key.as_str() {
-            "up" if m.control => jump(-1, 0),
-            "down" if m.control => jump(1, 0),
-            "left" if m.control => jump(0, -1),
-            "right" if m.control => jump(0, 1),
+            "up" if ctrl(m) => jump(-1, 0),
+            "down" if ctrl(m) => jump(1, 0),
+            "left" if ctrl(m) => jump(0, -1),
+            "right" if ctrl(m) => jump(0, 1),
             "up" => (s.lines.step(r, -1, rows), c),
             "enter" if m.shift => (s.lines.step(r, -1, rows), c),
             "tab" if m.shift => (r, s.cols.step(c, -1, cols)),
             "down" | "enter" => (s.lines.step(r, 1, rows), c),
             "left" => (r, s.cols.step(c, -1, cols)),
             "right" | "tab" => (r, s.cols.step(c, 1, cols)),
-            "pageup" if !m.control => (s.lines.at(s.lines.pos(r) - page, rows), c),
-            "pagedown" if !m.control => (s.lines.at(s.lines.pos(r) + page, rows), c),
-            "home" => (if m.control { 0 } else { r }, 0),
-            "end" => (if m.control { last[0] } else { r }, last[1]),
-            "a" if m.control => { self.sel = [0, 0, last[0], last[1]]; self.picked(false, cx); return cx.stop_propagation() }
-            "c" if m.control && !m.shift => { self.copy_cells(false, cx); return cx.stop_propagation() }
+            "pageup" if !ctrl(m) => (s.lines.at(s.lines.pos(r) - page, rows), c),
+            "pagedown" if !ctrl(m) => (s.lines.at(s.lines.pos(r) + page, rows), c),
+            "home" => (if ctrl(m) { 0 } else { r }, 0),
+            "end" => (if ctrl(m) { last[0] } else { r }, last[1]),
+            "a" if ctrl(m) => { self.sel = [0, 0, last[0], last[1]]; self.picked(false, cx); return cx.stop_propagation() }
+            "c" if ctrl(m) && !m.shift => { self.copy_cells(false, cx); return cx.stop_propagation() }
             _ => return,
         };
         self.select(r, c, m.shift && k.key != "tab" && k.key != "enter", cx);
@@ -798,7 +801,7 @@ impl View {
     fn page_key(&mut self, d: &Doc, e: &KeyDownEvent, cx: &mut Context<Self>) {
         if e.keystroke.modifiers.alt { return }
         let (k, m, [x, y], page) = (e.keystroke.key.as_str(), e.keystroke.modifiers, self.goal, self.room()[1] - 60.0);
-        if d.deck && !m.control {
+        if d.deck && !ctrl(m) {
             // 슬라이드가 통째로 보이는 크기에서는 화살표와 스페이스도 한 장씩 넘긴다. 지금 앱과 같다.
             let (at, whole) = (d.at(Sight { scroll: self.goal, ..self.sight() }), d.pages[0].h as f64 * self.zoom <= self.room()[1]);
             let to = match k {
@@ -813,20 +816,20 @@ impl View {
         }
         if d.photo.is_some() && !m.alt {
             match k {
-                "left" | "right" if !m.control && !m.shift && self.limit()[0] == 0.0 => { cx.emit(Say::Near(if k == "right" { 1 } else { -1 })); return cx.stop_propagation() }
-                "c" if m.control => { self.copy_photo(cx); return cx.stop_propagation() }
+                "left" | "right" if !ctrl(m) && !m.shift && self.limit()[0] == 0.0 => { cx.emit(Say::Near(if k == "right" { 1 } else { -1 })); return cx.stop_propagation() }
+                "c" if ctrl(m) => { self.copy_photo(cx); return cx.stop_propagation() }
                 _ => {}
             }
         }
         match k {
-            "c" if m.control => { let [a, b] = self.picked_text(); if a < b { cx.write_to_clipboard(ClipboardItem::new_string(d.copy(a, b))) } }
-            "a" if m.control => self.text = [0, d.text.len() as u32],
+            "c" if ctrl(m) => { let [a, b] = self.picked_text(); if a < b { cx.write_to_clipboard(ClipboardItem::new_string(d.copy(a, b))) } }
+            "a" if ctrl(m) => self.text = [0, d.text.len() as u32],
             "up" => self.scroll_to([x, y - 60.0]),
             "down" => self.scroll_to([x, y + 60.0]),
             "left" => self.scroll_to([x - 60.0, y]),
             "right" => self.scroll_to([x + 60.0, y]),
-            "pageup" if !m.control => self.scroll_to([x, y - page]),
-            "pagedown" if !m.control => self.scroll_to([x, y + page]),
+            "pageup" if !ctrl(m) => self.scroll_to([x, y - page]),
+            "pagedown" if !ctrl(m) => self.scroll_to([x, y + page]),
             "space" => self.scroll_to([x, y + if m.shift { -page } else { page }]),
             "home" => self.scroll_to([x, 0.0]),
             "end" => self.scroll_to([x, f64::MAX]),
@@ -1203,7 +1206,7 @@ impl View {
         let line = if let Drag::Size(axis, _, p) = self.drag { let d = div().absolute().bg(rgba(self.theme().accent)); let p = px((p + head[axis]) as f32); Some(if axis == 0 { d.left(p).w(px(2.0)).top_0().bottom_0() } else { d.top(p).h(px(2.0)).left_0().right_0() }) } else { None };
         div().relative().flex_1().min_h_0().min_w_0().overflow_hidden()
             .child(div().id("grid").size_full().track_focus(&self.focus).opacity(1.0 - self.slide.abs() as f32).when_some(self.book.cursor, |d, c| d.cursor(c)).child(draw.size_full())
-                .on_key_down(cx.listener(Self::grid_key)).on_scroll(cx.listener(Self::wheel))
+                .on_key_down(cx.listener(Self::grid_key)).on_scroll(cx.listener(Self::wheel)).on_pinch(cx.listener(Self::pinch))
                 .on_mouse_down(MouseButton::Left, cx.listener(Self::down)).on_mouse_down(MouseButton::Right, cx.listener(Self::menu)))
             .children(self.player.clone()).children(self.ticks()).children(bar(0)).children(bar(1))
             .children(line).children(self.note_card()).children(self.tip()).children(self.popped(cx))
