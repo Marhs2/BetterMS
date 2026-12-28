@@ -74,6 +74,26 @@ pub fn plain(raw: &str) -> String {
     quick_xml::escape::unescape(raw).map_or_else(|_| raw.into(), |t| t.into_owned())
 }
 
+/// 문단에 넣을 수 있는 글. 줄은 `\n`, 문단 안 줄바꿈은 `\u{b}`, 쪽 나누기는 `\u{c}`
+pub fn clean(t: &str) -> String {
+    t.replace("\r\n", "\n").replace('\r', "\n").chars().filter(|c| matches!(c, '\n' | '\t' | '\u{b}' | '\u{c}') || !(c.is_control() || matches!(c, '\u{fffe}' | '\u{ffff}' | '\u{fffc}'))).collect()
+}
+
+/// 글자 하나를 적은 원문들. `&amp;`는 글자 하나다.
+pub fn letters(raw: &str) -> Vec<&str> {
+    let mut o = vec![];
+    let mut i = 0;
+    while let Some(c) = raw[i..].chars().next() {
+        let mut n = c.len_utf8();
+        if c == '&' {
+            n = raw[i..].find(';').map_or(n, |e| e + 1);
+        }
+        o.push(&raw[i..i + n]);
+        i += n;
+    }
+    o
+}
+
 /// 요소를 감싼 것의 끝에 하나 더한다. 이름 앞에 붙는 것은 감싼 것을 따른다.
 pub fn append(text: &str, name: &str, attrs: &str) -> Res<String> {
     let at = text.rfind("</").ok_or(ODD)?;

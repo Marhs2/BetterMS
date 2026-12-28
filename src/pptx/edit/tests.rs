@@ -1,0 +1,77 @@
+use super::*;
+
+fn sample() -> Deck {
+    let b = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/samples/발표연습.pptx")).unwrap();
+    Deck::new(Package::open(1, b).unwrap(), false)
+}
+/// 슬라이드마다 문단의 글
+fn said_in(d: &Deck) -> Vec<Vec<String>> {
+    d.paths().unwrap().iter().map(|p| {
+        let t = d.pkg.text(p).unwrap();
+        places(&t, "p").unwrap().iter().map(|l| tree(&t[l.a..l.b]).unwrap()[0].kids.iter().map(said).collect()).collect()
+    }).collect()
+}
+fn html(d: &Deck) -> Vec<String> {
+    let v = super::super::open(&d.pkg.snap(), true).unwrap();
+    v["slides"].as_array().unwrap().iter().map(|s| s["html"].as_str().unwrap().to_string()).collect()
+}
+
+#[test]
+fn every_seat_names_the_letter_it_shows() {
+    let d = sample();
+    let (all, mut seen) = (said_in(&d), 0);
+    for (n, h) in html(&d).iter().enumerate() {
+        for bit in h.split("data-o=\"").skip(1) {
+            let (seat, rest) = bit.split_once('"').unwrap();
+            let s: Vec<usize> = seat.split(',').map(|n| n.parse().unwrap()).collect();
+            let shown = crate::raw::plain(rest.split_once('>').unwrap().1.split('<').next().unwrap());
+            if s.len() == 2 {
+                assert_eq!(all[n][s[0] - (n << 16)].chars().skip(s[1]).take(shown.chars().count()).collect::<String>(), shown);
+                seen += 1;
+            }
+        }
+    }
+    assert!(seen > 10, "{seen}");
+}
+
+#[test]
+fn text_look_and_lines_change_only_their_own_place() {
+    let mut p = node("<a:p><a:pPr lvl=\"1\"/><a:r><a:rPr b=\"1\"/><a:t>가&amp;나</a:t></a:r><a:br/><a:r><a:rPr><a:hlinkClick r:id=\"r1\"/></a:rPr><a:t>링크</a:t></a:r><a:endParaRPr/></a:p>");
+    let out = |p: &Node| { let mut o = String::new(); p.write(&mut o); o };
+    assert_eq!(count(&p), 6);
+    put(&mut p, 2, "<\u{b}", false, &Value::Null);
+    assert_eq!((count(&p), p.kids[1].c("t").map(|_| said(&p.kids[1]))), (8, Some("가&amp;".into())));
+    assert!(out(&p).contains("<a:rPr b=\"1\"/><a:t>&lt;</a:t></a:r><a:br><a:rPr b=\"1\"/></a:br><a:r><a:rPr b=\"1\"/><a:t>나</a:t>"));
+    // 링크의 끝에 쓴 글은 링크가 아니다.
+    put(&mut p, 8, "끝", false, &Value::Null);
+    assert!(out(&p).ends_with("<a:t>링크</a:t></a:r><a:r><a:rPr></a:rPr><a:t>끝</a:t></a:r><a:endParaRPr/></a:p>"));
+    let b = divide(&mut p, 9);
+    assert_eq!((count(&p), out(&b)), (9, "<a:p><a:pPr lvl=\"1\"/><a:endParaRPr></a:endParaRPr></a:p>".into()));
+    cut(&mut p, 0, 9);
+    assert_eq!(count(&p), 0);
+}
+
+#[test]
+fn slides_and_shapes_can_go_and_come_back() {
+    let mut d = sample();
+    let (was, n) = (said_in(&d), d.paths().unwrap().len());
+    let first = d.pkg.read(&d.paths().unwrap()[0]).unwrap();
+    d.edit(&json!({ "slides": { "do": "copy", "at": 0 } })).unwrap();
+    assert_eq!(said_in(&d)[1], was[0]);
+    d.edit(&json!({ "slides": { "do": "add", "at": 1 } })).unwrap();
+    d.edit(&json!({ "slides": { "do": "del", "at": 0 } })).unwrap();
+    assert_eq!(d.paths().unwrap().len(), n + 1);
+    let gone = Package::open(2, d.bytes().unwrap()).unwrap();
+    assert!(!gone.list().contains(&"ppt/slides/slide1.xml".into()) && !gone.text("[Content_Types].xml").unwrap().contains("/ppt/slides/slide1.xml"));
+    let clip = d.take(&json!({ "slide": 0, "pick": [0] })).unwrap()["clip"].clone();
+    let at = d.edit(&json!({ "shapes": { "slide": 1, "do": "paste", "clip": clip, "by": [1, 1] } })).unwrap()["at"]["shapes"][0].as_u64().unwrap();
+    d.edit(&json!({ "shapes": { "slide": 1, "do": "del", "pick": [at] } })).unwrap();
+    for _ in 0..5 { d.turn(false).unwrap(); }
+    assert_eq!((said_in(&d), d.pkg.read(&d.paths().unwrap()[0]).unwrap(), d.past.dirty()), (was, first, false));
+    // 움직이는 도형을 지우면 그 움직임도 없어진다.
+    let mut x = tree("<p:sld><p:timing><p:tnLst><p:par><p:cTn><p:childTnLst><p:seq><p:cTn><p:childTnLst><p:par><p:cTn><p:childTnLst><p:set><p:spTgt spid=\"4\"/></p:set></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:seq></p:childTnLst></p:cTn></p:par></p:tnLst></p:timing></p:sld>").unwrap();
+    shape::still(&mut x[0], &["5".into()]);
+    assert_eq!(x[0].kids.len(), 1);
+    shape::still(&mut x[0], &["4".into()]);
+    assert_eq!(x[0].kids.len(), 0);
+}

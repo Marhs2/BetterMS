@@ -2,7 +2,7 @@
 //! PowerPoint 슬라이드, Excel 그리기, Word 글상자, SmartArt가 모두 이 코드를 쓴다.
 
 use crate::chart;
-use crate::docx::math;
+use crate::docx::{math, SEAT};
 use crate::ooxml::*;
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -136,7 +136,7 @@ fn node(dc: &Dc, el: &El, tf: Tf, grp: Option<&El>, fixed: Option<(f64, f64)>) -
                 sx: if cw > 0.0 { x.w / cw } else { 1.0 },
                 sy: if chh > 0.0 { x.h / chh } else { 1.0 },
             };
-            format!("<div class=\"sp\"{} style=\"{}\">{}{}</div>", mark(el, "data-s"), box_css(&x, true), tree_in(dc, el, inner, pr), hot(dc, el))
+            format!("<div class=\"sp\"{} style=\"{}\">{}{}</div>", marks(el), box_css(&x, true), tree_in(dc, el, inner, pr), hot(dc, el))
         }
         "graphicFrame" => {
             let Some(x) = place(el.c("xfrm").and_then(xfrm)) else { return String::new() };
@@ -164,9 +164,12 @@ fn graphic(dc: &Dc, el: &El, x: Xf) -> String {
     } else {
         String::new()
     };
-    format!("<div class=\"sp\"{} style=\"{}\">{body}</div>", mark(el, "data-s"), box_css(&x, false))
+    format!("<div class=\"sp\"{} style=\"{}\">{body}</div>", marks(el), box_css(&x, false))
 }
 
+fn marks(el: &El) -> String {
+    ["data-s", "data-i", "data-ask"].map(|n| mark(el, n)).concat()
+}
 /// 슬라이드 해석기가 움직이는 도형·문단에 달아 둔 표시를 HTML 속성으로 옮긴다.
 fn mark(el: &El, name: &str) -> String {
     el.a(name).map(|v| format!(" {name}=\"{}\"", esc(v))).unwrap_or_default()
@@ -347,7 +350,7 @@ fn shape(dc: &Dc, el: &El, x: Xf, sp_pr: &[&El], inh: &Inherit, grp: Option<&El>
         (h, v) => format!("transform:scale({},{});", if h { -1 } else { 1 }, if v { -1 } else { 1 }),
     };
 
-    let mut out = format!("<div class=\"sp\"{} style=\"{}\">", mark(el, "data-s"), box_css(&x, false));
+    let mut out = format!("<div class=\"sp\"{} style=\"{}\">", marks(el), box_css(&x, false));
     if !body.is_empty() {
         let alt = el.kids.iter().find_map(|k| k.c("cNvPr")).and_then(|c| c.a("descr")).unwrap_or("");
         let role = if is_pic { format!(" role=\"img\" aria-label=\"{}\"", esc(alt)) } else { " aria-hidden=\"true\"".into() };
@@ -775,7 +778,8 @@ fn path(v: &Vars, p: &El, w: f64, h: f64) -> Path {
 /// `txBody`의 문단들. 글자가 하나도 없으면 빈 문자열.
 fn paragraphs(dc: &Dc, tx: &El, lst: &[&El], bp: &[&El]) -> String {
     let has_text = |p: &El| p.kids.iter().any(|r| matches!(r.name.as_str(), "r" | "fld" | "br" | "m"));
-    if !tx.cs("p").any(has_text) {
+    // 고치는 중이면 빈 글상자에도 커서를 놓을 수 있어야 한다.
+    if !tx.cs("p").any(|p| has_text(p) || p.a(SEAT).is_some()) {
         return String::new();
     }
     let fit = bp.iter().find_map(|b| b.c("normAutofit"));
@@ -808,6 +812,15 @@ fn paragraph(
     dc: &Dc, p: &El, pp: &[&El], base: &[&El], scale: f64, tight: f64, lvl: usize, counters: &mut [(i64, String); 9], out: &mut String,
 ) {
     let runs: Vec<&El> = p.kids.iter().filter(|k| matches!(k.name.as_str(), "r" | "fld" | "br" | "m")).collect();
+    let seat = p.a(SEAT);
+    // 글자마다 차지하는 자리. `edit`의 `room`과 같아야 한다.
+    let mut off = 0;
+    let mut spot = |r: &El| {
+        let from = off;
+        let whole = r.name != "r";
+        off += if whole { 1 } else { r.c("t").map_or(0, |t| t.text.chars().count()) };
+        seat.map_or(String::new(), |p| format!(" data-o=\"{p},{from}{}\"", if whole { ",1" } else { "" }))
+    };
     let chain = |r: Option<&'_ El>| -> Vec<El> { r.into_iter().cloned().collect() };
     let lead_pr = runs.iter().find_map(|r| run_pr(r)).or(p.c("endParaRPr"));
     let lead = chain(lead_pr);
@@ -839,8 +852,14 @@ fn paragraph(
     };
     let _ = write!(
         out,
-        "<p{} style=\"margin:{:.2}px 0 {:.2}px;padding-left:{mar:.2}px;text-indent:{ind:.2}px;line-height:{line};font-size:{fs:.2}px;{align}{}\">",
+        "<p{}{} style=\"margin:{:.2}px 0 {:.2}px;padding-left:{mar:.2}px;text-indent:{ind:.2}px;line-height:{line};font-size:{fs:.2}px;{align}{}\">",
         mark(p, "data-p"),
+        // 고칠 때는 문단의 목록 모양도 알린다.
+        seat.map_or("", |_| match pp.iter().find_map(|e| e.kids.iter().find(|k| matches!(k.name.as_str(), "buNone" | "buChar" | "buAutoNum"))).map(|b| b.name.as_str()) {
+            Some("buChar") => " data-s=\"\" data-l=\"bullet\"",
+            Some("buAutoNum") => " data-s=\"\" data-l=\"number\"",
+            _ => " data-s=\"\"",
+        }),
         space("spcBef").unwrap_or(0.0),
         space("spcAft").unwrap_or(0.0),
         if is_true(attr(pp, "rtl")) { "direction:rtl;" } else { "" }
@@ -890,7 +909,8 @@ fn paragraph(
     }
 
     for r in &runs {
-        if r.name == "br" {
+        let o = spot(r);
+        if r.name == "br" && o.is_empty() {
             out.push_str("<br>");
             continue;
         }
@@ -898,8 +918,12 @@ fn paragraph(
         c.extend(base);
         let mut css = format!("font-size:{:.2}px;", size(&c));
         css += &run_css(dc, &c);
+        if r.name == "br" {
+            let _ = write!(out, "<span{o} style=\"{css}\"><br></span>");
+            continue;
+        }
         if r.name == "m" {
-            let _ = write!(out, "<span style=\"{css}\">{}</span>", equation(r));
+            let _ = write!(out, "<span{o} style=\"{css}\">{}</span>", equation(r));
             continue;
         }
         let text = match r.a("type") {
@@ -909,15 +933,19 @@ fn paragraph(
         match r.at("rPr/hlinkClick").and_then(|h| link(dc, h)) {
             Some(l) => {
                 let color = dc.theme.scheme("hlink").map(|c| c.css()).unwrap_or_default();
-                let _ = write!(out, "<a {l} style=\"{css}color:{color};text-decoration:underline\">{}</a>", esc(&text));
+                let _ = write!(out, "<a {l}{o} style=\"{css}color:{color};text-decoration:underline\">{}</a>", esc(&text));
             }
             None => {
-                let _ = write!(out, "<span style=\"{css}\">{}</span>", esc(&text));
+                let _ = write!(out, "<span{o} style=\"{css}\">{}</span>", esc(&text));
             }
         }
     }
     if runs.is_empty() {
-        out.push_str("<br>");
+        let _ = match seat {
+            // 여기서 쓰기 시작할 글의 서식을 알린다.
+            Some(p) => write!(out, "<span style=\"{}\"><br data-o=\"{p},0\"></span>", run_css(dc, &lead_chain)),
+            None => write!(out, "<br>"),
+        };
     }
     out.push_str("</p>");
 }

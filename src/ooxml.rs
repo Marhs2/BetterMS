@@ -222,6 +222,8 @@ pub struct Package {
     zip: Mutex<zip::ZipArchive<Cursor<std::sync::Arc<[u8]>>>>,
     /// 고친 파트. 원본보다 먼저 읽는다. 비었으면 지운 파트다.
     pub parts: HashMap<String, String>,
+    /// 새로 넣은 그림처럼 글이 아닌 파트. 넣기만 하고 바꾸지 않는다. 되돌려서 아무도 가리키지 않게 되면 저장할 때 빠진다.
+    pub blobs: HashMap<String, std::sync::Arc<[u8]>>,
 }
 
 pub struct Rel {
@@ -234,12 +236,15 @@ pub type Rels = HashMap<String, Rel>;
 impl Package {
     pub fn open(id: u32, bytes: Vec<u8>) -> Res<Package> {
         let zip = zip::ZipArchive::new(Cursor::new(bytes.into())).map_err(|_| "파일이 손상되어 열 수 없습니다.")?;
-        Ok(Package { id, size: Size::default(), zip: Mutex::new(zip), parts: HashMap::new() })
+        Ok(Package { id, size: Size::default(), zip: Mutex::new(zip), parts: HashMap::new(), blobs: HashMap::new() })
     }
 
     pub fn read(&self, path: &str) -> Option<Vec<u8>> {
         if let Some(t) = self.parts.get(path) {
             return (!t.is_empty()).then(|| t.clone().into_bytes());
+        }
+        if let Some(b) = self.blobs.get(path) {
+            return Some(b.to_vec());
         }
         let mut zip = self.zip.lock().unwrap_or_else(|e| e.into_inner());
         let mut out = Vec::new();
@@ -257,7 +262,7 @@ impl Package {
     /// 들어 있는 파트의 이름들
     pub fn list(&self) -> Vec<String> {
         let zip = self.zip.lock().unwrap_or_else(|e| e.into_inner());
-        let mut l: std::collections::BTreeSet<String> = zip.file_names().filter_map(|n| n.ok().map(|n| n.to_string())).collect();
+        let mut l: std::collections::BTreeSet<String> = zip.file_names().filter_map(|n| n.ok().map(|n| n.to_string())).chain(self.blobs.keys().cloned()).collect();
         for (k, t) in &self.parts { if t.is_empty() { l.remove(k); } else { l.insert(k.clone()); } }
         l.into_iter().collect()
     }
@@ -328,11 +333,12 @@ impl Package {
                 None => out.raw_copy_file(f).map_err(fail)?,
             }
         }
-        let mut left: Vec<_> = left.into_iter().filter(|l| !l.1.is_empty()).collect();
+        let fresh = self.blobs.iter().map(|(k, b)| (k, &b[..]));
+        let mut left: Vec<_> = left.into_iter().map(|(k, t)| (k, t.as_bytes())).chain(fresh).filter(|l| !l.1.is_empty() && !drop.contains(l.0)).collect();
         left.sort_unstable();
         for (name, t) in left {
             out.start_file(name, zip::write::SimpleFileOptions::default().large_file(t.len() > 1 << 31)).map_err(fail)?;
-            std::io::Write::write_all(&mut out, t.as_bytes()).map_err(|e| e.to_string())?;
+            std::io::Write::write_all(&mut out, t).map_err(|e| e.to_string())?;
         }
         Ok(out.finish().map_err(fail)?.into_inner())
     }
@@ -341,7 +347,7 @@ impl Package {
     pub fn sure(&self, new: &HashMap<String, String>, drop: &[String]) -> Res<Vec<u8>> {
         let out = self.pack(new, drop)?;
         let again = Package::open(0, out.clone())?;
-        for path in self.parts.iter().filter(|p| !p.1.is_empty()).map(|p| p.0).chain(new.keys()) {
+        for path in self.parts.iter().filter(|p| !p.1.is_empty()).map(|p| p.0).chain(new.keys()).filter(|p| !drop.contains(p)) {
             let t = again.text(path).ok_or("만든 파일을 다시 읽지 못해 저장하지 않았습니다.")?;
             let mut rd = quick_xml::Reader::from_str(&t);
             loop {
@@ -358,7 +364,7 @@ impl Package {
     /// 지금 모습 그대로의 것. 이것을 읽는 동안에도 원래 것을 고칠 수 있다.
     pub fn snap(&self) -> Package {
         let zip = self.zip.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        Package { id: self.id, size: Size::default(), zip: Mutex::new(zip), parts: self.parts.clone() }
+        Package { id: self.id, size: Size::default(), zip: Mutex::new(zip), parts: self.parts.clone(), blobs: self.blobs.clone() }
     }
 
     /// 패키지의 본문 파트 경로 (`word/document.xml` 등).

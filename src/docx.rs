@@ -45,9 +45,32 @@ struct Doc<'a> {
     seat: Cell<Option<(u32, u32)>>,
 }
 
+/// 형광펜 이름의 색. Word의 이름은 CSS의 같은 이름과 색이 다르다.
+pub fn mark(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "yellow" => "#ffff00",
+        "green" => "#00ff00",
+        "cyan" => "#00ffff",
+        "magenta" => "#ff00ff",
+        "blue" => "#0000ff",
+        "red" => "#ff0000",
+        "darkBlue" => "#000080",
+        "darkCyan" => "#008080",
+        "darkGreen" => "#008000",
+        "darkMagenta" => "#800080",
+        "darkRed" => "#800000",
+        "darkYellow" => "#808000",
+        "darkGray" => "#808080",
+        "lightGray" => "#c0c0c0",
+        "black" => "#000000",
+        "white" => "#ffffff",
+        _ => return None,
+    })
+}
+
 /// 고칠 때 쓰는 문단 번호. `raw::places`가 세는 차례와 같다.
-const SEAT: &str = "#p";
-fn seated(x: &mut El, n: &mut u32) {
+pub const SEAT: &str = "#p";
+pub fn seated(x: &mut El, n: &mut u32) {
     if x.name == "p" {
         x.attrs.push((SEAT.into(), n.to_string()));
         *n += 1;
@@ -901,20 +924,7 @@ impl<'a> Doc<'a> {
             let _ = write!(s, "color:{};", col.css());
         }
         if let Some(h) = first(c, "highlight").and_then(|h| h.a("val")) {
-            let v = match h {
-                // Word의 이름은 CSS의 같은 이름과 색이 다르다.
-                "green" => "#00ff00",
-                "lightGray" => "#c0c0c0",
-                "darkGray" => "#808080",
-                "darkBlue" => "#000080",
-                "darkCyan" => "#008080",
-                "darkGreen" => "#008000",
-                "darkMagenta" => "#800080",
-                "darkRed" => "#800000",
-                "darkYellow" => "#808000",
-                h @ ("yellow" | "cyan" | "magenta" | "blue" | "red" | "black" | "white") => h,
-                _ => "transparent",
-            };
+            let v = mark(h).unwrap_or("transparent");
             let _ = write!(s, "background:{v};");
         } else if let Some(v) = first(c, "shd").and_then(|e| self.shade(e)) {
             let _ = write!(s, "background:{v};");

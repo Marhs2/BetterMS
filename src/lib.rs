@@ -12,6 +12,7 @@ mod hwpx;
 mod numfmt;
 mod ole;
 mod ooxml;
+mod past;
 mod pptx;
 mod raw;
 mod text;
@@ -39,6 +40,7 @@ pub fn entry(raw: &str, plain: bool) -> Cow<'_, str> {
 enum Doc {
     Pack(Package),
     Word(Box<RwLock<docx::Word>>),
+    Deck(Box<RwLock<pptx::Deck>>),
     Book(Box<RwLock<xlsx::Book>>),
     Hwp(hwp5::Media),
     /// CSV. 화면이 시트를 달라고 할 때 디스크에서 읽어 JSON으로 바꾼다.
@@ -124,14 +126,15 @@ pub fn handle(path: &str, body: &[u8]) -> Reply {
     match path {
         "/api/open" => api(body, |v| open(&v).map(|v| v.to_string())),
         "/api/sheet" => api(body, sheet),
-        "/api/edit" => api(body, |v| on_doc(&v, |b| b.edit(&v), |t| t.edit(&v), |w| w.edit(&v))),
-        "/api/undo" => api(body, |v| on_doc(&v, |b| b.turn(v["again"] == true), |t| t.turn(v["again"] == true), |w| w.turn(v["again"] == true))),
+        "/api/edit" => api(body, |v| on_doc(&v, |b| b.edit(&v), |t| t.edit(&v), |w| w.edit(&v), |d| if v["take"].is_object() { d.take(&v["take"]) } else { d.edit(&v) })),
+        "/api/undo" => api(body, |v| on_doc(&v, |b| b.turn(v["again"] == true), |t| t.turn(v["again"] == true), |w| w.turn(v["again"] == true), |d| d.turn(v["again"] == true))),
         "/api/pages" => api(body, pages),
         "/api/save" => api(body, |v| {
             let book = |b: &mut xlsx::Book| { let o = save(&v, || b.bytes().map(Ok))?; if !o["stamp"].is_null() { b.saved() } Ok(o) };
             let table = |t: &mut xlsx::Table| { let o = save(&v, || t.bytes(v["utf8"] == true))?; if !o["stamp"].is_null() { t.saved(Path::new(v["path"].as_str().unwrap_or(""))) } Ok(o) };
             let word = |w: &mut docx::Word| { let o = save(&v, || w.bytes().map(Ok))?; if !o["stamp"].is_null() { w.saved() } Ok(o) };
-            on_doc(&v, book, table, word)
+            let deck = |d: &mut pptx::Deck| { let o = save(&v, || d.bytes().map(Ok))?; if !o["stamp"].is_null() { d.saved() } Ok(o) };
+            on_doc(&v, book, table, word, deck)
         }),
         "/api/more" => api(body, |v| match store().docs.get(&(v["id"].as_u64().unwrap_or(0) as u32)).cloned().as_deref() {
             Some(Doc::Text(t)) => t.more().map(|s| json!(s).to_string()),
@@ -206,6 +209,7 @@ fn media(path: &str) -> Option<Reply> {
         }
         Doc::Pack(p) => part_of(part, |f| p.read(f)),
         Doc::Word(w) => part_of(part, |f| read(w).pkg.read(f)),
+        Doc::Deck(d) => part_of(part, |f| read(d).pkg.read(f)),
         Doc::Book(b) => part_of(part, |f| read(b).pkg.read(f)),
         Doc::Hwp(m) => part_of(part, |f| m.read(f)),
         Doc::Table(_) => None,
@@ -264,12 +268,13 @@ fn read<T>(b: &RwLock<T>) -> RwLockReadGuard<'_, T> {
 }
 
 /// 고칠 수 있는 문서에 일을 시킨다.
-fn on_doc(v: &Value, book: impl FnOnce(&mut xlsx::Book) -> Res<Value>, table: impl FnOnce(&mut xlsx::Table) -> Res<Value>, word: impl FnOnce(&mut docx::Word) -> Res<Value>) -> Res<String> {
+fn on_doc(v: &Value, book: impl FnOnce(&mut xlsx::Book) -> Res<Value>, table: impl FnOnce(&mut xlsx::Table) -> Res<Value>, word: impl FnOnce(&mut docx::Word) -> Res<Value>, deck: impl FnOnce(&mut pptx::Deck) -> Res<Value>) -> Res<String> {
     let doc = store().docs.get(&(v["id"].as_u64().unwrap_or(0) as u32)).cloned().ok_or("이미 닫힌 문서입니다.")?;
     match &*doc {
         Doc::Book(b) => book(&mut b.write().unwrap_or_else(|e| e.into_inner())),
         Doc::Table(t) => table(&mut t.lock().unwrap_or_else(|e| e.into_inner())),
         Doc::Word(w) => word(&mut w.write().unwrap_or_else(|e| e.into_inner())),
+        Doc::Deck(d) => deck(&mut d.write().unwrap_or_else(|e| e.into_inner())),
         _ => Err("아직 고칠 수 없는 형식입니다.".into()),
     }
     .map(|v| v.to_string())
@@ -324,10 +329,17 @@ fn store_file(path: &Path, bytes: &[u8]) -> Res<()> {
 /// 고친 뒤의 쪽들. 그리는 동안에도 고칠 수 있게 지금 모습을 떠서 그린다.
 fn pages(v: Value) -> Res<String> {
     let doc = store().docs.get(&(v["id"].as_u64().unwrap_or(0) as u32)).cloned().ok_or("이미 닫힌 문서입니다.")?;
-    let Doc::Word(w) = &*doc else { return Err("쪽이 없는 문서입니다.".into()) };
-    let now = read(w).pkg.snap();
-    let mut o = docx::open(&now, true)?;
-    (o["id"], o["kind"]) = (v["id"].clone(), "docx".into());
+    let (mut o, kind) = match &*doc {
+        Doc::Word(w) => { let now = read(w).pkg.snap(); (docx::open(&now, true)?, "docx") }
+        Doc::Deck(d) => {
+            let now = read(d).pkg.snap();
+            let mut o = pptx::open(&now, true)?;
+            o["layouts"] = json!(read(d).layouts());
+            (o, "pptx")
+        }
+        _ => return Err("쪽이 없는 문서입니다.".into()),
+    };
+    (o["id"], o["kind"]) = (v["id"].clone(), kind.into());
     Ok(o.to_string())
 }
 
@@ -381,6 +393,7 @@ fn open(v: &Value) -> Res<Value> {
         Doc::Pack(p) => o["info"] = json!(info(p)),
         Doc::Book(b) => o["info"] = json!(info(&read(b).pkg)),
         Doc::Word(w) => o["info"] = json!(info(&read(w).pkg)),
+        Doc::Deck(d) => o["info"] = json!(info(&read(d).pkg)),
         _ => {}
     }
     o["id"] = json!(id);
@@ -453,9 +466,12 @@ fn load(id: u32, bytes: Vec<u8>, ext: &str, ask: &Value) -> Res<(Doc, Value)> {
             (Doc::Word(Box::new(RwLock::new(docx::Word::new(p, sealed)))), v)
         }
         "pptx" | "pptm" | "ppsx" | "potx" => {
+            let sealed = bytes.starts_with(ole::MAGIC);
             let p = pack(bytes)?;
-            let v = pptx::open(&p)?;
-            (Doc::Pack(p), v)
+            let mut v = pptx::open(&p, ask["seats"] == true)?;
+            let d = pptx::Deck::new(p, sealed);
+            v["layouts"] = json!(d.layouts());
+            (Doc::Deck(Box::new(RwLock::new(d))), v)
         }
         "xlsx" | "xlsm" | "xltx" => {
             let sealed = bytes.starts_with(ole::MAGIC);

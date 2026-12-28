@@ -3,7 +3,8 @@
 
 use super::field_kind;
 use crate::ooxml::*;
-use crate::raw::{linked, node, places, plain, tree, without_attr, Node, Place, ODD};
+use crate::past::Past;
+use crate::raw::{clean, letters, linked, node, places, plain, tree, without_attr, Node, Place, ODD};
 use serde_json::{json, Value};
 
 mod look;
@@ -11,33 +12,13 @@ mod table;
 
 type Pos = (usize, u32);
 
-/// 되돌릴 수 있는 횟수
-const STEPS: usize = 300;
-
-/// 파트 하나에서 바뀐 곳
-struct Swap {
-    part: String,
-    at: usize,
-    old: String,
-    new: String,
-}
-
-struct Step {
-    swaps: Vec<Swap>,
-    before: [Pos; 2],
-    after: [Pos; 2],
-}
-
 pub struct Word {
     pub pkg: Package,
     main: String,
     paras: Option<Vec<Place>>,
     /// 고칠 수 없는 까닭
     lock: Option<&'static str>,
-    undo: Vec<Step>,
-    redo: Vec<Step>,
-    /// 파일과 같을 때의 `undo` 길이
-    saved: Option<usize>,
+    past: Past,
 }
 
 impl Word {
@@ -52,13 +33,15 @@ impl Word {
         } else {
             None
         };
-        Word { pkg, main, paras: None, lock, undo: vec![], redo: vec![], saved: Some(0) }
+        Word { pkg, main, paras: None, lock, past: Past::new() }
     }
 
     pub fn edit(&mut self, ask: &Value) -> Res<Value> {
         if let Some(l) = self.lock {
             return Err(l.into());
         }
+        // 읽은 크기는 여는 동안만 센다.
+        self.pkg.size.reset();
         self.ready()?;
         let at = self.span(&ask["at"])?;
         let was = self.pkg.parts.clone();
@@ -75,18 +58,8 @@ impl Word {
                 return Err(e);
             }
         };
-        let mut swaps = vec![];
-        for (part, new) in &self.pkg.parts {
-            // 처음 고치는 파트의 원문은 파일에 있다.
-            swaps.extend(match was.get(part) {
-                Some(old) => swap(part, old, new),
-                None => swap(part, &self.pkg.original(part).unwrap_or_default(), new),
-            });
-        }
-        if !swaps.is_empty() {
-            self.push(swaps, at, after, ask["join"] == true);
-        }
-        Ok(self.state(after))
+        self.past.keep(&was, &self.pkg, json!(at), json!(after), ask["join"] == true);
+        Ok(self.past.state(json!(after)))
     }
 
     fn act(&mut self, ask: &Value, at: [Pos; 2]) -> Res<[Pos; 2]> {
@@ -106,47 +79,14 @@ impl Word {
         Err("알 수 없는 고치기입니다.".into())
     }
 
-    fn push(&mut self, swaps: Vec<Swap>, before: [Pos; 2], after: [Pos; 2], join: bool) {
-        self.redo.clear();
-        if self.saved.is_some_and(|s| s > self.undo.len()) {
-            self.saved = None;
-        }
-        // 이어서 치는 글은 한 번에 되돌린다. 저장한 자리는 넘지 않는다.
-        if join && self.saved != Some(self.undo.len()) {
-            if let Some(s) = self.undo.last_mut() {
-                s.swaps.extend(swaps);
-                s.after = after;
-                return;
-            }
-        }
-        self.undo.push(Step { swaps, before, after });
-        if self.undo.len() > STEPS {
-            self.undo.remove(0);
-            self.saved = self.saved.and_then(|s| s.checked_sub(1));
-        }
-    }
-
     pub fn turn(&mut self, again: bool) -> Res<Value> {
-        let Some(mut s) = (if again { self.redo.pop() } else { self.undo.pop() }) else { return Ok(json!({ "dirty": self.dirty(), "undo": self.undo.len(), "redo": self.redo.len() })) };
-        for w in &mut s.swaps {
-            std::mem::swap(&mut w.old, &mut w.new);
-        }
-        s.swaps.reverse();
-        for w in &s.swaps {
-            let t = self.pkg.parts.get_mut(&w.part).filter(|t| t.get(w.at..w.at + w.old.len()) == Some(&w.old)).ok_or(ODD)?;
-            t.replace_range(w.at..w.at + w.old.len(), &w.new);
-        }
+        let Some(at) = self.past.turn(&mut self.pkg, again)? else { return Ok(self.past.state(Value::Null)) };
         self.paras = Some(places(self.text(), "p")?);
-        let at = if again { s.after } else { s.before };
-        if again { self.undo.push(s) } else { self.redo.push(s) }
-        Ok(self.state(at))
+        Ok(self.past.state(at))
     }
 
-    pub fn dirty(&self) -> bool {
-        self.saved != Some(self.undo.len())
-    }
     pub fn saved(&mut self) {
-        self.saved = Some(self.undo.len());
+        self.past.saved();
     }
     pub fn bytes(&self) -> Res<Vec<u8>> {
         if let Some(l) = self.lock {
@@ -154,10 +94,6 @@ impl Word {
         }
         self.pkg.sure(&Default::default(), &[])
     }
-    fn state(&self, at: [Pos; 2]) -> Value {
-        json!({ "at": at, "dirty": self.dirty(), "undo": self.undo.len(), "redo": self.redo.len() })
-    }
-
     // ───────────── 자리 ─────────────
 
     fn ready(&mut self) -> Res<()> {
@@ -350,24 +286,6 @@ impl Word {
     }
 }
 
-/// 처음과 끝의 같은 글을 뺀, 바뀐 곳
-fn swap(part: &str, old: &str, new: &str) -> Option<Swap> {
-    if old == new {
-        return None;
-    }
-    let (o, n) = (old.as_bytes(), new.as_bytes());
-    let mut a = o.iter().zip(n).take_while(|(a, b)| a == b).count();
-    while !old.is_char_boundary(a) || !new.is_char_boundary(a) { a -= 1 }
-    let mut z = o[a..].iter().rev().zip(n[a..].iter().rev()).take_while(|(a, b)| a == b).count();
-    while !old.is_char_boundary(o.len() - z) || !new.is_char_boundary(n.len() - z) { z -= 1 }
-    Some(Swap { part: part.into(), at: a, old: old[a..old.len() - z].into(), new: new[a..new.len() - z].into() })
-}
-
-/// 문단에 넣을 수 있는 글. 줄은 `\n`, 문단 안 줄바꿈은 `\u{b}`, 쪽 나누기는 `\u{c}`
-fn clean(t: &str) -> String {
-    t.replace("\r\n", "\n").replace('\r', "\n").chars().filter(|c| matches!(c, '\n' | '\t' | '\u{b}' | '\u{c}') || !(c.is_control() || matches!(c, '\u{fffe}' | '\u{ffff}' | '\u{fffc}'))).collect()
-}
-
 /// 새 문단이 될 때 같은 번호가 둘이 되지 않게 한다.
 fn strip_ids(open: &str) -> String {
     without_attr(&without_attr(open, "paraId"), "textId")
@@ -378,21 +296,6 @@ fn paras_in(n: &Node) -> usize {
 }
 
 // ───────────── 문단 속 조각 ─────────────
-
-/// 글자 하나를 적은 원문들. `&amp;`는 글자 하나다.
-fn letters(raw: &str) -> Vec<&str> {
-    let mut o = vec![];
-    let mut i = 0;
-    while let Some(c) = raw[i..].chars().next() {
-        let mut n = c.len_utf8();
-        if c == '&' {
-            n = raw[i..].find(';').map_or(n, |e| e + 1);
-        }
-        o.push(&raw[i..i + n]);
-        i += n;
-    }
-    o
-}
 
 /// 조각의 아래 것이 차지하는 자리 수. `atoms`와 같아야 한다.
 fn size(k: &Node) -> u32 {
@@ -773,7 +676,7 @@ mod tests {
         w.bytes().unwrap();
         w.turn(false).unwrap();
         assert_eq!(w.pkg.text("w/doc.xml").unwrap(), first);
-        assert!(!w.dirty());
+        assert!(!w.past.dirty());
         w.turn(true).unwrap();
         assert_eq!(body(&w), after);
         (after, o["at"].clone())

@@ -7,6 +7,9 @@ use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+mod edit;
+pub use edit::Deck;
+
 /// 레이아웃 또는 마스터 한 장.
 struct Sheet {
     x: El,
@@ -18,7 +21,8 @@ struct Master {
     theme: Theme,
 }
 
-pub fn open(pkg: &Package) -> Res<Value> {
+/// `seats`이면 글자마다 어디인지(`data-o`), 맨 바깥 도형마다 몇 번째인지(`data-i`)를 붙인다. 고칠 때 쓴다.
+pub fn open(pkg: &Package, seats: bool) -> Res<Value> {
     let main = pkg.main_part().ok_or("프레젠테이션 본문을 찾을 수 없습니다.")?;
     let pres = pkg.xml(&main).ok_or("프레젠테이션 본문을 읽을 수 없습니다.")?;
     let rels = pkg.rels(&main);
@@ -59,6 +63,9 @@ pub fn open(pkg: &Package) -> Res<Value> {
                 .clone()
         });
         let (steps, auto) = steps(&mut x);
+        if seats {
+            seat(&mut x, slides.len(), layout.as_ref().map(|l| &l.x));
+        }
         let html = slide(pkg, &x, &srels, layout.as_deref(), master.as_deref(), &ids, i + 1, table_styles.as_ref(), default_text, w, h);
         let mut o = json!({ "html": html, "title": title(&x), "part": part, "hidden": matches!(x.a("show"), Some("0" | "false")) });
         // 있는 것만 보낸다. 대부분의 슬라이드에는 아무것도 없다.
@@ -87,6 +94,26 @@ pub fn open(pkg: &Package) -> Res<Value> {
         })
         .collect();
     Ok(json!({ "type": "slides", "w": w, "h": h, "slides": slides, "sections": sections }))
+}
+
+/// 고칠 때 쓰는 번호를 붙인다. `edit`이 세는 차례와 같다.
+fn seat(x: &mut El, no: usize, layout: Option<&El>) {
+    crate::docx::seated(x, &mut ((no as u32) << 16));
+    let Some(t) = x.kids.iter_mut().find(|k| k.name == "cSld").and_then(|c| c.kids.iter_mut().find(|k| k.name == "spTree")) else { return };
+    for (i, k) in t.kids.iter_mut().filter(|k| edit::KINDS.contains(&k.name.as_str())).enumerate() {
+        let all = if k.name == "AlternateContent" { k.kids.iter_mut().flat_map(|c| &mut c.kids).collect() } else { vec![k] };
+        for k in all {
+            let empty = k.c("txBody").is_some_and(|b| plain(b).is_empty());
+            let known = ph(k).map(|p| layout.and_then(|l| find_ph(l, p)).and_then(ph).unwrap_or(p));
+            let what = known.filter(|_| empty).map(|p| match p.a("type").unwrap_or("body") {
+                "title" | "ctrTitle" => "제목을 입력하세요",
+                "subTitle" => "부제목을 입력하세요",
+                _ => "내용을 입력하세요",
+            });
+            k.attrs.push(("data-i".into(), i.to_string()));
+            k.attrs.extend(what.map(|w| ("data-ask".into(), w.into())));
+        }
+    }
 }
 
 // ───────────────────────── 노트·메모 ─────────────────────────
@@ -426,7 +453,7 @@ mod tests {
                 z.start_file(path, zip::write::SimpleFileOptions::default()).unwrap();
                 std::io::Write::write_all(&mut z, xml.as_bytes()).unwrap();
             }
-            open(&Package::open(1, z.finish().unwrap().into_inner()).unwrap())
+            open(&Package::open(1, z.finish().unwrap().into_inner()).unwrap(), false)
         };
         let text = format!("<spTree><sp><spPr><xfrm><off x='0' y='0'/><ext cx='9' cy='9'/></xfrm></spPr><txBody><p><r><t>{}</t></r></p></txBody></sp></spTree>", "가".repeat(40_000));
         let back = format!("<bg><bgPr><gradFill><gsLst>{}</gsLst></gradFill></bgPr></bg>", "<gs pos='0'><srgbClr val='FF0000'/></gs>".repeat(4000));
