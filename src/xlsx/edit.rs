@@ -11,6 +11,7 @@ mod lines;
 mod look;
 mod table;
 mod tabs;
+mod view;
 pub(super) use figure::{anchor_id, anchors};
 pub use table::Table;
 
@@ -385,7 +386,7 @@ impl Book {
         let now = ask["now"].as_f64().unwrap_or(0.0);
         self.unsealed()?;
         // 행과 열, 시트를 옮기는 데는 값이 필요 없다.
-        if !ask["lines"].is_object() && !ask["tab"].is_object() && !ask["fig"].is_object() && ask.get("link").is_none() {
+        if !ask["lines"].is_object() && !ask["tab"].is_object() && !ask["fig"].is_object() && ask.get("link").is_none() && !ask["view"].is_object() {
             self.wake(now)?;
         }
         let looks = self.styles.css.len();
@@ -401,6 +402,8 @@ impl Book {
             self.tab(i, &ask["tab"], now)
         } else if ask["sort"].is_object() {
             self.sort(i, &ask["sort"])
+        } else if ask["view"].is_object() {
+            self.sight(i, &ask["view"])
         } else if ask.get("link").is_some() {
             self.relink(i, ask)
         } else if ask["fig"].is_object() {

@@ -436,12 +436,95 @@ impl Sheet {
 
     pub fn keep(&self, first: &Kept) -> Kept { Kept { tables: self.tables.clone(), rows_off: self.rows_off.clone(), cols_off: self.cols_off.clone(), same: [self.rows_off == first.rows_off, self.cols_off == first.cols_off] } }
     pub fn first(&self) -> Kept { Kept { tables: vec![], rows_off: self.rows_off.clone(), cols_off: self.cols_off.clone(), same: [true; 2] } }
+    /// 파일에 적힌 필터 가운데 아는 조건을 옮겨 온다. 걸러 둔 모습과 조건이 어긋나는 표는 파일의 모습대로 둔다.
+    pub(super) fn adopt(&mut self) {
+        for (i, l) in std::mem::take(&mut self.filed).into_iter().enumerate() {
+            let mut t = self.tables[i].clone();
+            for p in l.as_array().into_iter().flatten() {
+                let Some(c) = p[0].as_u64().map(|c| c as u32) else { continue };
+                if let Some(r) = self.rule_of(&t, c, &p[1]) { t.on.retain(|o| *o != c); t.rules.insert(c, r); }
+            }
+            let rows = || (t.at[0] + 1..=t.at[2]).filter(|r| !self.passes(&t, *r, None));
+            if t.rules.is_empty() || !rows().all(|r| self.rows_off.contains(&r)) { continue }
+            if t.on.is_empty() { for r in rows().collect::<Vec<_>>() { self.rows_off.remove(&r); } }
+            self.tables[i] = t;
+        }
+    }
+    fn rule_of(&self, t: &Table, c: u32, r: &serde_json::Value) -> Option<Rule> {
+        if let Some(l) = r["ops"].as_array() {
+            let l: Vec<(&str, &str)> = l.iter().filter_map(|o| Some((o[0].as_str()?, o[1].as_str()?))).collect();
+            let term = |s: &str| Some(self.term(s, false)).filter(|t| t.n.is_some());
+            let op = match l[..] {
+                [("greaterThan", a)] => (Op::Gt, term(a)?, Term::default()),
+                [("lessThan", a)] => (Op::Lt, term(a)?, Term::default()),
+                [("greaterThanOrEqual", a), ("lessThanOrEqual", b)] if r["and"] == true => (Op::In, term(a)?, term(b)?),
+                [("equal", a)] => (Op::Has, self.term(&a.strip_prefix('*')?.strip_suffix('*').filter(|a| !a.is_empty() && !a.contains(['*', '?', '~']))?, false), Term::default()),
+                _ => return None,
+            };
+            return Some(Rule { op: Some(op), ..Rule::default() });
+        }
+        let mut set: HashSet<String> = r["vals"].as_array()?.iter().filter_map(|v| v.as_str().map(str::to_string)).collect();
+        if r["blank"] == true { set.insert(String::new()); }
+        let days: HashSet<Vec<u32>> = r["dates"].as_array().into_iter().flatten().filter_map(|d| d.as_array().map(|d| d.iter().filter_map(|n| n.as_u64().map(|n| n as u32)).collect())).collect();
+        if !days.is_empty() {
+            for r in t.at[0] + 1..=t.at[2] {
+                let Some(v) = self.val(r, c) else { continue };
+                if self.when(&v).is_some_and(|d| (1..=6).any(|n| days.contains(&d[..n]))) { set.insert(v.text.into()); }
+            }
+        }
+        Some(Rule { set: Some(set), ..Rule::default() })
+    }
+    /// 날짜로 보이는 수의 [년, 월, 일, 시, 분, 초]
+    fn when(&self, v: &View) -> Option<[u32; 6]> {
+        let n = v.num.filter(|n| self.fmts.get(v.st).is_some_and(|f| *f < 0) && (1.0..2_958_466.0).contains(n))? + if self.d1904 { 1462.0 } else { 0.0 };
+        let secs = (n * 86_400.0).round() as i64;
+        let d = jiff::civil::date(1899, 12, 30).checked_add(jiff::Span::new().days(secs.div_euclid(86_400))).ok()?;
+        let s = secs.rem_euclid(86_400) as u32;
+        Some([d.year() as u32, d.month() as u32, d.day() as u32, s / 3600, s / 60 % 60, s % 60])
+    }
+    /// 파일에 적을 보는 모습: 고정한 곳, 숨은 행과 열, 필터
+    pub fn sight(&self) -> serde_json::Value {
+        use serde_json::json;
+        let filters: Vec<_> = self.tables.iter().map(|t| {
+            let cols: Vec<_> = t.rules.iter().filter(|r| *r.1 != Rule::default()).map(|(c, f)| {
+                let n = |t: &Term| t.n.map(|n| n.to_string());
+                let ops = match f.op.as_ref().filter(|_| f.set.is_none()) {
+                    Some((Op::Gt, a, _)) => n(a).map(|a| json!([["greaterThan", a]])),
+                    Some((Op::Lt, a, _)) => n(a).map(|a| json!([["lessThan", a]])),
+                    Some((Op::In, a, b)) => n(a).zip(n(b)).map(|(a, b)| json!([["greaterThanOrEqual", a], ["lessThanOrEqual", b]])),
+                    Some((Op::Has, a, _)) if !a.low.is_empty() && !a.low.contains(['*', '?', '~']) => Some(json!([["equal", format!("*{}*", a.low)]])),
+                    _ => None,
+                };
+                if let Some(o) = ops { let and = o.as_array().map_or(0, Vec::len) > 1; return json!([c, { "ops": o, "and": and }]) }
+                // 나머지는 지금 지나는 값을 모두 적는다.
+                let (mut vals, mut days, mut blank) = (BTreeSet::new(), BTreeSet::new(), false);
+                for r in t.at[0] + 1..=t.at[2] {
+                    let v = self.val(r, *c);
+                    if !self.fits(f, v.as_ref()) { continue }
+                    match v.filter(|v| !v.text.is_empty()) {
+                        None => blank = true,
+                        Some(v) => match self.when(&v) { Some(d) => { days.insert(if d[3..] == [0; 3] { d[..3].to_vec() } else { d.to_vec() }); } None => { vals.insert(v.text.to_string()); } },
+                    }
+                }
+                let mut o = json!({ "vals": vals, "blank": blank });
+                if !days.is_empty() { o["dates"] = json!(days) }
+                json!([c, o])
+            }).collect();
+            json!({ "at": t.at, "cols": cols, "keep": t.on.iter().filter(|c| !t.rules.contains_key(c)).collect::<Vec<_>>() })
+        }).collect();
+        let len = self.order.as_ref().map_or(0, |o| o.inv.len() as u32);
+        json!({ "freeze": self.fixed, "rows": (0..len).filter(|r| self.shown(*r).is_none()).collect::<Vec<_>>(), "cols": self.cols_off.keys().collect::<Vec<_>>(), "filters": filters })
+    }
     pub fn back(&mut self, k: &Kept) {
         // 파일이 바뀌었을 수 있으므로 손대지 않은 것은 파일을 따른다.
         if !k.same[0] { self.rows_off = k.rows_off.iter().copied().filter(|r| *r < 1 << 20).collect() }
         if !k.same[1] { self.show_cols(); for c in k.cols_off.keys() { self.hide_cols(*c, *c) } }
         let end = self.ends[0];
-        self.tables = k.tables.iter().filter(|t| t.at[0] < end).map(|t| Table { at: [t.at[0], t.at[1], if t.full { end } else { t.at[2].min(end) }, t.at[3]], ..t.clone() }).collect();
+        self.tables = k.tables.iter().map(|t| {
+            // 조건으로 풀지 못한 채 숨은 행은 필터를 지울 때 함께 보여야 한다.
+            let on = self.tables.iter().find(|x| (x.at[0], x.at[1]) == (t.at[0], t.at[1])).filter(|_| t.on.is_empty() && !t.rules.is_empty()).map_or(t.on.clone(), |x| x.on.clone());
+            Table { at: [t.at[0], t.at[1], if t.full { end } else { t.at[2].min(end) }.max(t.at[0]), t.at[3]], on, ..t.clone() }
+        }).collect();
         self.arrange();
     }
 

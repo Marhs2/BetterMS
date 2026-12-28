@@ -425,12 +425,14 @@ impl View {
     /// 보면서 바꾼 열 너비와 행 높이를 파일에 적을 것에 넣는다.
     pub(super) fn flush(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // CSV에는 너비를 적을 데가 없다.
-        if self.can_edit() && self.is_sheets() { for b in self.sizes() { self.put(b, None, false, window, cx) } }
+        if self.can_edit() && self.is_sheets() { for b in self.sizes().into_iter().chain(self.sights()) { self.put(b, None, false, window, cx) } }
     }
     /// `then`: 저장이 끝나면 할 일
     pub fn save(&mut self, then: Option<Act>, window: &mut Window, cx: &mut Context<Self>) {
         self.commit(window, cx);
         self.stop_pen(cx);
+        // 셈이 끝나야 어느 행이 숨었는지 안다.
+        if self.sighted() && !self.settled() { let then = std::cell::Cell::new(then); return self.later(cx, move |s, w, cx| s.save(then.take(), w, cx)) }
         self.flush(window, cx);
         if self.fresh() { return self.save_as(then, window, cx) }
         if !self.unsaved(cx) { return match then { Some(f) => window.defer(cx, move |w, cx| f(w, cx)), None => cx.emit(note("바뀐 것이 없습니다")) } }
@@ -443,6 +445,7 @@ impl View {
     pub fn save_as(&mut self, then: Option<Act>, window: &mut Window, cx: &mut Context<Self>) {
         self.commit(window, cx);
         self.stop_pen(cx);
+        if self.sighted() && !self.settled() { let then = std::cell::Cell::new(then); return self.later(cx, move |s, w, cx| s.save_as(then.take(), w, cx)) }
         self.flush(window, cx);
         let old = Path::new(&self.path).to_path_buf();
         let dir = if self.fresh() { papers() } else { old.parent().unwrap_or(Path::new("")).into() };
@@ -889,6 +892,49 @@ mod tests {
         for _ in 0..2 { keys(cx, "ctrl-z") }
         assert_eq!([0, 1].map(|c| col(&v, cx, c)), was);
         v.read_with(cx, |v, _| assert_eq!(v.edit.steps, [0, 2]));
+        std::fs::remove_dir_all(Path::new(&path).parent().unwrap()).unwrap();
+    }
+
+    #[gpui::test]
+    fn frozen_and_filtered_sheets_are_saved(cx: &mut TestAppContext) {
+        let (v, path, cx) = open("sight", cx);
+        v.update_in(cx, |v, w, cx| v.go_tab(0, w, cx));
+        cx.run_until_parked();
+        at(&v, cx, 2, 1);
+        run(&v, cx, "이 값만 보기");
+        v.update(cx, |v, cx| v.freeze([3, 1], cx));
+        // 다른 시트의 모습도 함께 적는다.
+        v.update_in(cx, |v, w, cx| v.go_tab(1, w, cx));
+        cx.run_until_parked();
+        v.update(cx, |v, cx| { v.freeze([1, 0], cx); v.sel = [0, 2, 0, 2]; v.hide(cx) });
+        v.update_in(cx, |v, w, cx| v.save(None, w, cx));
+        cx.run_until_parked();
+        v.read_with(cx, |v, cx| assert!(!v.unsaved(cx) && !v.sighted()));
+        cx.set_global(Prefs::default());
+        let p = path.clone();
+        let (w, cx) = cx.add_window_view(|w, cx| View::new(p, None, false, w, cx));
+        cx.run_until_parked();
+        w.update_in(cx, |v, w, cx| v.go_tab(0, w, cx));
+        cx.run_until_parked();
+        let look = |w: &Entity<View>, cx: &mut VisualTestContext| w.read_with(cx, |v, _| {
+            let s = v.sheet.as_ref().unwrap();
+            let l: std::collections::BTreeSet<String> = (3..s.count[0]).filter_map(|i| s.at(s.file(i), 1)).map(|x| x.text.to_string()).collect();
+            (s.fixed, s.tables.first().map(|t| (t.at, t.rules.len(), t.on.len())), l.len(), s.cols_off.len())
+        });
+        assert_eq!(look(&w, cx), ([3, 1], Some(([1, 0, 401, 5], 1, 0)), 1, 0));
+        w.read_with(cx, |v, _| assert!(!v.sighted()));
+        w.update_in(cx, |v, w, cx| v.go_tab(1, w, cx));
+        cx.run_until_parked();
+        let l = look(&w, cx);
+        assert_eq!((l.0, l.3), ([1, 0], 1));
+        // 필터를 지우고 저장하면 파일의 행도 다시 보인다.
+        w.update_in(cx, |v, w, cx| v.go_tab(0, w, cx));
+        cx.run_until_parked();
+        run(&w, cx, "필터와 정렬 모두 지우기");
+        w.update_in(cx, |v, w, cx| { v.focus.focus(w, cx); v.save(None, w, cx) });
+        cx.run_until_parked();
+        assert!(look(&w, cx).2 > 1);
+        w.read_with(cx, |v, _| { let s = v.sheet.as_ref().unwrap(); assert!(s.rows_off.is_empty() && s.sight()["rows"] == json!([])) });
         std::fs::remove_dir_all(Path::new(&path).parent().unwrap()).unwrap();
     }
 

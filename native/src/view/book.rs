@@ -39,13 +39,24 @@ struct Pop {
 #[derive(Clone, Copy, PartialEq)]
 enum Side { Row, Notes }
 
+/// 보는 모습 가운데 파일에 적힌 것과 다른 것
+fn sight_of(s: &Sheet, filed: &serde_json::Value) -> Option<serde_json::Value> {
+    let mut v = s.sight();
+    v.as_object_mut()?.retain(|k, v| filed.get(k) != Some(v));
+    v.as_object().is_some_and(|v| !v.is_empty() && filed.is_object()).then_some(v)
+}
+
 #[derive(Default)]
 pub struct Book {
     /// 지금 보이는 시트의 이름과 파일에서 읽은 그대로의 모습
     name: String,
     first: Option<Kept>,
+    /// 파일에 적힌 보는 모습
+    filed: serde_json::Value,
     /// 다른 시트를 보는 동안 지키는 것: 정렬과 필터, 밀린 자리, 고른 칸
     left: HashMap<String, (Kept, [f64; 2], [u32; 4])>,
+    /// 떠난 시트의 보는 모습 가운데 아직 파일에 적지 않은 것
+    due: HashMap<String, serde_json::Value>,
     /// 파일마다 기억하는 것
     pub mine: BTreeMap<String, Mine>,
     /// CSV를 읽는 인코딩과 구분자
@@ -89,6 +100,7 @@ impl View {
     pub(super) fn recall_names(&mut self, to: &dyn Fn(&String) -> Option<String>) {
         let b = &mut self.book;
         b.left = std::mem::take(&mut b.left).into_iter().filter_map(|(n, x)| Some((to(&n)?, x))).collect();
+        b.due = std::mem::take(&mut b.due).into_iter().filter_map(|(n, x)| Some((to(&n)?, x))).collect();
         b.mine = std::mem::take(&mut b.mine).into_iter().filter_map(|(n, x)| Some((to(&n)?, x))).collect();
         b.name = to(&b.name).unwrap_or_default();
     }
@@ -97,6 +109,8 @@ impl View {
         let b = &mut self.book;
         if let (Some(s), Some(f)) = (&self.sheet, &b.first) {
             let mut k = s.keep(f);
+            // shortcut: 행을 넣고 셈이 끝나기 전에 시트를 옮기면 그 시트의 필터는 다시 볼 때까지 파일에 적히지 않는다.
+            match sight_of(s, &b.filed).filter(|_| self.edit.moved.is_empty()) { Some(v) => { b.due.insert(b.name.clone(), v); } None => { b.due.remove(&b.name); } }
             for m in std::mem::take(&mut self.edit.moved) { k.moved(&m) }
             b.left.insert(b.name.clone(), (k, self.goal, self.sel));
         }
@@ -111,7 +125,7 @@ impl View {
             *l = std::mem::take(l).into_iter().filter_map(|(i, n)| Some((m.one(i)?, n))).collect();
         }
         // 보이는 시트의 것은 다시 읽은 시트로 바꿀 때 옮긴다.
-        if tab == self.tab && !self.edit.moving { self.edit.moved.push(m) } else if let Some(l) = self.book.left.get_mut(&n) { l.0.moved(&m) }
+        if tab == self.tab && !self.edit.moving { self.edit.moved.push(m) } else if let Some(l) = self.book.left.get_mut(&n) { l.0.moved(&m); self.book.due.remove(&n); }
     }
     /// 떠나온 시트의 정렬과 필터
     pub(super) fn kept(&self, name: &str) -> Option<sheet::Kept> { self.book.left.get(name).map(|l| l.0.clone()) }
@@ -121,7 +135,7 @@ impl View {
     pub(super) fn dress(&mut self, s: &mut Sheet) -> Option<([f64; 2], [u32; 4])> {
         let b = &mut self.book;
         b.name = self.meta.as_ref().and_then(|m| m.names.get(self.tab).cloned()).unwrap_or_default();
-        b.first = Some(s.first());
+        (b.first, b.filed) = (Some(s.first()), s.sight());
         let old = b.left.get(&b.name);
         if let Some(o) = old { s.back(&o.0) }
         if let Some(m) = b.mine.get(&b.name) {
@@ -363,6 +377,21 @@ impl View {
 
     // ── 너비, 고정, 숨기기 ──
 
+    /// 파일에 적힌 것과 다른 보는 모습이 있는지
+    pub(super) fn sighted(&self) -> bool { self.can_edit() && self.is_sheets() && self.sheet.as_ref().is_some_and(|s| sight_of(s, &self.book.filed).is_some()) }
+    /// 틀 고정, 필터, 숨긴 행과 열을 꺼낸다. 이제 파일에 적는다.
+    pub(super) fn sights(&mut self) -> Vec<serde_json::Value> {
+        let names = self.meta.as_ref().map_or(vec![], |m| m.names.clone());
+        let mut l = std::mem::take(&mut self.book.due);
+        l.remove(&self.book.name);
+        if let Some(v) = self.sheet.as_ref().and_then(|s| sight_of(s, &self.book.filed)) {
+            for (k, v) in v.as_object().into_iter().flatten() { self.book.filed[k] = v.clone() }
+            l.insert(self.book.name.clone(), v);
+        }
+        // 파일에 적은 것은 따로 기억하지 않는다. 다른 프로그램이 바꾸면 그것을 따른다.
+        for (n, _) in l.iter().filter(|v| v.1["freeze"].is_array()) { if let Some(m) = self.book.mine.get_mut(n) { m.fz = None } }
+        l.into_iter().filter_map(|(n, v)| Some(serde_json::json!({ "sheet": names.iter().position(|k| *k == n)?, "view": v }))).collect()
+    }
     /// 바꾼 열 너비와 행 높이를 꺼낸다. 이제 파일에 적는다.
     pub(super) fn sizes(&mut self) -> Vec<serde_json::Value> {
         let names = self.meta.as_ref().map_or(vec![], |m| m.names.clone());
@@ -427,7 +456,7 @@ impl View {
         Some(a.step(i, -1, s.count[1 - axis])).filter(|k| p[axis] - from < 4.0 && *k != i).map(|k| (axis, k))
     }
 
-    fn freeze(&mut self, to: [u32; 2], cx: &mut Context<Self>) {
+    pub(super) fn freeze(&mut self, to: [u32; 2], cx: &mut Context<Self>) {
         let Some(s) = &self.sheet else { return };
         let mut n = (**s).clone();
         n.fixed = to;
@@ -446,7 +475,7 @@ impl View {
         self.freeze(to, cx);
         self.picked(true, cx);
     }
-    fn hide(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn hide(&mut self, cx: &mut Context<Self>) {
         let n = self.norm();
         self.change(cx, |s| { s.hide_cols(n[1], n[3]); Ok(()) });
         let Some(s) = &self.sheet else { return };
@@ -543,6 +572,7 @@ impl View {
     fn read_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         (self.book.first, self.sel) = (None, [0; 4]);
         self.book.left.clear();
+        self.book.due.clear();
         self.book.mine.clear();
         self.open(window, cx);
     }

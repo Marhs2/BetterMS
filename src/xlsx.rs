@@ -267,7 +267,21 @@ impl Book {
         let filter = |f: &El| {
             let at = parse_range(f.a("ref")?)?;
             let on: Vec<u32> = f.cs("filterColumn").filter(|c| !c.kids.is_empty()).filter_map(|c| Some(at[1] + c.num("colId")? as u32)).collect();
-            Some(json!({ "at": at, "on": on }))
+            let rules: Vec<Value> = f.cs("filterColumn").filter_map(|c| {
+                let yes = |x: &El, k: &str| is_true(x.a(k));
+                let text = |x: &El| unescape(x.a("val").unwrap_or("")).into_owned();
+                let r = if let Some(l) = c.c("filters") {
+                    let mut r = json!({ "vals": l.cs("filter").map(text).collect::<Vec<_>>(), "blank": yes(l, "blank") });
+                    let days: Vec<Vec<u32>> = l.cs("dateGroupItem").map(|d| ["year", "month", "day", "hour", "minute", "second"].iter().map_while(|k| Some(d.num(k)? as u32)).collect()).collect();
+                    if !days.is_empty() { r["dates"] = json!(days) }
+                    r
+                } else {
+                    let l = c.c("customFilters")?;
+                    json!({ "ops": l.cs("customFilter").map(|o| (o.a("operator").unwrap_or("equal").to_string(), text(o))).collect::<Vec<_>>(), "and": yes(l, "and") })
+                };
+                Some(json!([at[1] + c.num("colId")? as u32, r]))
+            }).collect();
+            Some(json!({ "at": at, "on": on, "rules": rules }))
         };
         let mut tables: Vec<Value> = x.c("autoFilter").and_then(filter).into_iter().collect();
         let rels = self.pkg.rels(path);
