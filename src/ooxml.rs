@@ -220,6 +220,8 @@ pub struct Package {
     pub id: u32,
     pub size: Size,
     zip: Mutex<zip::ZipArchive<Cursor<Vec<u8>>>>,
+    /// 고친 파트. 원본보다 먼저 읽는다.
+    pub parts: HashMap<String, String>,
 }
 
 pub struct Rel {
@@ -232,10 +234,13 @@ pub type Rels = HashMap<String, Rel>;
 impl Package {
     pub fn open(id: u32, bytes: Vec<u8>) -> Res<Package> {
         let zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| "파일이 손상되어 열 수 없습니다.")?;
-        Ok(Package { id, size: Size::default(), zip: Mutex::new(zip) })
+        Ok(Package { id, size: Size::default(), zip: Mutex::new(zip), parts: HashMap::new() })
     }
 
     pub fn read(&self, path: &str) -> Option<Vec<u8>> {
+        if let Some(t) = self.parts.get(path) {
+            return Some(t.clone().into_bytes());
+        }
         let mut zip = self.zip.lock().unwrap_or_else(|e| e.into_inner());
         let mut out = Vec::new();
         zip.by_name(path).ok()?.take(MAX_PART).read_to_end(&mut out).ok()?;
@@ -244,6 +249,9 @@ impl Package {
 
     /// 파트의 앞 `n`바이트만 푼다.
     pub fn head(&self, path: &str, n: u64) -> Option<String> {
+        if let Some(t) = self.parts.get(path) {
+            return Some(t[..t.floor_char_boundary(n as usize)].into());
+        }
         let mut zip = self.zip.lock().unwrap_or_else(|e| e.into_inner());
         let mut out = Vec::new();
         zip.by_name(path).ok()?.take(n).read_to_end(&mut out).ok()?;
@@ -266,9 +274,8 @@ impl Package {
     }
 
     pub fn rels(&self, part: &str) -> Rels {
-        let (dir, file) = part.rsplit_once('/').unwrap_or(("", part));
-        let path = if dir.is_empty() { format!("_rels/{file}.rels") } else { format!("{dir}/_rels/{file}.rels") };
-        let Some(x) = self.xml(&path) else { return Rels::new() };
+        let dir = part.rsplit_once('/').map_or("", |p| p.0);
+        let Some(x) = self.xml(&rels_path(part)) else { return Rels::new() };
         x.cs("Relationship")
             .filter_map(|r| {
                 let external = r.a("TargetMode") == Some("External");
@@ -285,6 +292,32 @@ impl Package {
             .collect()
     }
 
+    /// 고친 파트만 바꾼 새 파일. 나머지는 압축된 바이트 그대로 옮기므로 모르는 내용도 남는다. `drop`에 든 파트는 뺀다.
+    pub fn pack(&self, new: &HashMap<String, String>, drop: &[String]) -> Res<Vec<u8>> {
+        let fail = |e: zip::result::ZipError| format!("파일을 만들지 못했습니다: {e}");
+        let mut zip = self.zip.lock().unwrap_or_else(|e| e.into_inner());
+        let mut out = zip::ZipWriter::new(Cursor::new(vec![]));
+        let mut left: HashMap<&String, &String> = self.parts.iter().chain(new).collect();
+        for i in 0..zip.len() {
+            let f = zip.by_index_raw(i).map_err(fail)?;
+            let name = f.name().map_err(fail)?.into_owned();
+            if drop.contains(&name) {
+                continue;
+            }
+            match left.remove(&name) {
+                Some(t) => {
+                    out.start_file(&name, zip::write::SimpleFileOptions::default().large_file(t.len() > 1 << 31)).map_err(fail)?;
+                    std::io::Write::write_all(&mut out, t.as_bytes()).map_err(|e| e.to_string())?;
+                }
+                None => out.raw_copy_file(f).map_err(fail)?,
+            }
+        }
+        if let Some(name) = left.keys().next() {
+            return Err(format!("파일을 만들지 못했습니다: {name}이 원본에 없습니다."));
+        }
+        Ok(out.finish().map_err(fail)?.into_inner())
+    }
+
     /// 패키지의 본문 파트 경로 (`word/document.xml` 등).
     pub fn main_part(&self) -> Option<String> {
         self.rels("").into_values().find(|r| r.kind == "officeDocument").map(|r| r.target)
@@ -293,6 +326,14 @@ impl Package {
     /// 브라우저가 그릴 수 있는 이미지의 주소.
     pub fn media_url(&self, path: &str) -> String {
         format!("/m/{}/{}", self.id, url_path(path))
+    }
+}
+
+/// 이 파트가 가리키는 것들이 적힌 파트
+pub fn rels_path(part: &str) -> String {
+    match part.rsplit_once('/') {
+        Some((dir, file)) => format!("{dir}/_rels/{file}.rels"),
+        None => format!("_rels/{part}.rels"),
     }
 }
 

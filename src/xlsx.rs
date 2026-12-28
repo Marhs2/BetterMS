@@ -1,6 +1,8 @@
 //! Excel: 셀 값·서식·조건부 서식·표·그리기를 읽어 화면이 바로 그릴 수 있는 JSON으로 만든다.
 //! 시트는 사용자가 탭을 누를 때 하나씩 해석한다.
 
+mod edit;
+
 use crate::drawing::{self, Dc, Inherit};
 use crate::numfmt;
 use crate::ooxml::*;
@@ -26,6 +28,7 @@ pub struct Book {
     /// (그 이름이 통하는 시트. 어디서나 통하면 None, 소문자로 쓴 이름) → 가리키는 자리
     names: HashMap<(Option<usize>, String), String>,
     ids: Mutex<u32>,
+    pub edit: edit::State,
 }
 
 /// 시트 탭 하나. 인쇄 영역과 반복할 행은 통합 문서의 이름 목록에 적혀 있다.
@@ -49,6 +52,8 @@ struct Styles {
     codes: Vec<numfmt::Code>,
     filled: Vec<bool>,
     colored: Vec<bool>,
+    /// 보호된 시트에서도 고칠 수 있는 칸
+    open: Vec<bool>,
     /// 표시 형식이 같은 스타일끼리 같은 번호. 0은 일반, 음수는 날짜.
     alike: Vec<i32>,
     dxfs: Vec<String>,
@@ -223,7 +228,7 @@ impl Book {
         let names = wb.c("definedNames").into_iter().flat_map(|n| n.cs("definedName"));
         pkg.size.check()?;
         let names = names.filter_map(|d| Some(((d.num("localSheetId").map(|i| i as usize), d.a("name")?.to_lowercase()), d.text.trim().into()))).collect();
-        Ok((Book { pkg, theme, sheets, strings, styles, date1904, names, ids: Mutex::new(0) }, meta))
+        Ok((Book { pkg, theme, sheets, strings, styles, date1904, names, ids: Mutex::new(0), edit: edit::State::new() }, meta))
     }
 
     /// 트리로 읽는 느리지만 너그러운 길. `fast`가 못 다루는 파일만 온다.
@@ -1125,6 +1130,7 @@ impl Styles {
             s.filled.push(bg.is_some());
             // 테마 1번(기본 검정)은 색을 지정하지 않은 것과 같다.
             s.colored.push(f.c("color").is_some_and(|c| c.a("theme") != Some("1") && c.a("auto").is_none()));
+            s.open.push(xf.c("protection").is_some_and(|p| matches!(p.a("locked"), Some("0" | "false"))));
             css += &bg.unwrap_or_default();
             css += &border(&get(&borders, "borderId"), theme);
             if let Some(a) = xf.c("alignment") {
@@ -1304,7 +1310,7 @@ fn shift(f: &str, dr: i64, dc: i64) -> String {
 }
 
 /// 0 → "A", 27 → "AB"
-fn col_name(mut n: u32) -> String {
+pub fn col_name(mut n: u32) -> String {
     let mut s = String::new();
     loop {
         s.insert(0, (b'A' + (n % 26) as u8) as char);
@@ -1577,7 +1583,7 @@ pub fn csv(bytes: &[u8], enc: Option<&str>, sep: Option<u8>) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
     /// 셀이 커지면 큰 시트에서 수백 MB가 더 든다.
@@ -1622,7 +1628,7 @@ mod tests {
     }
 
     /// 시트 하나짜리 통합 문서. `more`는 [경로, 내용]이다.
-    fn book(sheet: &str, more: &[(&str, &str)]) -> Book {
+    pub fn book(sheet: &str, more: &[(&str, &str)]) -> Book {
         load(sheet, more).unwrap()
     }
 
@@ -1644,7 +1650,7 @@ mod tests {
     }
 
     /// (틀, 셀 이름 → 셀)
-    fn read(b: &Book) -> (Value, HashMap<String, Value>) {
+    pub fn read(b: &Book) -> (Value, HashMap<String, Value>) {
         let text = b.sheet(0).unwrap();
         let mut lines = text.lines().map(|l| serde_json::from_str::<Value>(l).unwrap());
         let head = lines.next().unwrap();

@@ -52,6 +52,10 @@ impl Code {
         };
         t.iter().map(show).collect()
     }
+    /// 백분율로 보이는 형식
+    pub fn percent(&self) -> bool {
+        self.parts[0].0.contains(&T::Percent)
+    }
     pub fn is_general(&self) -> bool {
         self.general
     }
@@ -64,7 +68,7 @@ impl Code {
     /// 형식이 감추거나 줄인 것까지 모두 적은 값: 지수 없는 15자리 수, 날짜는 연-월-일 시:분:초.
     pub fn full(&self, v: f64, date1904: bool) -> String {
         if !self.date || !(0.0..2_958_466.0).contains(&v) {
-            return plain(v);
+            return if self.percent() { plain(v * 100.0) + "%" } else { plain(v) };
         }
         let secs = (v * 86_400.0).round() as i64;
         let (h, m, s) = (secs / 3600, secs / 60 % 60, secs % 60);
@@ -133,7 +137,7 @@ fn general(v: f64) -> String {
 }
 
 /// 15자리로 정리한 값을 지수 없이 적는다. 0이 끝없이 이어질 만큼 크거나 작은 수만 지수로 적는다.
-fn plain(v: f64) -> String {
+pub fn plain(v: f64) -> String {
     let a = v.abs();
     if a < 1e15 && v.fract() == 0.0 {
         return (v as i64).to_string();

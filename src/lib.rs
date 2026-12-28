@@ -1,5 +1,6 @@
 //! BetterMS 문서 엔진. 창과 무관하게 `handle` 하나로 요청을 받아 응답을 돌려준다.
 
+mod calc;
 mod chart;
 mod crypt;
 mod docx;
@@ -21,12 +22,12 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock, RwLockReadGuard};
 use std::time::UNIX_EPOCH;
 
 enum Doc {
     Pack(Package),
-    Book(Box<xlsx::Book>),
+    Book(Box<RwLock<xlsx::Book>>),
     Hwp(hwp5::Media),
     /// CSV. 화면이 시트를 달라고 할 때 디스크에서 읽어 JSON으로 바꾼다.
     Table(PathBuf),
@@ -111,6 +112,9 @@ pub fn handle(path: &str, body: &[u8]) -> Reply {
     match path {
         "/api/open" => api(body, |v| open(&v).map(|v| v.to_string())),
         "/api/sheet" => api(body, sheet),
+        "/api/edit" => api(body, |v| on_book(&v, |b| b.edit(&v))),
+        "/api/undo" => api(body, |v| on_book(&v, |b| b.turn(v["again"] == true))),
+        "/api/save" => api(body, |v| on_book(&v, |b| save(b, &v))),
         "/api/more" => api(body, |v| match store().docs.get(&(v["id"].as_u64().unwrap_or(0) as u32)).cloned().as_deref() {
             Some(Doc::Text(t)) => t.more().map(|s| json!(s).to_string()),
             _ => Err("이미 닫힌 문서입니다.".into()),
@@ -183,7 +187,7 @@ fn media(path: &str) -> Option<Reply> {
             Some(Reply { csp: CSP_MEDIA, ..reply(mime, std::fs::read(p).ok()?) })
         }
         Doc::Pack(p) => part_of(part, |f| p.read(f)),
-        Doc::Book(b) => part_of(part, |f| b.pkg.read(f)),
+        Doc::Book(b) => part_of(part, |f| read(b).pkg.read(f)),
         Doc::Hwp(m) => part_of(part, |f| m.read(f)),
         Doc::Table(_) => None,
     }
@@ -235,15 +239,70 @@ fn film_mime(ext: &str) -> Option<&'static str> {
     })
 }
 
+/// 고치다가 멈춘 적이 있어도 파일 내용은 다 고친 뒤에 한꺼번에 바꾸므로 읽을 수 있다.
+fn read(b: &RwLock<xlsx::Book>) -> RwLockReadGuard<'_, xlsx::Book> {
+    b.read().unwrap_or_else(|e| e.into_inner())
+}
+
+fn on_book(v: &Value, f: impl FnOnce(&mut xlsx::Book) -> Res<Value>) -> Res<String> {
+    let doc = store().docs.get(&(v["id"].as_u64().unwrap_or(0) as u32)).cloned().ok_or("이미 닫힌 문서입니다.")?;
+    let Doc::Book(b) = &*doc else { return Err("아직 고칠 수 없는 형식입니다.".into()) };
+    let mut b = b.write().unwrap_or_else(|e| e.into_inner());
+    f(&mut b).map(|v| v.to_string())
+}
+
+/// `stamp`는 열거나 마지막으로 저장했을 때의 표시. 그 뒤 다른 프로그램이 고쳤으면 쓰지 않고 알린다.
+fn save(b: &mut xlsx::Book, v: &Value) -> Res<Value> {
+    let path = Path::new(v["path"].as_str().unwrap_or(""));
+    let now = stamp(path);
+    if v["force"] != true && !v["stamp"].is_null() && json!(now) != v["stamp"] && now.is_some() {
+        return Ok(json!({ "changed": true }));
+    }
+    store_file(path, &b.bytes()?)?;
+    b.saved();
+    Ok(json!({ "stamp": stamp(path) }))
+}
+
+/// 같은 폴더에 새 파일을 다 쓴 뒤 이름을 바꾼다. 도중에 멈춰도 원본은 그대로 남는다.
+fn store_file(path: &Path, bytes: &[u8]) -> Res<()> {
+    // 바로 가기(심볼릭 링크)를 파일로 바꿔 놓지 않는다.
+    let path = std::fs::canonicalize(path).unwrap_or(path.into());
+    let old = std::fs::metadata(&path).ok().map(|m| m.permissions());
+    if old.as_ref().is_some_and(|p| p.readonly()) {
+        return Err("읽기 전용 파일이라 저장할 수 없습니다. 다른 이름으로 저장해 주세요.".into());
+    }
+    let name = path.file_name().ok_or("저장할 이름이 없습니다.")?.to_string_lossy().into_owned();
+    let temp = path.with_file_name(format!("~{}-{name}", std::process::id()));
+    let write = || {
+        let mut f = std::fs::File::create(&temp)?;
+        std::io::Write::write_all(&mut f, bytes)?;
+        if let Some(p) = old {
+            f.set_permissions(p)?;
+        }
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&temp, &path)
+    };
+    write().map_err(|e| {
+        let _ = std::fs::remove_file(&temp);
+        match e.kind() {
+            std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ResourceBusy => "저장할 수 없습니다. 다른 프로그램이 이 파일을 쓰고 있거나 저장할 권한이 없습니다.".into(),
+            std::io::ErrorKind::StorageFull => "디스크에 남은 자리가 없어 저장하지 못했습니다.".into(),
+            _ if matches!(e.raw_os_error(), Some(32 | 33)) => "다른 프로그램이 이 파일을 쓰고 있어 저장할 수 없습니다. 그 프로그램을 닫고 다시 저장해 주세요.".into(),
+            _ => format!("저장하지 못했습니다: {e}"),
+        }
+    })
+}
+
 fn sheet(v: Value) -> Res<String> {
     let doc = store().docs.get(&(v["id"].as_u64().unwrap_or(0) as u32)).cloned().ok_or("이미 닫힌 문서입니다.")?;
     match &*doc {
         // 셀의 표시 형식을 빌려 숫자를 적는다: { style, nums }
         Doc::Book(b) if v["nums"].is_array() => {
             let nums: Vec<f64> = v["nums"].as_array().into_iter().flatten().filter_map(Value::as_f64).collect();
-            Ok(json!(b.format(v["style"].as_u64().unwrap_or(0) as usize, &nums)).to_string())
+            Ok(json!(read(b).format(v["style"].as_u64().unwrap_or(0) as usize, &nums)).to_string())
         }
-        Doc::Book(b) => b.sheet(v["sheet"].as_u64().unwrap_or(0) as usize),
+        Doc::Book(b) => read(b).sheet(v["sheet"].as_u64().unwrap_or(0) as usize),
         Doc::Table(p) => Ok(xlsx::csv(&std::fs::read(p).map_err(why)?, v["enc"].as_str(), v["sep"].as_str().and_then(|s| s.bytes().next()))),
         _ => Err("시트가 없는 문서입니다.".into()),
     }
@@ -281,13 +340,10 @@ fn open(v: &Value) -> Res<Value> {
         // 다 읽고 바로 닫는다. 파일을 잡아 두지 않으므로 다른 프로그램이 계속 저장할 수 있다.
         _ => load(id, std::fs::read(p).map_err(why)?, &ext, v)?,
     };
-    let pkg = match &doc {
-        Doc::Pack(p) => Some(p),
-        Doc::Book(b) => Some(&b.pkg),
-        _ => None,
-    };
-    if let Some(p) = pkg {
-        o["info"] = json!(info(p));
+    match &doc {
+        Doc::Pack(p) => o["info"] = json!(info(p)),
+        Doc::Book(b) => o["info"] = json!(info(&read(b).pkg)),
+        _ => {}
     }
     o["id"] = json!(id);
     o["name"] = json!(name);
@@ -363,8 +419,10 @@ fn load(id: u32, bytes: Vec<u8>, ext: &str, ask: &Value) -> Res<(Doc, Value)> {
             (Doc::Pack(p), v)
         }
         "xlsx" | "xlsm" | "xltx" => {
-            let (b, v) = xlsx::Book::open(pack(bytes)?)?;
-            (Doc::Book(Box::new(b)), v)
+            let sealed = bytes.starts_with(ole::MAGIC);
+            let (mut b, v) = xlsx::Book::open(pack(bytes)?)?;
+            b.edit.sealed = sealed;
+            (Doc::Book(Box::new(RwLock::new(b))), v)
         }
         // 확장자를 바꿔 저장한 파일이 흔하므로 내용으로 가른다.
         "hwp" | "hwpx" => {
