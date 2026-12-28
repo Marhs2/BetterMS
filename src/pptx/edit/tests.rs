@@ -89,3 +89,42 @@ fn slides_and_shapes_can_go_and_come_back() {
     shape::still(&mut x[0], &["4".into()]);
     assert_eq!(x[0].kids.len(), 0);
 }
+
+#[test]
+fn notes_change_and_are_made_when_missing() {
+    let told = |d: &Deck| -> Vec<String> { super::super::open(&d.pkg.snap(), true).unwrap()["slides"].as_array().unwrap().iter().map(|s| s["notes"].as_str().unwrap_or("").to_string()).collect() };
+    let say = |d: &mut Deck, n: usize, t: &str| d.edit(&json!({ "notes": { "slide": n, "text": t } })).unwrap();
+    let mut d = sample();
+    let was = told(&d);
+    let had = d.pkg.text("ppt/notesSlides/notesSlide1.xml").unwrap();
+    say(&mut d, 0, "첫인사를 <짧게> 하고\n\n질문은 끝에 받는다.\n");
+    assert_eq!(told(&d)[0], "첫인사를 <짧게> 하고\n\n질문은 끝에 받는다.");
+    let none = was.iter().position(String::is_empty).unwrap();
+    say(&mut d, none, "새 노트");
+    assert_eq!(told(&d)[none], "새 노트");
+    d.turn(false).unwrap();
+    d.turn(false).unwrap();
+    assert_eq!((told(&d), d.pkg.text("ppt/notesSlides/notesSlide1.xml").unwrap(), d.past.dirty()), (was, had, false));
+    // 서식과 필드는 고치지 않은 곳에 그대로 있다.
+    let raw = "<p:notes xmlns:a=\"x/drawingml/2006/main\" xmlns:p=\"x/presentationml/2006/main\" xmlns:r=\"x/officeDocument/2006/relationships\"><p:cSld><p:spTree><p:sp><p:nvSpPr><p:nvPr><p:ph type=\"body\"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:rPr b=\"1\"/><a:t>굵은 &amp; 글</a:t></a:r><a:br/><a:fld><a:t>12</a:t></a:fld></a:p><a:p><a:r><a:t>끝</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:notes>";
+    d.pkg.parts.insert("ppt/notesSlides/notesSlide1.xml".into(), raw.into());
+    say(&mut d, 0, "굵은 & 새 글\n12\n끝");
+    say(&mut d, 0, "굵은 & 새 글\n12!\n끝");
+    let now = d.pkg.text("ppt/notesSlides/notesSlide1.xml").unwrap();
+    assert!(now.contains("<a:rPr b=\"1\"/><a:t>굵은 &amp; 새 글</a:t></a:r><a:br/><a:fld><a:t>12</a:t></a:fld><a:r>") && now.contains("!</a:t>"), "{now}");
+    // 노트를 한 번도 쓰지 않은 문서에는 마스터와 테마도 만든다.
+    let b = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/samples/발표.pptx")).unwrap();
+    let mut d = Deck::new(Package::open(1, b).unwrap(), false);
+    say(&mut d, 1, "  ");
+    assert!(!d.past.dirty());
+    say(&mut d, 1, "가\n나");
+    say(&mut d, 2, "다");
+    let p = Package::open(2, d.bytes().unwrap()).unwrap();
+    let count = |k: &str| p.list().iter().filter(|n| n.starts_with(k) && !n.contains("_rels")).count();
+    assert_eq!((count("ppt/notesMasters/"), count("ppt/notesSlides/"), count("ppt/theme/")), (1, 2, 2));
+    assert_eq!(told(&Deck::new(p, false))[1..3], ["가\n나", "다"]);
+    if let Ok(to) = std::env::var("KEEP") { std::fs::write(format!("{to}/notes.pptx"), d.bytes().unwrap()).unwrap() }
+    d.turn(false).unwrap();
+    d.turn(false).unwrap();
+    assert!(!d.past.dirty() && !Package::open(3, d.bytes().unwrap()).unwrap().list().iter().any(|n| n.contains("notes")));
+}

@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 pub use shape::KINDS;
 
 mod grid;
+mod notes;
 mod shape;
 mod slides;
 #[cfg(test)]
@@ -61,7 +62,7 @@ impl Deck {
         // 읽은 크기는 여는 동안만 센다.
         self.pkg.size.reset();
         let was = self.pkg.parts.clone();
-        let done = if ask["swap"].is_array() { self.swaps(ask) } else if ask["at"].is_array() { self.words(ask) } else if ask["shapes"].is_object() { self.shapes(&ask["shapes"]) } else { self.slides(&ask["slides"]) };
+        let done = if ask["swap"].is_array() { self.swaps(ask) } else if ask["at"].is_array() { self.words(ask) } else if ask["shapes"].is_object() { self.shapes(&ask["shapes"]) } else if ask["notes"].is_object() { self.notes(&ask["notes"]) } else { self.slides(&ask["slides"]) };
         match done {
             Ok((before, after)) => {
                 self.past.keep(&was, &self.pkg, before, after.clone(), ask["join"] == true);
