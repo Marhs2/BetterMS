@@ -5,6 +5,7 @@ use crate::calc::{self, Model, V};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write as _};
 
+mod lines;
 mod look;
 
 /// (행, 열). 0부터 센다.
@@ -38,6 +39,8 @@ struct Step {
     cells: Cells,
     /// 통째로 갈아 끼울 파트. 고친 적이 없던 파트면 None
     parts: Vec<(String, Option<Packed>)>,
+    /// 행이나 열을 넣거나 뺀 것이면 [축, 뺐는지, 묶음들]
+    moved: Value,
 }
 
 /// 되돌릴 때까지 눌러 둔 글
@@ -394,7 +397,10 @@ impl Book {
         let i = ask["sheet"].as_u64().unwrap_or(0) as usize;
         let now = ask["now"].as_f64().unwrap_or(0.0);
         self.unsealed()?;
-        self.wake(now)?;
+        // 행과 열을 옮기는 데는 값이 필요 없다.
+        if !ask["lines"].is_object() {
+            self.wake(now)?;
+        }
         let looks = self.styles.css.len();
         let done = if ask["look"].is_object() {
             self.dress_all(i, ask)
@@ -402,6 +408,8 @@ impl Book {
             self.merge(i, ask)
         } else if ask["size"].is_object() {
             self.sizes(i, &ask["size"])
+        } else if ask["lines"].is_object() {
+            self.lines(i, &ask["lines"], now)
         } else {
             self.fill_in(i, ask, now)
         };
@@ -458,13 +466,21 @@ impl Book {
         self.edit.model = None;
         if let Err(e) = done {
             self.pkg.parts = was;
+            self.relist()?;
             return Err(e);
         }
         // 스타일은 뒤에 더하기만 하므로 되돌리지 않는다. 다른 되돌리기가 그 번호를 쓴다.
         let skip = self.style_part().map(|s| s.0);
-        let parts = self.pkg.parts.iter().filter(|(k, v)| Some(*k) != skip.as_ref() && was.get(*k) != Some(v)).map(|(k, _)| (k.clone(), was.get(k).map(|t| Packed::new(t)))).collect();
-        self.push(Step { sheet: i, at, cells: vec![], parts });
-        Ok(self.state(i, at))
+        let parts: Vec<_> = self.pkg.parts.iter().filter(|(k, v)| Some(*k) != skip.as_ref() && was.get(*k) != Some(v)).map(|(k, _)| (k.clone(), was.get(k).map(|t| Packed::new(t)))).collect();
+        let list = self.listed(&parts);
+        self.push(Step { sheet: i, at, cells: vec![], parts, moved: Value::Null });
+        let mut o = self.state(i, at);
+        if list { o["book"] = self.relist()? }
+        Ok(o)
+    }
+    /// 시트 말고 다른 파트까지 바뀌었으면 시트와 이름, 메모의 목록도 바뀌었을 수 있다.
+    fn listed(&self, parts: &[(String, Option<Packed>)]) -> bool {
+        parts.iter().any(|p| !self.sheets.iter().any(|s| s.path == p.0))
     }
 
     fn unsealed(&self) -> Res<()> {
@@ -522,6 +538,8 @@ impl Book {
         match (kind, raw) {
             ("str", raw) => V::T(unescape(&plain(raw.unwrap_or(""))).as_ref().into()),
             (_, None) => V::None,
+            // 계산하지 않고 저장한 파일은 값 자리를 비워 둔다.
+            (_, Some(v)) if v.trim().is_empty() => V::None,
             ("s", Some(v)) => v.trim().parse::<usize>().ok().and_then(|i| self.strings.get(i)).map_or(V::None, |t| V::T(t.plain.as_str().into())),
             ("b", Some(v)) => V::B(v.trim() == "1" || v.trim() == "true"),
             ("e", Some(v)) => V::E(calc::error(&plain(v.trim())).unwrap_or(calc::VALUE)),
@@ -557,10 +575,39 @@ impl Book {
             return Ok(());
         }
         let mut m = Model::default();
-        self.edit.masters.clear();
         (m.date1904, m.now) = (self.date1904, now);
         m.sheets = self.sheets.iter().map(|s| s.name.clone()).collect();
         m.names = self.names.iter().filter(|n| !floats(n.1)).map(|(k, v)| (k.clone(), v.clone())).collect();
+        let texts = self.survey()?;
+        for (i, (text, hidden)) in texts.iter().enumerate() {
+            m.hidden.push((hidden.clone(), text.contains("<filterColumn")));
+            for r in self.pkg.rels(&self.sheets[i].path).values().filter(|r| r.kind == "table") {
+                let Some(t) = self.pkg.xml(&r.target) else { continue };
+                let (Some(name), Some(at)) = (t.a("displayName").or(t.a("name")), t.a("ref").and_then(parse_range)) else { continue };
+                let cols = t.c("tableColumns").iter().flat_map(|c| c.cs("tableColumn")).map(|c| unescape(c.a("name").unwrap_or("")).into_owned()).collect();
+                let table = calc::Table { at: calc::Area(i, at), head: t.num("headerRowCount").unwrap_or(1.0) as u32, foot: t.num("totalsRowCount").unwrap_or(0.0) as u32, cols };
+                m.tables.insert(name.to_lowercase(), table);
+            }
+        }
+        for (i, (text, _)) in texts.into_iter().enumerate() {
+            let Some(b) = body(&text)? else { continue };
+            for row in rows(&text, b) {
+                let row = row?;
+                for c in cells(&text, row.body) {
+                    let (c, a, b) = c?;
+                    if !text[a..b].ends_with("/>") {
+                        self.learn(&mut m, i, (row.n, c), Some(&text[a..b]));
+                    }
+                }
+            }
+        }
+        self.edit.model = Some(m);
+        Ok(())
+    }
+
+    /// 모든 시트의 글과 숨은 행. 나눠 쓰는 수식을 모으고, 빠진 번호를 채운다.
+    fn survey(&mut self) -> Res<Vec<(String, BTreeSet<u32>)>> {
+        self.edit.masters.clear();
         let mut texts = vec![];
         for i in 0..self.sheets.len() {
             let mut text = self.text(i)?;
@@ -584,31 +631,9 @@ impl Book {
                     }
                 }
             }
-            m.hidden.push((hidden, text.contains("<filterColumn")));
-            let path = &self.sheets[i].path;
-            for r in self.pkg.rels(path).values().filter(|r| r.kind.ends_with("/table")) {
-                let Some(t) = self.pkg.xml(&r.target) else { continue };
-                let (Some(name), Some(at)) = (t.a("displayName").or(t.a("name")), t.a("ref").and_then(parse_range)) else { continue };
-                let cols = t.c("tableColumns").iter().flat_map(|c| c.cs("tableColumn")).map(|c| unescape(c.a("name").unwrap_or("")).into_owned()).collect();
-                let table = calc::Table { at: calc::Area(i, at), head: t.num("headerRowCount").unwrap_or(1.0) as u32, foot: t.num("totalsRowCount").unwrap_or(0.0) as u32, cols };
-                m.tables.insert(name.to_lowercase(), table);
-            }
-            texts.push(text);
+            texts.push((text, hidden));
         }
-        for (i, text) in texts.into_iter().enumerate() {
-            let Some(b) = body(&text)? else { continue };
-            for row in rows(&text, b) {
-                let row = row?;
-                for c in cells(&text, row.body) {
-                    let (c, a, b) = c?;
-                    if !text[a..b].ends_with("/>") {
-                        self.learn(&mut m, i, (row.n, c), Some(&text[a..b]));
-                    }
-                }
-            }
-        }
-        self.edit.model = Some(m);
-        Ok(())
+        Ok(texts)
     }
 
     // ── 넣을 것 만들기 ──
@@ -885,7 +910,7 @@ impl Book {
         }
         self.pkg.parts.extend(new);
         self.edit.model = Some(m);
-        self.push(Step { sheet: i, at, cells: old, parts: vec![] });
+        self.push(Step { sheet: i, at, cells: old, parts: vec![], moved: Value::Null });
         let mut o = self.state(i, at);
         if let Some((_, why)) = done.left.first() {
             o["left"] = json!([done.left.len(), why]);
@@ -925,9 +950,13 @@ impl Book {
         if !parts.is_empty() {
             self.edit.model = None;
         }
+        let list = self.listed(&parts);
         let to = if again { &mut self.edit.undo } else { &mut self.edit.redo };
-        to.push(Step { cells: old, parts, ..step });
-        Ok(self.state(step.sheet, step.at))
+        to.push(Step { cells: old, parts, moved: step.moved.clone(), ..step });
+        let mut o = self.state(step.sheet, step.at);
+        if let [axis, del, runs] = &step.moved.as_array().map_or(&[][..], |m| m) { o["moved"] = json!([axis, if again { *del == true } else { *del != true }, runs]) }
+        if list { o["book"] = self.relist()? }
+        Ok(o)
     }
 
     // ── 저장 ──

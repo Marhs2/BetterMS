@@ -3,7 +3,7 @@
 use super::*;
 use crate::field::Field;
 use crate::recent::Mine;
-use crate::sheet::{address, by_text, Kept, Op, Rule, Said};
+use crate::sheet::{address, by_text, Kept, Moved, Op, Rule, Said};
 use gpui::{anchored, deferred, CursorStyle, Subscription};
 use std::collections::{BTreeMap, HashSet};
 
@@ -87,7 +87,18 @@ impl View {
     }
     pub(super) fn stash(&mut self) {
         let b = &mut self.book;
-        if let (Some(s), Some(f)) = (&self.sheet, &b.first) { b.left.insert(b.name.clone(), (s.keep(f), self.goal, self.sel)); }
+        if let (Some(s), Some(f)) = (&self.sheet, &b.first) {
+            let mut k = s.keep(f);
+            for m in std::mem::take(&mut self.edit.moved) { k.moved(&m) }
+            b.left.insert(b.name.clone(), (k, self.goal, self.sel));
+        }
+    }
+    /// 행이나 열을 넣거나 뺀 시트의 정렬과 필터, 고정한 자리도 함께 옮긴다.
+    pub(super) fn shift(&mut self, tab: usize, m: Moved) {
+        let Some(n) = self.meta.as_ref().and_then(|t| t.names.get(tab).cloned()) else { return };
+        if let Some(f) = self.book.mine.get_mut(&n).and_then(|m| m.fz.as_mut()) { f[m.0] = m.edge(f[m.0]) }
+        // 보이는 시트의 것은 다시 읽은 시트로 바꿀 때 옮긴다.
+        if tab == self.tab && !self.edit.moving { self.edit.moved.push(m) } else if let Some(l) = self.book.left.get_mut(&n) { l.0.moved(&m) }
     }
     /// 떠나온 시트의 정렬과 필터
     pub(super) fn kept(&self, name: &str) -> Option<sheet::Kept> { self.book.left.get(name).map(|l| l.0.clone()) }
@@ -671,7 +682,7 @@ impl View {
     pub(super) fn cell_menu(&self, me: &Entity<View>) -> Vec<Cmd> {
         let all = self.book_commands(me);
         let mut l = vec![Cmd::new("복사", "Ctrl+C", act(me, |s, _, cx| s.copy_cells(false, cx)))];
-        for n in ["잘라내기", "붙여넣기", "내용 지우기", "칸 고치기", "", "링크 열기", "머리글과 함께 복사", "", "오름차순 정렬", "내림차순 정렬", "이 열 정렬과 필터", "이 값만 보기", "필터와 정렬 모두 지우기", "", "열 너비 맞춤", "열 숨기기", "열 통계", "행을 목록으로 보기", "", "여기서 틀 고정", "첫 행 고정", "틀 고정 해제"] {
+        for n in ["잘라내기", "붙여넣기", "내용 지우기", "칸 고치기", "", "위에 행 넣기", "왼쪽에 열 넣기", "행 삭제", "열 삭제", "", "링크 열기", "머리글과 함께 복사", "", "오름차순 정렬", "내림차순 정렬", "이 열 정렬과 필터", "이 값만 보기", "필터와 정렬 모두 지우기", "", "열 너비 맞춤", "열 숨기기", "열 통계", "행을 목록으로 보기", "", "여기서 틀 고정", "첫 행 고정", "틀 고정 해제"] {
             if n.is_empty() { l.push(Cmd::line()) } else { l.extend(all.iter().find(|c| *c.name == *n && !c.off).cloned().map(|c| Cmd { on: None, key: if n == "행을 목록으로 보기" { "Space" } else { c.key }, ..c })) }
         }
         l

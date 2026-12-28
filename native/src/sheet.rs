@@ -11,7 +11,7 @@ use std::sync::{Arc, RwLock};
 
 mod rich;
 mod table;
-pub use table::{address, by_text, Kept, Op, Rule, Table};
+pub use table::{address, by_text, Kept, Moved, Op, Rule, Table};
 
 const COL: u16 = 0x3fff;
 const RAW: u16 = 0x4000;
@@ -164,14 +164,16 @@ impl Look {
 }
 
 #[derive(Default)]
+#[derive(Clone)]
 pub struct Meta {
     pub id: u64,
+    _open: Arc<Open>,
     pub names: Vec<String>,
     pub tint: Vec<Option<u32>>,
     pub hide: Vec<bool>,
     pub active: usize,
     /// 스타일과, 스타일마다의 표시 형식. 형식은 0이면 일반, 음수면 날짜다. 칸을 고치면 뒤에 새것이 붙는다.
-    styles: RwLock<(Vec<Look>, Arc<Vec<i64>>)>,
+    styles: Arc<RwLock<(Vec<Look>, Arc<Vec<i64>>)>>,
     d1904: bool,
     /// 메모: (시트, 행, 열, 주고받은 말)
     pub notes: Vec<(usize, u32, u32, Vec<Said>)>,
@@ -246,6 +248,7 @@ pub struct Sheet {
 }
 
 /// 화면의 줄 → 파일의 행, 파일의 행 → 화면의 줄(숨었으면 `u32::MAX`)
+#[derive(Clone)]
 struct Order { at: Vec<u32>, inv: Vec<u32> }
 
 impl std::ops::Deref for Sheet { type Target = Body; fn deref(&self) -> &Body { &self.body } }
@@ -334,17 +337,20 @@ pub fn ask(path: &str, body: Value) -> Result<Vec<u8>, String> {
 /// 엔진이 연 통합 문서의 겉모습
 pub fn meta(body: &[u8]) -> Result<Meta, String> {
     let v: Value = serde_json::from_slice(body).map_err(|e| e.to_string())?;
-    let list = |k: &str| v[k].as_array().cloned().unwrap_or_default();
     let id = v["id"].as_u64().unwrap_or(0);
-    Ok(Meta {
-        id,
+    Ok(listed(&v, id, Arc::new(Open(id)), Arc::new(RwLock::new(styles(&v)))))
+}
+fn listed(v: &Value, id: u64, open: Arc<Open>, styles: Arc<RwLock<(Vec<Look>, Arc<Vec<i64>>)>>) -> Meta {
+    let list = |k: &str| v[k].as_array().cloned().unwrap_or_default();
+    Meta {
+        id, _open: open, styles,
         names: list("sheets").iter().map(|s| s.as_str().unwrap_or("").into()).collect(),
         tint: list("tint").iter().map(|c| c.as_str().and_then(color)).collect(),
         hide: list("hide").iter().map(|h| h.as_u64().unwrap_or(0) > 0).collect(),
         active: v["active"].as_u64().unwrap_or(0) as usize,
-        styles: RwLock::new(styles(&v)), d1904: v["d1904"] == true,
+        d1904: v["d1904"] == true,
         notes: serde_json::from_value(v["notes"].clone()).unwrap_or_default(),
-    })
+    }
 }
 
 fn styles(v: &Value) -> (Vec<Look>, Arc<Vec<i64>>) {
@@ -354,12 +360,16 @@ fn styles(v: &Value) -> (Vec<Look>, Arc<Vec<i64>>) {
 impl Meta {
     /// 칸을 고친 답에 새 스타일이 있으면 바꾼다.
     pub fn restyle(&self, v: &Value) { if v["css"].is_array() { *self.styles.write().unwrap_or_else(|e| e.into_inner()) = styles(v) } }
+    /// 시트의 목록이나 메모가 바뀐 답으로 만든 새 겉모습. 같은 문서를 함께 쥔다.
+    pub fn relist(&self, v: &Value) -> Meta { listed(v, self.id, self._open.clone(), self.styles.clone()) }
 }
 
-/// 여는 도중에 취소되어도 엔진이 문서를 놓게 한다.
-impl Drop for Meta {
+/// 엔진이 열어 둔 문서. 여는 도중에 취소되어도 엔진이 놓게 한다.
+#[derive(Default)]
+struct Open(u64);
+impl Drop for Open {
     fn drop(&mut self) {
-        if self.id > 0 { let _ = ask("/api/close", serde_json::json!({ "id": self.id })); }
+        if self.0 > 0 { let _ = ask("/api/close", serde_json::json!({ "id": self.0 })); }
     }
 }
 
@@ -533,10 +543,11 @@ impl Sheet {
     }
 
     /// 칸을 고친 뒤 다시 읽은 시트에 앞의 모습을 잇는다. 그림이 그대로면 참
-    pub fn follow(&mut self, old: &Sheet) -> bool {
+    /// `moved`: 그사이에 넣거나 뺀 행과 열
+    pub fn follow(&mut self, old: &Sheet, moved: &[Moved]) -> bool {
         let same = self.drawn == old.drawn;
         if same { (self.art, self.figs) = (old.art.clone(), old.figs.clone()) }
-        self.line_up(old.order.as_deref());
+        self.line_up(old.order.as_deref().map(|o| moved.iter().fold(o.clone(), |o, m| o.moved(m))).as_ref());
         for i in [0, 1] { self.count[i] = self.count[i].max(old.count[i]) }
         same
     }

@@ -218,6 +218,8 @@ pub struct Model {
     loose: HashSet<At>,
     /// 다시 계산해야 하는데 아직 하지 않은 칸: (시트, 열) → 행
     pend: HashMap<(usize, u32), BTreeSet<u32>>,
+    /// 파일에 값이 적혀 있지 않아 다음 셈에서 함께 셈할 수식
+    bare: Vec<At>,
     /// 계산하지 않고 옛 값으로 두는 수식
     held: HashSet<At>,
     seed: AtomicU64,
@@ -263,6 +265,10 @@ impl Model {
     pub fn any(&self) -> bool {
         !self.forms.is_empty()
     }
+    /// 수식이 든 모든 칸
+    pub fn all(&self) -> Vec<At> {
+        self.forms.keys().copied().collect()
+    }
     /// 여러 칸에 걸친 배열 수식처럼 계산할 수 없는 칸으로 둔다.
     pub fn hold(&mut self, at: At, on: bool) {
         if on {
@@ -280,6 +286,9 @@ impl Model {
         let id = self.ids.len() as u32;
         self.ids.push(at);
         let v = self.get(at).clone();
+        if v == V::None {
+            self.bare.push(at);
+        }
         self.forms.insert(at, (id, f.into(), array));
         self.put(at, v);
         // 읽지 못하는 수식은 무엇을 쓰는지 알 수 없어 옛 값 그대로 둔다.
@@ -328,6 +337,7 @@ impl Model {
 
     /// 값이나 수식을 바꾼 칸들을 알려 주면 그것을 쓰는 칸까지 모두 다시 계산한다.
     pub fn recalc(&mut self, changed: &[At]) -> Done {
+        let changed = &[changed, &std::mem::take(&mut self.bare)].concat()[..];
         let mut dirty: Vec<At> = vec![];
         let mut seen: HashSet<At> = HashSet::new();
         for at in changed.iter().chain(&self.loose).filter(|a| self.forms.contains_key(a)) {

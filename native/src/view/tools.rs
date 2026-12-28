@@ -36,7 +36,7 @@ impl View {
         s.look(k).clone()
     }
     /// 고른 자리를 파일의 자리로. 걸러지거나 정렬한 행은 이어진 것끼리 나눈다.
-    fn areas(&self) -> Vec<[u32; 4]> {
+    pub(super) fn areas(&self) -> Vec<[u32; 4]> {
         let (Some(s), n) = (&self.sheet, self.norm()) else { return vec![] };
         let to = if n[1] == 0 && n[3] + 1 == s.count[1] { 16_383 } else { n[3] };
         if n[0] == 0 && n[2] + 1 == s.count[0] { return vec![[0, n[1], 1_048_575, to]] }

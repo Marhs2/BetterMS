@@ -3,7 +3,7 @@
 use super::*;
 
 /// 요소 바로 아래의 것들: (이름, XML)
-fn kids(raw: &str) -> Vec<(&str, &str)> {
+pub(super) fn kids(raw: &str) -> Vec<(&str, &str)> {
     let mut o = vec![];
     let Some(t) = tag(raw, 0).filter(|t| !t.empty) else { return o };
     let mut i = t.end;
@@ -247,7 +247,7 @@ impl Book {
             // 같은 칸을 두 번 고쳤으면 처음 모습이 남아야 한다.
             let cells: BTreeMap<Pos, Option<String>> = b.cells.into_iter().chain(a.cells).flat_map(|c| c.1).collect();
             let parts: BTreeMap<String, Option<Packed>> = b.parts.into_iter().chain(a.parts).collect();
-            e.push(Step { sheet: i, at: a.at, cells: if cells.is_empty() { vec![] } else { vec![(i, cells.into_iter().collect())] }, parts: parts.into_iter().collect() });
+            e.push(Step { sheet: i, at: a.at, cells: if cells.is_empty() { vec![] } else { vec![(i, cells.into_iter().collect())] }, parts: parts.into_iter().collect(), moved: Value::Null });
         }
         Ok(self.state(i, area(&l[0])?))
     }
@@ -318,7 +318,7 @@ impl Book {
             match x { Some(x) => Some(with_attr(x, "s", &s.to_string())), None => (s != row.unwrap_or_else(|| cols(k.1))).then(|| format!("<c r=\"{}\" s=\"{s}\"/>", name(k.0, k.1))) }
         })?;
         self.pkg.parts.insert(self.sheets[i].path.clone(), t);
-        self.push(Step { sheet: i, at: a, cells: vec![(i, old)], parts: vec![] });
+        self.push(Step { sheet: i, at: a, cells: vec![(i, old)], parts: vec![], moved: Value::Null });
         Ok(self.state(i, a))
     }
     fn recolor(&self, text: &str, keys: &BTreeSet<Pos>, new: &dyn Fn(Pos) -> u32) -> Res<String> {

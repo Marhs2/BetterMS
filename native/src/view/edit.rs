@@ -3,6 +3,7 @@
 use super::*;
 use crate::cmd::combo;
 use crate::field::Field;
+use crate::sheet::Moved;
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
@@ -61,6 +62,8 @@ pub struct Edit {
     pub(super) turn: usize,
     /// 다른 시트나 파일을 읽는 중이라 화면의 칸과 번호가 맞지 않는다.
     pub(super) moving: bool,
+    /// 보이는 시트에 넣거나 뺀 행과 열. 다시 읽은 시트로 바꿀 때 쓴다.
+    pub(super) moved: Vec<Moved>,
     /// 다시 읽으면 고를 자리
     pub(super) land: Option<[u32; 4]>,
     /// 한 번만 알리는 말: 계산하지 못한 수식
@@ -75,7 +78,7 @@ impl Edit {
     pub(super) fn new(focus: &FocusHandle, cx: &mut Context<View>) -> Edit {
         let pen = cx.new(|cx| { let mut f = Field::new(cx); (f.focus, f.guest, f.quiet) = (focus.clone(), true, true); f });
         let watch = cx.observe(&pen, |s: &mut View, _, cx| s.penned(cx));
-        Edit { pen, _watch: watch, at: None, jobs: VecDeque::new(), task: Task::ready(()), busy: false, left: 0, real: false, steps: [0; 2], clip: None, early: vec![], stale: false, turn: 0, moving: false, land: None, warned: false, clash: None, dye: None }
+        Edit { pen, _watch: watch, at: None, jobs: VecDeque::new(), task: Task::ready(()), busy: false, left: 0, real: false, steps: [0; 2], clip: None, early: vec![], stale: false, turn: 0, moving: false, moved: vec![], land: None, warned: false, clash: None, dye: None }
     }
 }
 
@@ -307,6 +310,25 @@ impl View {
         to[i] += 1;
         self.put(json!({ "sheet": self.tab, "copy": { "sheet": self.tab, "at": at, "to": to } }), None, false, window, cx);
     }
+    /// 고른 행이나 열만큼 넣는다. `after`면 뒤에 넣는다.
+    fn insert(&mut self, axis: usize, after: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit(window, cx);
+        let (Some(s), n) = (self.sheet.clone().filter(|_| self.can_edit()), self.norm()) else { return };
+        let at = |i| if axis == 0 { s.file(i) } else { i };
+        self.lines(json!({ "axis": axis, "runs": [[if after { at(n[axis + 2]) + 1 } else { at(n[axis]) }, n[axis + 2] - n[axis] + 1]] }), window, cx);
+    }
+    /// 고른 행이나 열을 뺀다. 걸러서 보이지 않는 행은 남긴다.
+    fn remove(&mut self, axis: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit(window, cx);
+        if !self.can_edit() { return }
+        let mut l: Vec<[u32; 2]> = self.areas().iter().map(|a| [a[axis], a[axis + 2] - a[axis] + 1]).collect();
+        if axis == 1 { l.truncate(1) }
+        self.lines(json!({ "axis": axis, "del": true, "runs": l }), window, cx);
+    }
+    fn lines(&mut self, body: Value, window: &mut Window, cx: &mut Context<Self>) {
+        self.flush(window, cx);
+        self.put(json!({ "sheet": self.tab, "lines": body }), None, true, window, cx);
+    }
     fn turn(&mut self, again: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.edit.left += 1;
         self.edit.jobs.push_back(Job::Turn(again));
@@ -353,7 +375,7 @@ impl View {
 
     /// 밀린 일을 뒤에서 차례로 하고, 다 하면 시트를 다시 읽는다.
     pub(super) fn work(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(meta) = self.meta.clone().filter(|_| !self.edit.busy) else { return };
+        if self.edit.busy || self.meta.is_none() { return }
         self.edit.busy = true;
         self.edit.task = cx.spawn_in(window, async move |me, cx| {
             loop {
@@ -364,8 +386,7 @@ impl View {
                     j.drain(..n).collect::<Vec<_>>()
                 }) else { return };
                 if !jobs.is_empty() {
-                    let Ok(stamp) = me.read_with(cx, |s, _| s.about.stamp) else { return };
-                    let m = meta.clone();
+                    let Ok((stamp, Some(m))) = me.read_with(cx, |s, _| (s.about.stamp, s.meta.clone())) else { return };
                     let id = m.id;
                     let asks: Vec<_> = jobs.iter().map(|j| match j {
                         Job::Put { body, .. } => { let mut b = body.clone(); b["id"] = json!(id); ("/api/edit", b) }
@@ -385,10 +406,9 @@ impl View {
                 let Ok(want) = me.update(cx, |s, cx| {
                     let go = s.edit.stale && !s.edit.moving && s.sheet.is_some();
                     s.edit.busy = go;
-                    go.then(|| (s.tab, s.edit.turn, s.book.read.clone(), Maker::new(cx.text_system().clone())))
+                    s.meta.clone().filter(|_| go).map(|m| (m, s.tab, s.edit.turn, s.book.read.clone(), Maker::new(cx.text_system().clone())))
                 }) else { return };
-                let Some((tab, turn, csv, maker)) = want else { return };
-                let m = meta.clone();
+                let Some((m, tab, turn, csv, maker)) = want else { return };
                 let new = cx.background_spawn(async move { let mut s = Sheet::load(&m, tab, &csv)?; s.draw(maker); Ok::<_, String>(s) }).await;
                 let _ = me.update_in(cx, |s, w, cx| {
                     if s.tab != tab || s.edit.moving { return }
@@ -409,6 +429,8 @@ impl View {
             self.edit.stale = true;
             // 떠나 있는 시트의 셈도 바뀌었을 수 있다.
             self.hunt.others.clear();
+            if let Ok(m) = serde_json::from_value(v["moved"].clone()) { self.shift(v["sheet"].as_u64().unwrap_or(0) as usize, m) }
+            if let (Some(m), true) = (&self.meta, v["book"].is_object()) { self.meta = Some(Arc::new(m.relist(&v["book"]))) }
         }
         if let Job::Put { one: Some(o), .. } = &j {
             let i = self.edit.early.iter().position(|(e, done)| !done && e == o);
@@ -470,9 +492,10 @@ impl View {
     /// 고친 뒤 다시 읽은 시트로 바꾼다. 보던 자리와 고른 칸, 정렬과 필터는 그대로다.
     fn renew(&mut self, mut s: Sheet, window: &mut Window, cx: &mut Context<Self>) {
         let Some(old) = self.sheet.clone() else { return };
+        let moved = self.edit.moved.clone();
         self.stash();
         self.dress(&mut s);
-        if !s.follow(&old) { self.clear_shots(|_| false, window) }
+        if !s.follow(&old, &moved) { self.clear_shots(|_| false, window) }
         s.freeze = self.held(&s);
         self.edit.early.retain(|e| !e.1);
         let land = self.edit.land.take().and_then(|a| Some([s.shown(a[0])?, a[1], s.shown(a[2])?, a[3]].map(|n| n))).map(|a| [0, 1, 2, 3].map(|i| a[i].min(s.count[i % 2] - 1)));
@@ -545,6 +568,9 @@ impl View {
         if self.sheet.as_ref().is_none_or(|s| s.csv.is_some()) { return vec![] }
         let redo = if crate::cmd::MAC { "Ctrl+Shift+Z Ctrl+Y" } else { "Ctrl+Y Ctrl+Shift+Z" };
         let wait = self.edit.left > 0;
+        // 머리글로 열을 골랐으면 행이 모두 골라진 것이라 행을 넣거나 뺄 수 없다.
+        let (n, c) = (self.norm(), self.sheet.as_ref().map_or([0; 2], |s| s.count));
+        let all = [0, 1].map(|i| n[i] == 0 && n[i + 2] + 1 == c[i]);
         let mut l: Vec<Cmd> = vec![
             Cmd::new("되돌리기", "Ctrl+Z", act(me, |s, w, cx| s.turn(false, w, cx))).off(self.edit.steps[0] == 0 && !wait),
             Cmd::new("다시 하기", redo, act(me, |s, w, cx| s.turn(true, w, cx))).off(self.edit.steps[1] == 0 && !wait),
@@ -554,6 +580,12 @@ impl View {
             Cmd::new("내용 지우기", "Delete Backspace", act(me, |s, w, cx| s.wipe(w, cx))),
             Cmd::new("아래로 채우기", "Ctrl+D", act(me, |s, w, cx| s.fill(0, w, cx))),
             Cmd::new("오른쪽으로 채우기", "", act(me, |s, w, cx| s.fill(1, w, cx))),
+            Cmd::new("위에 행 넣기", "", act(me, |s, w, cx| s.insert(0, false, w, cx))).off(all[0]),
+            Cmd::new("아래에 행 넣기", "", act(me, |s, w, cx| s.insert(0, true, w, cx))).off(all[0]),
+            Cmd::new("왼쪽에 열 넣기", "", act(me, |s, w, cx| s.insert(1, false, w, cx))).off(all[1]),
+            Cmd::new("오른쪽에 열 넣기", "", act(me, |s, w, cx| s.insert(1, true, w, cx))).off(all[1]),
+            Cmd::new("행 삭제", "", act(me, |s, w, cx| s.remove(0, w, cx))).off(all[0]),
+            Cmd::new("열 삭제", "", act(me, |s, w, cx| s.remove(1, w, cx))).off(all[1]),
         ].into_iter().map(|c| c.of("고치기").own()).collect();
         l.extend(self.look_commands(me));
         l.push(Cmd::new("저장", "Ctrl+S", act(me, |s, w, cx| s.save(None, w, cx))).of("파일"));
@@ -639,6 +671,41 @@ mod tests {
         std::fs::remove_dir_all(Path::new(&path).parent().unwrap()).unwrap();
     }
 
+    #[gpui::test]
+    fn inserts_and_removes_lines(cx: &mut TestAppContext) {
+        let (v, path, cx) = open("lines", cx);
+        let run = |v: &Entity<View>, cx: &mut VisualTestContext, n: &'static str| {
+            v.update_in(cx, |s, w, cx| { let me = cx.entity(); let c = s.cell_menu(&me).into_iter().chain(s.book_commands(&me)).find(|c| c.name == n).unwrap(); assert!(!c.off, "{n}"); let f = c.run.unwrap(); w.defer(cx, move |w, cx| f(w, cx)) });
+            cx.run_until_parked();
+        };
+        v.update_in(cx, |v, w, cx| v.go_tab(0, w, cx));
+        cx.run_until_parked();
+        let [a, b, c] = [5, 6, 7].map(|r| text(&v, cx, r, 1));
+        // 넓힌 열은 넣기 전에 파일에 적혀 함께 옮겨진다.
+        v.update(cx, |v, cx| { v.set_wide(1, 211.0, cx); v.sel = [5, 1, 6, 1] });
+        run(&v, cx, "위에 행 넣기");
+        assert_eq!([5, 6, 7, 8].map(|r| text(&v, cx, r, 1)), ["".into(), "".into(), a.clone(), b.clone()]);
+        v.read_with(cx, |v, _| assert_eq!((v.norm()[0], v.norm()[2]), (5, 6)));
+        at(&v, cx, 7, 1);
+        run(&v, cx, "왼쪽에 열 넣기");
+        assert_eq!((text(&v, cx, 7, 2), v.read_with(cx, |v, _| v.sheet.as_ref().unwrap().cols.size(2))), (a.clone(), 211.0));
+        for _ in 0..2 { keys(cx, "ctrl-z") }
+        assert_eq!(text(&v, cx, 5, 1), a);
+        // 걸러서 보이는 행만 지운다.
+        at(&v, cx, 6, 1);
+        run(&v, cx, "이 값만 보기");
+        let (lines, all) = v.read_with(cx, |v, _| { let s = v.sheet.as_ref().unwrap(); (s.shown(6).unwrap(), s.ends[0]) });
+        let same: Vec<u32> = v.read_with(cx, |v, _| { let s = v.sheet.as_ref().unwrap(); (lines..=s.used[0]).map(|i| s.file(i)).filter(|r| s.at(*r, 1).is_some_and(|x| x.text == b)).collect() });
+        assert!(same.len() > 1 && same.len() < 300, "{}", same.len());
+        v.update(cx, |v, _| v.sel = [lines, 1, lines + same.len() as u32 - 1, 1]);
+        run(&v, cx, "행 삭제");
+        v.read_with(cx, |v, _| { let s = v.sheet.as_ref().unwrap(); assert_eq!(s.ends[0], all - same.len() as u32); assert!((0..=s.ends[0]).all(|r| r < 3 || s.at(r, 1).is_none_or(|x| x.text != b))) });
+        run(&v, cx, "필터와 정렬 모두 지우기");
+        assert_eq!([5, 6].map(|r| text(&v, cx, r, 1)), [a.clone(), c.clone()]);
+        keys(cx, "ctrl-z");
+        assert_eq!([5, 6, 7].map(|r| text(&v, cx, r, 1)), [a, b, c]);
+        std::fs::remove_dir_all(Path::new(&path).parent().unwrap()).unwrap();
+    }
     #[gpui::test]
     fn dresses_and_keeps_sizes(cx: &mut TestAppContext) {
         let (v, path, cx) = open("look", cx);

@@ -171,7 +171,6 @@ impl Part {
 impl Book {
     pub fn open(pkg: Package) -> Res<(Book, Value)> {
         let main = pkg.main_part().ok_or("통합 문서 본문을 찾을 수 없습니다.")?;
-        let wb = pkg.xml(&main).ok_or("통합 문서 본문을 읽을 수 없습니다. 이진 형식(.xlsb)은 지원하지 않습니다.")?;
         let rels = pkg.rels(&main);
         let theme = Theme::load(&pkg, rel_of(&rels, "theme"));
         let styles = Styles::load(rel_of(&rels, "styles").and_then(|p| pkg.xml(p)).unwrap_or_default(), &theme, &pkg.size);
@@ -181,54 +180,12 @@ impl Book {
             // 빈 문자열만 수억 개 적은 파일이 메모리를 다 쓰지 못하게 한다. 실제 문서는 수백만 개를 넘지 않는다.
             let _ = parse_each(&t, "si", |si| if strings.len() < 1 << 24 { strings.push(rich(&si, &theme)) });
         }
-        let listed: Vec<&El> = wb.c("sheets").iter().flat_map(|s| s.cs("sheet")).collect();
-        let named = |i: usize, name: &str| {
-            let d = wb.c("definedNames")?.cs("definedName").find(|d| d.a("name") == Some(name) && d.num("localSheetId") == Some(i as f64))?;
-            Some(d.text.split(',').map(|t| t.rsplit('!').next().unwrap_or(t).trim()).collect::<Vec<_>>())
-        };
-        let mut sheets = vec![];
-        let (mut hide, mut tint, mut active) = (vec![], vec![], None);
-        let front = wb.at("bookViews/workbookView").and_then(|v| v.num("activeTab")).unwrap_or(0.0) as usize;
-        for (i, s) in listed.iter().enumerate() {
-            let Some((name, rel)) = s.a("name").zip(s.a("r:id").and_then(|r| rels.get(r))) else { continue };
-            let hidden = match s.a("state") {
-                Some("hidden") => 1,
-                Some("veryHidden") => 2,
-                _ => 0,
-            };
-            if hidden == 0 && (active.is_none() || i <= front) {
-                active = Some(sheets.len());
-            }
-            pkg.size.add(rel.target.len());
-            pkg.size.check()?;
-            hide.push(hidden);
-            tint.push(tab_color(&pkg, &rel.target, &theme));
-            sheets.push(Tab {
-                name: name.into(),
-                path: rel.target.clone(),
-                area: named(i, "_xlnm.Print_Area").iter().flatten().filter_map(|t| parse_range(t)).collect(),
-                titles: named(i, "_xlnm.Print_Titles").iter().flatten().find_map(|t| parse_rows(t)),
-            });
-        }
-        if sheets.is_empty() {
-            return Err("표시할 시트가 없습니다.".into());
-        }
-        let meta = json!({
-            "type": "book",
-            "css": styles.css,
-            "fmts": styles.alike,
-            "sheets": sheets.iter().map(|s| &s.name).collect::<Vec<_>>(),
-            "hide": hide,
-            "tint": tint,
-            "active": active.unwrap_or(0),
-            "notes": notes(&pkg, &rels, &sheets),
-            "d1904": wb.c("workbookPr").is_some_and(|p| is_true(p.a("date1904"))),
-        });
-        let date1904 = wb.c("workbookPr").is_some_and(|p| is_true(p.a("date1904")));
-        let names = wb.c("definedNames").into_iter().flat_map(|n| n.cs("definedName"));
         pkg.size.check()?;
-        let names = names.filter_map(|d| Some(((d.num("localSheetId").map(|i| i as usize), d.a("name")?.to_lowercase()), d.text.trim().into()))).collect();
-        Ok((Book { pkg, theme, sheets, strings, styles, date1904, names, ids: Mutex::new(0), edit: edit::State::new() }, meta))
+        let l = listing(&pkg, &theme, &main)?;
+        let mut meta = l.meta;
+        (meta["css"], meta["fmts"]) = (json!(styles.css), json!(styles.alike));
+        let date1904 = meta["d1904"] == true;
+        Ok((Book { pkg, theme, sheets: l.sheets, strings, styles, date1904, names: l.names, ids: Mutex::new(0), edit: edit::State::new() }, meta))
     }
 
     /// 트리로 읽는 느리지만 너그러운 길. `fast`가 못 다루는 파일만 온다.
@@ -1352,6 +1309,63 @@ fn tab_color(pkg: &Package, path: &str, theme: &Theme) -> Option<String> {
     let head = pkg.head(path, 3000)?;
     let tag = head[head.find("tabColor")?..].split(['>', '/']).next()?;
     Some(color(&parse_xml(&format!("<{tag}/>")).ok()?, theme)?.css())
+}
+
+/// 통합 문서에 적힌 시트와 이름의 목록
+struct Listing {
+    sheets: Vec<Tab>,
+    names: HashMap<(Option<usize>, String), String>,
+    meta: Value,
+}
+
+fn listing(pkg: &Package, theme: &Theme, main: &str) -> Res<Listing> {
+    let wb = pkg.xml(main).ok_or("통합 문서 본문을 읽을 수 없습니다. 이진 형식(.xlsb)은 지원하지 않습니다.")?;
+    let rels = pkg.rels(main);
+    let listed: Vec<&El> = wb.c("sheets").iter().flat_map(|s| s.cs("sheet")).collect();
+    let named = |i: usize, name: &str| {
+        let d = wb.c("definedNames")?.cs("definedName").find(|d| d.a("name") == Some(name) && d.num("localSheetId") == Some(i as f64))?;
+        Some(d.text.split(',').map(|t| t.rsplit('!').next().unwrap_or(t).trim()).collect::<Vec<_>>())
+    };
+    let mut sheets = vec![];
+    let (mut hide, mut tint, mut active) = (vec![], vec![], None);
+    let front = wb.at("bookViews/workbookView").and_then(|v| v.num("activeTab")).unwrap_or(0.0) as usize;
+    for (i, s) in listed.iter().enumerate() {
+        let Some((name, rel)) = s.a("name").zip(s.a("r:id").and_then(|r| rels.get(r))) else { continue };
+        let hidden = match s.a("state") {
+            Some("hidden") => 1,
+            Some("veryHidden") => 2,
+            _ => 0,
+        };
+        if hidden == 0 && (active.is_none() || i <= front) {
+            active = Some(sheets.len());
+        }
+        pkg.size.add(rel.target.len());
+        pkg.size.check()?;
+        hide.push(hidden);
+        tint.push(tab_color(pkg, &rel.target, theme));
+        sheets.push(Tab {
+            name: name.into(),
+            path: rel.target.clone(),
+            area: named(i, "_xlnm.Print_Area").iter().flatten().filter_map(|t| parse_range(t)).collect(),
+            titles: named(i, "_xlnm.Print_Titles").iter().flatten().find_map(|t| parse_rows(t)),
+        });
+    }
+    if sheets.is_empty() {
+        return Err("표시할 시트가 없습니다.".into());
+    }
+    let meta = json!({
+        "type": "book",
+        "sheets": sheets.iter().map(|s| &s.name).collect::<Vec<_>>(),
+        "hide": hide,
+        "tint": tint,
+        "active": active.unwrap_or(0),
+        "notes": notes(pkg, &rels, &sheets),
+        "d1904": wb.c("workbookPr").is_some_and(|p| is_true(p.a("date1904"))),
+    });
+    let names = wb.c("definedNames").into_iter().flat_map(|n| n.cs("definedName"));
+    pkg.size.check()?;
+    let names = names.filter_map(|d| Some(((d.num("localSheetId").map(|i| i as usize), d.a("name")?.to_lowercase()), d.text.trim().into()))).collect();
+    Ok(Listing { sheets, names, meta })
 }
 
 /// 모든 시트의 메모: [시트, 행, 열, [[쓴 사람, 때, 글], …]]. 답글이 이어지는 메모는 옛 형식의 사본도 들어 있어 새것만 쓴다.

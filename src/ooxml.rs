@@ -247,6 +247,12 @@ impl Package {
         Some(out)
     }
 
+    /// 들어 있는 파트의 이름들
+    pub fn list(&self) -> Vec<String> {
+        let zip = self.zip.lock().unwrap_or_else(|e| e.into_inner());
+        zip.file_names().filter_map(|n| n.ok().map(|n| n.to_string())).collect()
+    }
+
     /// 파트의 앞 `n`바이트만 푼다.
     pub fn head(&self, path: &str, n: u64) -> Option<String> {
         if let Some(t) = self.parts.get(path) {

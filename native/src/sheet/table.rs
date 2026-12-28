@@ -46,6 +46,66 @@ fn inside(g: [u32; 4], r: u32, c: u32) -> bool { (g[0]..=g[2]).contains(&r) && (
 #[derive(Clone, PartialEq, Debug)]
 pub struct Kept { tables: Vec<Table>, rows_off: BTreeSet<u32>, cols_off: BTreeMap<u32, f64>, /** 파일이 처음부터 숨긴 것과 같다 */ same: [bool; 2] }
 
+/// 행이나 열을 넣거나 뺀 것: 축(0 행, 1 열), 뺐는지, 차례대로 [첫 줄, 줄 수, 그 앞 묶음들의 줄 수]. 첫 줄은 그 줄들이 있는 쪽의 번호다.
+#[derive(Clone, serde::Deserialize, Debug)]
+pub struct Moved(pub usize, pub bool, pub Vec<[u32; 3]>);
+impl Moved {
+    /// 한 줄이 옮겨 간 자리. 뺐으면 None
+    pub fn one(&self, x: u32) -> Option<u32> {
+        let k = self.2.partition_point(|r| if self.1 { r[0] } else { r[0] - r[2] } <= x);
+        let Some([a, n, was]) = k.checked_sub(1).map(|k| self.2[k]) else { return Some(x) };
+        if self.1 { (x >= a + n).then(|| x - was - n) } else { Some(x + was + n) }
+    }
+    /// 줄 x 바로 앞의 경계가 옮겨 간 자리
+    pub fn edge(&self, x: u32) -> u32 {
+        if !self.1 { return x.checked_sub(1).and_then(|x| self.one(x)).map_or(0, |x| x + 1) }
+        self.one(x).unwrap_or_else(|| { let r = self.2[self.2.partition_point(|r| r[0] <= x) - 1]; r[0] - r[2] })
+    }
+    fn span(&self, a: u32, b: u32) -> Option<[u32; 2]> { let (a, b) = (self.one(a).unwrap_or_else(|| self.edge(a)), self.edge(b + 1)); (a < b).then(|| [a, b - 1]) }
+}
+impl Kept {
+    /// 행이나 열을 넣거나 뺀 만큼 자리를 옮긴다. 머리글이 사라진 표는 버린다.
+    pub fn moved(&mut self, m: &Moved) {
+        let k = m.0;
+        self.tables.retain_mut(|t| {
+            let Some([a, b]) = m.span(t.at[k], t.at[k + 2]).filter(|_| k == 1 || m.one(t.at[0]).is_some()) else { return false };
+            (t.at[k], t.at[k + 2]) = (a, b);
+            if k == 1 {
+                t.on = t.on.iter().filter_map(|c| m.one(*c)).collect();
+                t.rules = std::mem::take(&mut t.rules).into_iter().filter_map(|(c, r)| Some((m.one(c)?, r))).collect();
+                t.sort = t.sort.and_then(|(c, d)| Some((m.one(c)?, d)));
+            }
+            true
+        });
+        if k == 0 { self.rows_off = self.rows_off.iter().filter_map(|r| m.one(*r)).collect() } else { self.cols_off = self.cols_off.iter().filter_map(|(c, w)| Some((m.one(*c)?, *w))).collect() }
+    }
+}
+impl Order {
+    /// 넣은 행은 그 바로 위의 행 아래에 놓는다.
+    pub(super) fn moved(&self, m: &Moved) -> Order {
+        if m.0 == 1 { return self.clone() }
+        let was: Vec<u32> = self.at.iter().filter_map(|r| m.one(*r)).collect();
+        let len = m.edge(self.inv.len() as u32).max(was.iter().max().map_or(0, |r| r + 1)).max(if m.1 { 0 } else { m.2.last().map_or(0, |r| r[0] + r[1]) });
+        let mut at = Vec::with_capacity(was.len());
+        if m.1 { at = was } else {
+            let mut seen = vec![false; len as usize];
+            for r in &was { seen[*r as usize] = true }
+            // 바로 위의 행이 보이지 않으면 바로 아래의 행 위에, 그것도 없으면 끝에 놓는다.
+            let mut left: BTreeMap<u32, u32> = m.2.iter().map(|r| (r[0], r[1])).collect();
+            let below: HashMap<u32, u32> = m.2.iter().filter(|r| r[0] == 0 || !seen[r[0] as usize - 1]).map(|r| (r[0] + r[1], r[0])).collect();
+            for r in was {
+                if let Some((a, n)) = below.get(&r).and_then(|a| left.remove_entry(a)) { at.extend(a..a + n) }
+                at.push(r);
+                if let Some(n) = left.remove(&(r + 1)) { at.extend(r + 1..r + 1 + n) }
+            }
+            for (a, n) in left { at.extend(a..a + n) }
+        }
+        let mut inv = vec![u32::MAX; len as usize];
+        for (i, r) in at.iter().enumerate() { inv[*r as usize] = i as u32 }
+        Order { at, inv }
+    }
+}
+
 /// 너비를 잴 글
 pub struct Wide { guess: f64, pub text: String, pub look: usize, pub wrap: bool, /** 글 말고 더 드는 폭 */ pub more: f64 }
 
@@ -419,6 +479,32 @@ mod tests {
         Sheet::parse(format!("{head}\n[{}]", body.join(",")).as_bytes(), &[Look::default()]).unwrap()
     }
     fn col(s: &Sheet, c: u32) -> Vec<&str> { (0..=s.used[0]).map(|i| s.cell(i, c).map_or("", |v| v.text)).collect() }
+
+    #[test]
+    fn order_and_filters_follow_moved_lines() {
+        // 2행과 4~5행을 뺀다. 되돌리면 제자리로 온다.
+        let (cut, back) = (Moved(0, true, vec![[1, 1, 0], [3, 2, 1]]), Moved(0, false, vec![[1, 1, 0], [3, 2, 1]]));
+        assert_eq!([0, 1, 2, 3, 4, 5, 9].map(|r| cut.one(r)), [Some(0), None, Some(1), None, None, Some(2), Some(6)]);
+        assert_eq!([0, 1, 2, 6].map(|r| back.one(r)), [Some(0), Some(2), Some(5), Some(9)]);
+        assert_eq!([0, 1, 2, 4, 5, 9].map(|r| cut.edge(r)), [0, 1, 1, 2, 2, 6]);
+        assert_eq!([0, 1, 2, 6].map(|r| back.edge(r)), [0, 1, 3, 9]);
+        let o = Order { at: vec![0, 5, 2], inv: vec![0, u32::MAX, 2, u32::MAX, u32::MAX, 1] };
+        let n = o.moved(&cut);
+        assert_eq!((&n.at[..], &n.inv[..]), (&[0, 2, 1][..], &[0, 2, 1][..]));
+        assert_eq!(n.moved(&back).at, [0, 1, 5, 2, 3, 4]);
+        // 위의 행이 걸러져 있으면 아래 행 위에 놓는다.
+        assert_eq!(o.moved(&Moved(0, false, vec![[5, 2, 0]])).at, [0, 5, 6, 7, 2]);
+        let mut t = Table::new([0, 1, 5, 3], vec![2], 5);
+        t.rules.insert(3, Rule::default());
+        t.sort = Some((2, true));
+        let mut k = Kept { tables: vec![t], rows_off: [1, 4].into(), cols_off: [(3, 9.0)].into(), same: [false; 2] };
+        k.moved(&Moved(1, true, vec![[2, 1, 0]]));
+        k.moved(&cut);
+        let t = &k.tables[0];
+        assert_eq!((t.at, &t.on[..], t.sort, t.rules.keys().collect::<Vec<_>>(), k.rows_off.len(), k.cols_off.get(&2)), ([0, 1, 2, 2], &[][..], None, vec![&2], 0, Some(&9.0)));
+        k.moved(&Moved(0, true, vec![[0, 1, 0]]));
+        assert!(k.tables.is_empty());
+    }
 
     #[test]
     fn sorts_and_filters() {
