@@ -551,6 +551,8 @@ impl<'a> Render<'a> {
         let mut g = Geo {
             w, h, ml: side(p.left + p.gutter), mr: side(p.right), mt: side(p.top + p.head), mb: side(p.bottom + p.foot), hd: side(p.top), ft: side(p.bottom), lead: 0.0,
         };
+        // 파일에 적힌 여백: 위, 아래, 왼쪽, 오른쪽
+        let edge = [p.top, p.bottom, p.left, p.right].map(side);
         if g.ml + g.mr > w - 40.0 {
             (g.ml, g.mr) = (20.0, 20.0);
         }
@@ -615,7 +617,7 @@ impl<'a> Render<'a> {
             }
             let (html, pages) = self.flow(paras, &mut cols);
             out.push(json!({
-                "w": w, "h": h, "mt": g.mt - g.lead, "mb": g.mb - g.lead, "ml": g.ml, "mr": g.mr, "hd": g.hd, "ft": g.ft,
+                "w": w, "h": h, "mt": g.mt - g.lead, "mb": g.mb - g.lead, "ml": g.ml, "mr": g.mr, "hd": g.hd, "ft": g.ft, "edge": edge,
                 "titlePg": hide != s.rest, "start": start, "hf": hf, "html": html, "pages": pages,
             }));
         }
@@ -955,7 +957,7 @@ impl<'a> Render<'a> {
             body += m;
         }
         let bare = body.len();
-        let seat = p.seat.filter(|_| self.seated(cx));
+        let seat = p.seat.filter(|_| self.seated());
         self.inline(p, pr, cx, &mut body);
         let own = seat.is_none_or(|s| body[bare..].contains(&format!(" data-o=\"{s},")));
         if body[bare..].contains("class=\"ts") {
@@ -976,8 +978,8 @@ impl<'a> Render<'a> {
         let _ = write!(o, "<div class=\"p\"{}{info} style=\"{css}\">{body}</div>", head.unwrap_or_default());
     }
 
-    fn seated(&self, cx: Cx) -> bool {
-        cx.band.is_none() && !self.mute.get()
+    fn seated(&self) -> bool {
+        !self.mute.get()
     }
 
     /// 탭 위치 목록. 정한 자리 뒤로는 기본 간격으로 이어진다.
@@ -1044,7 +1046,7 @@ impl<'a> Render<'a> {
     fn inline(&self, p: &Para, pr: &ParaPr, cx: Cx, o: &mut String) {
         let mut links: Vec<bool> = vec![];
         let (mut pen, mut del, from) = (None, false, o.len());
-        let seat = p.seat.filter(|_| self.seated(cx));
+        let seat = p.seat.filter(|_| self.seated());
         for (n, (id, item)) in p.runs.iter().enumerate() {
             if self.size.full(o.len() - from) {
                 break;

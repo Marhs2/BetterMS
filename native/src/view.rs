@@ -1,5 +1,6 @@
 //! 문서 하나를 보여 주는 화면. 탭마다 하나씩 있다.
 
+mod band;
 mod book;
 mod edit;
 mod extra;
@@ -731,7 +732,8 @@ impl View {
             // 글을 고치는 동안에는 링크도 글이다.
             self.book.press = (e.click_count == 1 && !e.modifiers.shift && (!self.writing() || ctrl(e.modifiers))).then_some(p);
             if !e.modifiers.shift && !ctrl(e.modifiers) && self.still_down(&d, p, cx) { return cx.notify() }
-            let Some((at, tail)) = d.aim(self.sight(), p) else { return };
+            if self.is_word() && self.band_down(&d, e, p, cx) { return cx.notify() }
+            let Some((at, tail)) = d.aim_in(self.sight(), p, &self.home_text()) else { return };
             self.text = match e.click_count { 2 => d.word(at), 3 => d.para(at), _ if e.modifiers.shift => [self.text[0], at], _ => [at, at] };
             self.drag = if e.click_count > 1 { Drag::None } else { Drag::Text };
             self.aimed(tail, cx);

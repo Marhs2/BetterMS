@@ -10,6 +10,7 @@ use crate::raw::{attr, clean, hits, letters, linked, node, places, plain, stretc
 use serde_json::{json, Value};
 
 mod look;
+pub(super) mod page;
 mod table;
 
 type Pos = (usize, u32);
@@ -17,6 +18,9 @@ type Pos = (usize, u32);
 pub struct Word {
     pub pkg: Package,
     main: String,
+    /// 지금 고치는 파트와 그 문단이 시작하는 번호. 본문이나 머리글이다.
+    on: String,
+    base: usize,
     paras: Option<Vec<Place>>,
     /// 고칠 수 없는 까닭
     lock: Option<&'static str>,
@@ -37,7 +41,7 @@ impl Word {
         } else {
             None
         };
-        Word { pkg, main, paras: None, lock, past: Past::new(), only: None }
+        Word { pkg, on: main.clone(), base: 0, main, paras: None, lock, past: Past::new(), only: None }
     }
 
     pub fn edit(&mut self, ask: &Value) -> Res<Value> {
@@ -46,10 +50,11 @@ impl Word {
         }
         // 읽은 크기는 여는 동안만 센다.
         self.pkg.size.reset();
-        self.ready()?;
+        self.enter(ask["at"][0][0].as_u64().unwrap_or(0) as usize)?;
         let at = self.span(&ask["at"])?;
         let was = self.pkg.parts.clone();
-        self.only = ask["only"].as_array().map(|l| l.iter().filter_map(|i| i.as_u64()).map(|i| i as usize).chain([at[0].0, at[1].0]).collect());
+        let base = self.base;
+        self.only = ask["only"].as_array().map(|l| l.iter().filter_map(|i| (i.as_u64()? as usize).checked_sub(base)).chain([at[0].0, at[1].0]).collect());
         let done = self.act(ask, at).and_then(|after| {
             // 고친 뒤에도 자리를 셀 수 있어야 한다.
             self.paras = Some(places(self.text(), "p")?);
@@ -63,6 +68,9 @@ impl Word {
                 return Err(e);
             }
         };
+        // 밖에서는 파트마다 띄운 번호로 부른다.
+        let out = |at: [Pos; 2], base: usize| at.map(|p| (p.0 + base, p.1));
+        let (at, after) = (out(at, base), out(after, self.base));
         // 여러 곳을 바꾼 것을 되돌린 뒤 그 사이를 통째로 고르고 있으면 안 된다.
         let at = if ask["swap"].is_array() { after } else { at };
         self.past.keep(&was, &self.pkg, json!(at), json!(after), ask["join"] == true);
@@ -73,7 +81,7 @@ impl Word {
         if ask["swap"].is_array() {
             let text = clean(ask["text"].as_str().unwrap_or("")).replace('\n', " ");
             for [p, a, b] in hits(&ask["swap"])? {
-                let p = p as usize;
+                let p = (p as usize).checked_sub(self.base).ok_or(ODD)?;
                 let (was, old) = (*self.paras().get(p).ok_or(ODD)?, self.text().len());
                 self.replace([(p, a), (p, b)], &text, &Value::Null)?;
                 let by = self.text().len() as isize - old as isize;
@@ -104,12 +112,33 @@ impl Word {
             let p = self.photo(at, f, ask)?;
             return Ok([p, p]);
         }
+        if let Some(f) = ask["field"].as_str() {
+            let p = self.field(at, f)?;
+            return Ok([p, p]);
+        }
+        // 나머지는 문서의 구역을 고친다.
+        if self.base > 0 {
+            return Err(ODD.into());
+        }
+        if ask["paper"].is_object() {
+            return self.paper(at[0], &ask["paper"]).map(|()| at);
+        }
+        if let Some(on) = ask["first"].as_bool() {
+            return self.first_page(at[0], on).map(|()| at);
+        }
+        if let Some(to) = ask["number"].as_str() {
+            return self.number(to).map(|()| at);
+        }
+        if ask["band"].is_object() {
+            return self.band(&ask["band"]);
+        }
         Err("알 수 없는 고치기입니다.".into())
     }
 
     pub fn turn(&mut self, again: bool) -> Res<Value> {
         let Some(at) = self.past.turn(&mut self.pkg, again)? else { return Ok(self.past.state(Value::Null)) };
-        self.paras = Some(places(self.text(), "p")?);
+        // 머리글을 만든 일을 되돌렸으면 고치던 파트가 없다.
+        (self.on, self.base, self.paras) = (self.main.clone(), 0, None);
         Ok(self.past.state(at))
     }
 
@@ -129,20 +158,20 @@ impl Word {
 
     fn ready(&mut self) -> Res<()> {
         if self.paras.is_none() {
-            let t = self.pkg.text(&self.main).ok_or(ODD)?;
+            let t = self.pkg.text(&self.on).ok_or(ODD)?;
             self.paras = Some(places(&t, "p")?);
-            self.pkg.parts.insert(self.main.clone(), t);
+            self.pkg.parts.insert(self.on.clone(), t);
         }
         Ok(())
     }
     fn text(&self) -> &str {
-        self.pkg.parts.get(&self.main).map_or("", |t| t)
+        self.pkg.parts.get(&self.on).map_or("", |t| t)
     }
     fn paras(&self) -> &[Place] {
         self.paras.as_deref().unwrap_or(&[])
     }
     fn span(&self, v: &Value) -> Res<[Pos; 2]> {
-        let one = |v: &Value| Some((v[0].as_u64()? as usize, v[1].as_u64()? as u32)).filter(|p| p.0 < self.paras().len());
+        let one = |v: &Value| Some(((v[0].as_u64()? as usize).checked_sub(self.base)?, v[1].as_u64()? as u32)).filter(|p| p.0 < self.paras().len());
         let (a, b) = (one(&v[0]).ok_or(ODD)?, one(&v[1]).ok_or(ODD)?);
         Ok(if b < a { [b, a] } else { [a, b] })
     }
@@ -154,7 +183,7 @@ impl Word {
     fn swap_text(&mut self, a: usize, b: usize, new: &[Node]) {
         let mut o = String::new();
         new.iter().for_each(|n| n.write(&mut o));
-        if let Some(t) = self.pkg.parts.get_mut(&self.main) {
+        if let Some(t) = self.pkg.parts.get_mut(&self.on) {
             t.replace_range(a..b, &o);
         }
     }
@@ -243,7 +272,7 @@ impl Word {
             return Err("엄격한 형식(Strict)의 파일에는 링크를 걸 수 없습니다. Word에서 보통 문서로 저장해 주세요.".into());
         }
         let to = to.map(address).transpose()?;
-        let main = self.main.clone();
+        let main = self.on.clone();
         let (mut out, bare) = (at, at[0] == at[1]);
         if let Some(u) = to.as_deref().filter(|_| bare) {
             out[1] = self.replace(at, shown(u), &Value::Null)?;
@@ -301,7 +330,7 @@ impl Word {
         let (no, off) = self.replace(at, "", &Value::Null)?;
         self.paras = Some(places(self.text(), "p")?);
         let [w, h] = crate::parts::fit(ask, 9525.0, self.room(no)?.map(|n| n * 635.0))?;
-        let main = self.main.clone();
+        let main = self.on.clone();
         let dir = main.rsplit_once('/').map_or(String::new(), |d| format!("{}/", d.0));
         let r = self.pkg.picture(&main, &format!("{dir}media/image"), file)?;
         let t = self.text();
@@ -1080,5 +1109,55 @@ mod tests {
             }
             assert!(seen > 20, "{name} {seen}");
         }
+    }
+
+    #[test]
+    fn paper_headers_and_page_numbers() {
+        let two = format!("<w:p><w:pPr><w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/></w:sectPr></w:pPr></w:p>{P}<w:sectPr><w:cols/></w:sectPr>");
+        // 커서가 든 구역만 바꾼다. 돌리면 여백도 함께 돈다.
+        let (t, _) = did(&two, json!({ "at": [[1, 0], [1, 0]], "paper": { "wide": true, "mt": 100, "ml": 40 } }));
+        assert!(t.contains("<w:pgSz w:w=\"11906\" w:h=\"16838\"/>") && t.ends_with("<w:sectPr><w:pgSz w:w=\"16838\" w:h=\"11906\" w:orient=\"landscape\"/><w:pgMar w:header=\"720\" w:footer=\"720\" w:gutter=\"0\" w:top=\"1500\" w:bottom=\"1440\" w:left=\"600\" w:right=\"1440\"/><w:cols/></w:sectPr>"), "{t}");
+        let mut w = word(P);
+        let at = json!([[0, 0], [0, 0]]);
+        assert!(w.edit(&json!({ "at": at, "paper": { "ml": 700, "mr": 700 } })).is_err());
+        w.edit(&json!({ "at": at, "paper": { "size": [528, 1009.6] } })).unwrap();
+        assert!(body(&w).ends_with("<w:pgSz w:w=\"7920\" w:h=\"15144\" w:orient=\"portrait\"/><w:pgMar w:header=\"720\" w:footer=\"720\" w:gutter=\"0\" w:top=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:right=\"1440\"/></w:sectPr>"));
+        // 여러 조각으로 적힌 쪽 번호는 한 자리다. 그 뒤에 쓴 글은 필드 밖에 놓인다.
+        let ch = |k: &str| format!("<w:r><w:fldChar w:fldCharType=\"{k}\"/></w:r>");
+        let of = |mid: &str| format!("<w:p>{}<w:r><w:instrText>PAGE</w:instrText></w:r>{mid}{}<w:r><w:t>쪽</w:t></w:r></w:p>", ch("begin"), ch("end"));
+        for (mid, n) in [(String::new(), 3), (format!("{}<w:r><w:t>9</w:t></w:r>", ch("separate")), 5)] {
+            let html = super::super::open(&word(&of(&mid)).pkg.snap(), true).unwrap()["sections"][0]["html"].to_string();
+            assert!(html.contains(&format!("data-o=\\\"0,00000,{n:05}\\\"")) && html.contains(&format!("data-o=\\\"0,{n}\\\"")), "{html}");
+        }
+        // 머리글을 만들어 그 안에 쓰고 꾸민다. 본문은 그대로다.
+        let o = w.edit(&json!({ "at": at, "band": { "kind": "default" } })).unwrap();
+        let top = o["at"].clone();
+        assert_eq!(top, json!([[3 << page::PART, 0], [3 << page::PART, 0]]));
+        let o = w.edit(&json!({ "at": top, "text": "회사\n이름" })).unwrap();
+        assert_eq!(o["at"][0], json!([(3 << page::PART) + 1, 2]));
+        w.edit(&json!({ "at": [top[0], o["at"][0]], "look": { "b": true } })).unwrap();
+        w.edit(&json!({ "at": o["at"], "field": "PAGE" })).unwrap();
+        let head = w.pkg.text("w/header1.xml").unwrap().replace(" xml:space=\"preserve\"", "");
+        assert_eq!(head.matches("<w:b/>").count(), 5, "{head}");
+        assert!(head.contains("<w:t>이름</w:t></w:r><w:fldSimple w:instr=\" PAGE \"><w:r><w:rPr>") && body(&w).starts_with(P));
+        // 다시 만들라고 하면 있는 것으로 간다.
+        assert_eq!(w.edit(&json!({ "at": at, "band": { "kind": "default" } })).unwrap()["at"], top);
+        let shown = |w: &Word| super::super::open(&w.pkg.snap(), true).unwrap()["sections"][0]["hf"].clone();
+        assert!(shown(&w)["header-default"].as_str().unwrap().contains(&format!("data-o=\"{},0\"", 3 << page::PART)));
+        // 글과 섞인 쪽 번호는 건드리지 않는다.
+        assert!(w.edit(&json!({ "at": at, "number": "bottom-center" })).unwrap_err().contains("함께"));
+        w.turn(false).unwrap();
+        w.edit(&json!({ "at": at, "number": "bottom-center" })).unwrap();
+        assert!(shown(&w)["footer-default"].as_str().unwrap().contains("class=\"pn\""));
+        w.edit(&json!({ "at": at, "number": "top-right" })).unwrap();
+        assert!(!shown(&w)["footer-default"].as_str().unwrap().contains("class=\"pn\"") && w.pkg.text("w/header1.xml").unwrap().contains("<w:p><w:pPr><w:jc w:val=\"right\"/></w:pPr><w:fldSimple"));
+        w.edit(&json!({ "at": at, "number": "" })).unwrap();
+        assert!(!w.pkg.text("w/header1.xml").unwrap().contains("PAGE"));
+        w.edit(&json!({ "at": at, "first": true })).unwrap();
+        assert!(body(&w).ends_with("<w:titlePg/></w:sectPr>"));
+        w.bytes().unwrap();
+        while w.past.state(Value::Null)["undo"].as_u64().unwrap() > 0 { w.turn(false).unwrap(); }
+        assert!(body(&w) == P && !w.past.dirty() && w.pkg.text("w/header1.xml").is_none());
+        w.edit(&json!({ "at": at, "text": "x" })).unwrap();
     }
 }

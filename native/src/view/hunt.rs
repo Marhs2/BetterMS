@@ -88,6 +88,7 @@ impl View {
 
     pub(super) fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.sheet.is_none() && self.pages.is_none() || self.photo().is_some() { return }
+        if self.read.way.band.is_some() { self.leave_caret(cx); }
         if self.find.is_none() {
             let f = cx.new(Field::new);
             cx.observe(&f, |s, _, cx| s.look_up(cx)).detach();

@@ -124,6 +124,8 @@ impl View {
     // ── 보는 방식 ──
 
     fn set_way(&mut self, way: Way, window: &mut Window, cx: &mut Context<Self>) {
+        // 쪽이 없는 모양에는 머리글이 놓이지 않는다.
+        let way = Way { band: way.band.filter(|_| !way.read), ..way };
         self.read.keep = self.anchor().map(|a| (a, way.read != self.read.way.read));
         (self.read.way, self.read.edit, self.read.tip) = (way, None, None);
         // 파일을 다시 읽으면 고치던 것이 사라진다.

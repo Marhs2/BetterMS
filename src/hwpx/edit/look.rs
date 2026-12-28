@@ -132,6 +132,10 @@ impl Head {
     pub(super) fn style(&mut self, id: &str) -> Option<Node> {
         self.find("styles", id).ok()?
     }
+    /// 이름이 `name`인 스타일. 없을 수도 있다.
+    pub(super) fn called(&mut self, name: &str) -> Res<Option<Node>> {
+        Ok(self.list("styles")?.kids.iter().find(|s| s.name() == "style" && s.a("name").as_deref() == Some(name)).cloned())
+    }
     /// 이름으로 찾은 문단 스타일. 이름이 없으면 바탕이 되는 첫 스타일
     fn named(&mut self, name: &str) -> Res<Node> {
         let mut l = self.list("styles")?.kids.iter().filter(|s| s.name() == "style" && s.a("type").as_deref() != Some("CHAR"));

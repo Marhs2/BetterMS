@@ -52,7 +52,7 @@ impl View {
     pub fn is_word(&self) -> bool { self.is_deck() || self.pages.as_ref().is_some_and(|d| !d.seats.is_empty()) }
     fn can_write(&self) -> bool { self.is_word() && !self.edit.moving }
     pub(super) fn writing(&self) -> bool { self.edit.caret.is_some() }
-    fn caret(&self) -> Option<Pos> { self.edit.caret.as_ref().map(|c| c.pick[1]) }
+    pub(super) fn caret(&self) -> Option<Pos> { self.edit.caret.as_ref().map(|c| c.pick[1]) }
 
     // ── 커서 ──
 
@@ -73,7 +73,9 @@ impl View {
     }
     /// 글을 고치던 것을 그만두고 읽는 화면으로 돌아간다.
     pub(super) fn leave_caret(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.edit.caret.is_none() { return false }
+        let band = self.read.way.band.take().is_some();
+        if band { self.relay(cx) }
+        if self.edit.caret.is_none() { return band }
         self.stop_pen(cx);
         (self.edit.caret, self.text) = (None, [self.text[1]; 2]);
         // 슬라이드에서는 글이 든 도형을 고른 채로 둔다.
@@ -108,7 +110,7 @@ impl View {
         self.follow_caret();
     }
     /// 커서가 보이게 민다.
-    fn follow_caret(&mut self) {
+    pub(super) fn follow_caret(&mut self) {
         let (Some(c), Some(d), room) = (&self.edit.caret, &self.pages, self.room()) else { return };
         let Some([x, a, b]) = d.caret(Sight { scroll: self.goal, ..self.sight() }, self.text[1], c.tail) else { return };
         let push = |a: f64, b: f64, room: f64, edge: f64| if a < edge { a - edge } else { (b - room + edge).max(0.0) };
@@ -340,7 +342,7 @@ impl View {
         let Some(id) = self.pages.as_ref().map(|d| d.id).filter(|_| self.can_write()) else { return false };
         body["id"] = json!(id);
         let boxed = self.boxed(&mut body);
-        let kept = (boxed || self.edit.caret.is_none()) && (body["look"].is_object() || body["para"].is_object()) || matches!(body["table"]["do"].as_str(), Some("fill" | "edge"));
+        let kept = (boxed || self.edit.caret.is_none()) && (body["look"].is_object() || body["para"].is_object()) || (self.edit.caret.is_none() || self.read.way.band.is_some()) && ["paper", "first", "number"].iter().any(|k| !body[*k].is_null()) || matches!(body["table"]["do"].as_str(), Some("fill" | "edge"));
         let v: Value = match sheet::ask(path, body).and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string())) { Ok(v) => v, Err(e) => { cx.emit(note(e)); return false } };
         self.pin_tab(cx);
         self.edit.real = v["dirty"] == true;
@@ -368,7 +370,7 @@ impl View {
         let (from, to) = (l.iter().map(|i| d.cells[*i as usize].text.start).min().unwrap_or(a), l.iter().map(|i| d.cells[*i as usize].text.end).max().unwrap_or(b));
         let [Some(from), Some(to)] = [d.pos(from), d.pos(to)] else { return false };
         body["at"] = json!([from, to]);
-        body["only"] = json!(d.paras.iter().filter(|p| own(p[1])).map(|p| p[0]).collect::<Vec<_>>());
+        body["only"] = json!(d.seats.iter().filter(|s| own(s.text.start)).map(|s| s.at[0]).collect::<std::collections::BTreeSet<_>>());
         true
     }
     /// 고른 것을 `text`로 바꾼다.
@@ -530,7 +532,7 @@ impl View {
             para("글머리 기호", "Ctrl+Shift+L", if p.list == "bullet" { json!({ "list": false }) } else { json!({ "list": "bullet" }) }).on(p.list == "bullet"), para("번호 매기기", "", if p.list == "number" { json!({ "list": false }) } else { json!({ "list": "number" }) }).on(p.list == "number"),
             para("들여쓰기", "", json!({ "indent": 1 })), para("내어쓰기", "", json!({ "indent": -1 })),
         ];
-        if deck { l.retain(|c| !["쪽 나누기", "그림 넣기"].contains(&&*c.name)); l.extend(self.slide_commands(me)) } else { l.extend(self.styles(me)) }
+        if deck { l.retain(|c| !["쪽 나누기", "그림 넣기"].contains(&&*c.name)); l.extend(self.slide_commands(me)) } else { l.extend(self.styles(me)); l.extend(self.page_commands(me)) }
         if p.cell > 0 && self.writing() { l.extend(self.table_commands(me)); if !deck { l.extend(self.cell_commands(me)) } }
         l.push(Cmd::new("서식 도구 줄", "", Rc::new(|_, cx| crate::prefs::change(cx, |p| p.tools = !p.tools))).of("서식").on(self.tools));
         l.extend(self.link_commands(me).map(|c| { let off = c.off || !on; c.off(off) }));
@@ -565,7 +567,7 @@ impl View {
         if !self.edit.stale { self.pick_still(&d, p, cx); }
         let [a, b] = self.picked_text();
         // 고르지 않은 곳을 누르면 커서를 그리로 옮긴다.
-        if let Some((at, tail)) = d.aim(self.sight(), p).filter(|(at, _)| !(a..b).contains(at) && !self.edit.stale) { self.text = [at, at]; self.aimed(tail, cx) }
+        if let Some((at, tail)) = d.aim_in(self.sight(), p, &self.home_text()).filter(|(at, _)| !(a..b).contains(at) && !self.edit.stale) { self.text = [at, at]; self.aimed(tail, cx) }
         let me = cx.entity();
         let all = self.word_commands(&me);
         let mut l: Vec<Cmd> = all.iter().filter(|c| ["잘라내기", "붙여넣기"].contains(&&*c.name)).cloned().collect();
@@ -573,6 +575,7 @@ impl View {
         l.push(Cmd::line());
         l.extend(self.link_menu(&all));
         if self.writing() && self.shaped().cell > 0 { l.push(Cmd::line()); l.extend(self.table_commands(&me)); l.push(Cmd::line()); l.extend(self.cell_commands(&me)) }
+        if self.read.way.band.is_some() || self.band_zone(&d, p).is_some() { l.push(Cmd::line()); l.extend(self.page_commands(&me)) }
         l
     }
 
@@ -609,6 +612,7 @@ impl View {
         if !self.edit.stale {
             if let Some(c) = &mut self.edit.caret { c.units = None }
             self.laid_shapes(cx);
+            self.follow_band(cx);
             if self.drag != Drag::Shape { self.edit.haul = None }
             if std::mem::take(&mut self.edit.follow) { self.follow_caret() }
         }
@@ -622,6 +626,7 @@ impl View {
         let (s, t, alone) = (self.sight(), self.theme(), self.text[0] == self.text[1]);
         let mut l = self.slide_box(d, window, cx);
         l.extend(self.still_box(d));
+        l.extend(self.band_box(d));
         let Some(c) = &mut self.edit.caret else { return l };
         let Some([x, a, b]) = d.caret(s, self.text[1], c.tail) else { l.push(self.edit.pen.clone().into_any_element()); return l };
         let to = [(x + s.scroll[0]) / s.zoom, (a + s.scroll[1]) / s.zoom, (b + s.scroll[1]) / s.zoom];
@@ -942,7 +947,8 @@ pub(in crate::view) mod tests {
         let list = ["left", "right", "backspace", "delete", "enter", "a", "b", "c", "up", "down", "home", "end", "ctrl-left", "ctrl-backspace", "shift-right", "shift-left", "shift-down", "ctrl-z", "tab", "ctrl-b", "shift-enter"];
         let mut seed: u64 = std::env::var("SEED").map_or(7, |s| s.parse().unwrap());
         let mut roll = |n: usize| { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (seed >> 33) as usize % n };
-        for (round, f) in ["보고서.docx", "검토.docx", "보고서.docx"].into_iter().enumerate() {
+        // 마지막은 머리글 안에서 친다.
+        for (round, f) in ["보고서.docx", "검토.docx", "보고서.docx", "보고서.docx"].into_iter().enumerate() {
             let hand: Vec<&str> = (0..100).map(|_| list[roll(list.len())]).collect();
             let gulps: Vec<usize> = (0..30).map(|_| 1 + roll(6)).collect();
             let mut out = vec![];
@@ -950,6 +956,7 @@ pub(in crate::view) mod tests {
                 let (v, _, cx) = open(&format!("quick{round}{slow}"), f, cx);
                 let p = long(&v, cx);
                 put(&v, [p, 3], cx);
+                if round == 3 { v.update(cx, |v, cx| v.turn_band(Some((1, false)), cx)); cx.run_until_parked() }
                 let (mut at, mut trail) = (0, vec![]);
                 for g in &gulps {
                     for k in hand.iter().skip(at).take(*g) {
@@ -968,7 +975,9 @@ pub(in crate::view) mod tests {
                 // 재어 둔 글을 다시 써서 놓은 쪽은 처음부터 놓은 쪽과 같아야 한다.
                 v.read_with(cx, |v, cx| {
                     let (a, s) = (v.pages.as_ref().unwrap(), v.sight());
-                    let b = now(a.open.clone().unwrap(), Maker::new(cx.text_system().clone())).unwrap();
+                    let mut m = Maker::new(cx.text_system().clone());
+                    m.way = v.read.way;
+                    let b = now(a.open.clone().unwrap(), m).unwrap();
                     for i in (0..a.text.len()).filter(|i| a.text.is_char_boundary(*i)) { assert_eq!(a.caret(s, i as u32, false), b.caret(s, i as u32, false), "{f} {i}") }
                 });
             }

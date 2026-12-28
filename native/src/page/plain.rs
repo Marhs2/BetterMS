@@ -85,7 +85,7 @@ impl Maker {
         let h = f.y + f.gap + y * 2.0;
         self.doc.roll = true;
         self.doc.pages.push(Page::new(w, h, vec![]));
-        self.place(f, &[vec![(f32::MIN, f32::MAX, 0.0, 0.0)]], 0, x, y, &Section { w, h, mt: y, mb: y, ml: x, mr: x, hd: 0.0, ft: 0.0, title: false, start: None, nums: None, hf: Default::default(), html: String::new(), pages: None }, y, true);
+        self.place(f, &[vec![(f32::MIN, f32::MAX, 0.0, 0.0)]], 0, x, y, &Section { w, h, mt: y, mb: y, ml: x, mr: x, hd: 0.0, ft: 0.0, title: false, start: None, nums: None, hf: Default::default(), edge: [0.0; 4], html: String::new(), pages: None }, y, true);
     }
 
     /// 읽기 모양을 A4 비율의 쪽으로 나눈다. 찍을 때만 쓴다.

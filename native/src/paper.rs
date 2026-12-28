@@ -78,7 +78,7 @@ impl Doc {
     }
 
     /// 쪽의 왼쪽 위가 놓이는 화면 자리
-    fn corner(&self, p: &Page, s: Sight, wide: f64) -> [f64; 2] {
+    pub(crate) fn corner(&self, p: &Page, s: Sight, wide: f64) -> [f64; 2] {
         let h = p.h as f64 * s.zoom;
         [(wide * s.zoom).max(s.room[0]) / 2.0 + p.x as f64 * s.zoom - s.scroll[0], if self.photo.is_some() { (h.max(s.room[1]) - h) / 2.0 } else { p.y as f64 * s.zoom } - s.scroll[1]]
     }

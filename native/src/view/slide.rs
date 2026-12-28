@@ -67,8 +67,12 @@ impl View {
     // ── 글과 도형 ──
 
     /// 커서가 든 도형의 문단들. 슬라이드가 아니면 모든 문단이다.
-    pub(super) fn home(&self) -> [u32; 2] { self.pages.as_ref().filter(|_| self.is_deck()).and_then(|d| self.picks(d).first()?.paras).unwrap_or([0, u32::MAX]) }
-    pub(super) fn home_text(&self) -> Range<u32> { self.pages.as_ref().filter(|_| self.is_deck()).and_then(|d| Some(self.picks(d).first()?.text.clone())).unwrap_or(0..u32::MAX) }
+    pub(super) fn home(&self) -> [u32; 2] {
+        if let Some(b) = self.pages.as_ref().and_then(|d| d.band.as_ref()) { return b.0 }
+        self.pages.as_ref().filter(|_| self.is_deck()).and_then(|d| self.picks(d).first()?.paras).unwrap_or([0, u32::MAX]) }
+    pub(super) fn home_text(&self) -> Range<u32> {
+        if let Some(b) = self.pages.as_ref().and_then(|d| d.band.as_ref()) { return b.1.clone() }
+        self.pages.as_ref().filter(|_| self.is_deck()).and_then(|d| Some(self.picks(d).first()?.text.clone())).unwrap_or(0..u32::MAX) }
     /// 커서를 놓은 문단이 든 도형을 고른다.
     pub(super) fn pick_home(&mut self, para: u32) {
         let Some(d) = self.pages.as_ref().filter(|_| self.is_deck()) else { return };

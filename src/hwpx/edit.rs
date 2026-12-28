@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
 mod look;
+mod page;
 mod table;
 use look::Head;
 
@@ -95,6 +96,22 @@ impl Hwpx {
         if let Some(f) = ask["pic"].as_str() {
             let p = self.photo(at, f, ask)?;
             return Ok([p, p]);
+        }
+        if let Some(f) = ask["field"].as_str() {
+            let p = self.field(at, f)?;
+            return Ok([p, p]);
+        }
+        if ask["paper"].is_object() {
+            return self.paper(at[0], &ask["paper"]).map(|()| at);
+        }
+        if let Some(on) = ask["first"].as_bool() {
+            return self.first_page(at[0], on).map(|()| at);
+        }
+        if let Some(to) = ask["number"].as_str() {
+            return self.number(to).map(|()| at);
+        }
+        if ask["band"].is_object() {
+            return self.band(&ask["band"]);
         }
         Err("알 수 없는 고치기입니다.".into())
     }
@@ -455,8 +472,12 @@ impl Hwpx {
         fn go(me: &mut Hwpx, n: &mut Node, id: &mut u32, at: [Pos; 2], f: &mut dyn FnMut(&mut Hwpx, &mut Para, u32, u32) -> Res<()>) -> Res<()> {
             // 머리말이나 각주는 화면에서 고른 것이 아니다.
             if matches!(n.name(), "ctrl" | "secPr") {
-                *id += paras_in(n);
-                return Ok(());
+                let end = *id + paras_in(n);
+                // 고르고 있는 머리말이면 그 안을 고친다.
+                if !(*id..end).contains(&at[0].0) || !(*id..end).contains(&at[1].0) {
+                    *id = end;
+                    return Ok(());
+                }
             }
             let own = (n.name() == "p").then(|| { *id += 1; *id - 1 });
             for k in &mut n.kids { go(me, k, id, at, f)? }

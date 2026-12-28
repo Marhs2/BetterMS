@@ -58,6 +58,41 @@ fn typing_goes_into_the_run_it_touches() {
 }
 
 #[test]
+fn paper_headers_and_page_numbers() {
+    let first = r#"<hp:p><hp:run charPrIDRef="1"><hp:secPr><hp:visibility hideFirstHeader="0"/><hp:pagePr landscape="WIDELY" width="59528" height="84186"><hp:margin header="4252" footer="4252" gutter="0" left="8504" right="8504" top="5668" bottom="4252"/></hp:pagePr></hp:secPr><hp:ctrl><hp:colPr/></hp:ctrl><hp:t>가</hp:t></hp:run></hp:p>"#;
+    let all = format!("{first}{P}");
+    let at = json!([[1, 0], [1, 0]]);
+    let (w, _) = done(&all, &[json!({ "at": at, "paper": { "wide": true, "mt": 100, "ml": 40 } })]);
+    assert_eq!(body(&w), all.replace("WIDELY", "NARROWLY").replace("left=\"8504\"", "left=\"3000\"").replace("top=\"5668\"", "top=\"7500\""));
+    let (w, _) = done(&all, &[json!({ "at": at, "paper": { "wide": true } }), json!({ "at": at, "paper": { "size": [528, 1009.6] } }), json!({ "at": at, "first": true })]);
+    assert!(body(&w).contains(r#"landscape="NARROWLY" width="39600" height="75720""#) && body(&w).contains("hideFirstHeader=\"1\" hideFirstFooter=\"1\""));
+    assert!(hwpx(&all).edit(&json!({ "at": at, "paper": { "ml": 700, "mr": 700 } })).is_err());
+
+    // 머리말을 만들어 그 안에 쓰고 꾸민다. 뒤의 문단은 번호가 밀린다.
+    let mut w = hwpx(&all);
+    let top = w.edit(&json!({ "at": at, "band": { "kind": "default" } })).unwrap()["at"].clone();
+    assert_eq!(top, json!([[1, 0], [1, 0]]));
+    let o = w.edit(&json!({ "at": top, "text": "회사\n이름" })).unwrap();
+    w.edit(&json!({ "at": [top[0], o["at"][0]], "look": { "b": true } })).unwrap();
+    w.edit(&json!({ "at": o["at"], "field": "PAGE" })).unwrap();
+    let t = body(&w);
+    let head = &t[t.find("<hp:header").unwrap()..t.find("</hp:header>").unwrap()];
+    assert!(head.contains("회사") && head.contains("이름</hp:t><hp:ctrl>") && head.contains("numType=\"PAGE\"") && t.ends_with(P), "{t}");
+    assert!(!head.contains("<hp:run charPrIDRef=\"0\"><hp:t>회사"), "{head}");
+    let shown = |w: &Hwpx| super::super::open(&w.pkg.snap(), true).unwrap()["sections"][0]["hf"].clone();
+    let top_html = shown(&w)["header-default"].as_str().unwrap().to_string();
+    assert!(top_html.contains("data-o=\"1,0\"") && top_html.contains("data-o=\"2,"), "{top_html}");
+    assert_eq!(w.edit(&json!({ "at": at, "band": { "kind": "default" } })).unwrap()["at"], top);
+    w.edit(&json!({ "at": at, "number": "bottom-center" })).unwrap();
+    w.edit(&json!({ "at": at, "number": "top-right" })).unwrap();
+    assert!(body(&w).matches("<hp:pageNum").count() == 1 && shown(&w)["header-default"].as_str().unwrap().matches("class=\"pn\"").count() == 2);
+    w.edit(&json!({ "at": at, "number": "" })).unwrap();
+    assert!(!body(&w).contains("<hp:pageNum") && body(&w).contains("<hp:colPr/></hp:ctrl><hp:ctrl><hp:header"));
+    while w.past.state(Value::Null)["undo"].as_u64().unwrap() > 0 { w.turn(false).unwrap(); }
+    assert_eq!(body(&w), all);
+}
+
+#[test]
 fn many_places_change_in_one_step() {
     let cell = format!("<hp:p><hp:run><hp:t>가</hp:t><hp:tbl><hp:tr><hp:tc><hp:subList>{P}</hp:subList></hp:tc></hp:tr></hp:tbl></hp:run></hp:p>");
     let all = format!("{P}{cell}{P}");
@@ -165,7 +200,8 @@ fn agree(w: &mut Hwpx) -> Vec<Pos> {
     for s in 0..w.parts.len() { w.count(s).unwrap() }
     let mut o = vec![];
     for s in v["sections"].as_array().unwrap() {
-        for bit in s["html"].as_str().unwrap().split(" data-o=\"").skip(1) {
+        let heads = s["hf"].as_object().unwrap().values().filter_map(|h| h.as_str());
+        for bit in heads.chain(s["html"].as_str()).flat_map(|h| h.split(" data-o=\"").skip(1)) {
             let (seat, rest) = bit.split_once('"').unwrap();
             let n: Vec<u32> = seat.split(',').map(|n| n.parse().unwrap()).collect();
             let p = w.para(n[0]).unwrap();
@@ -199,7 +235,9 @@ fn random_edits_keep_seats_and_undo() {
             let i = roll(seats.len());
             let j = match roll(12) { 0 => roll(seats.len()), 1..=3 => (i + roll(12)).min(seats.len() - 1), _ => i };
             let at = json!([seats[i], seats[j]]);
-            let ask = match roll(16) {
+            let ask = match roll(18) {
+                16 => json!({ "at": at, "band": { "foot": roll(2) == 0, "kind": (["default", "even"][roll(2)]) } }),
+                17 => ([json!({ "at": at, "field": "PAGE" }), json!({ "at": at, "number": (["", "top-left", "bottom-center"][roll(3)]) }), json!({ "at": at, "paper": { "wide": roll(2) == 0 } })][roll(3)]).clone(),
                 14 => json!({ "at": at, "table": { "do": (["merge", "split"][roll(2)]) } }),
                 15 => json!({ "at": at, "table": ([json!({ "do": "fill", "color": "FFEE00" }), json!({ "do": "fill" }), json!({ "do": "edge", "kind": (["all", "box", "none"][roll(3)]) })][roll(3)]) }),
                 12 | 13 => json!({ "at": at, "link": ([json!("a.kr"), json!("http://b.kr/;x"), Value::Null][roll(3)]) }),
