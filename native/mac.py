@@ -41,7 +41,7 @@ with tempfile.TemporaryDirectory() as d:
         if r.returncode or not os.path.exists(out): check(f"PDF로 저장 {name}", False, r.stderr[-600:]); continue
         t = time.time() - t
         # "미리보기"와 같은 PDFKit으로 읽는다. 글이 어떻게 복사될지도 이것이 정한다.
-        r = sh("osascript", "-l", "JavaScript", "-e", 'function run([f]) { ObjC.import("PDFKit"); const d = $.PDFDocument.alloc.initWithURL($.NSURL.fileURLWithPath(f)), s = d.pageAtIndex(0).boundsForBox(0).size; return JSON.stringify([d.pageCount, s.width, s.height, ObjC.unwrap(d.string)]) }', out)
+        r = sh("osascript", "-l", "JavaScript", "-e", 'function run([f]) { ObjC.import("PDFKit"); const d = $.PDFDocument.alloc.initWithURL($.NSURL.fileURLWithPath(f)), s = d.pageAtIndex(0).boundsForBox(0).size; return JSON.stringify([Number(d.pageCount), s.width, s.height, ObjC.unwrap(d.string)]) }', out)
         n, w, h, text = json.loads(r.stdout)
         lost = [x for x in words if x not in text]
         check(f"PDF로 저장 {name}", (not pages or n == pages) and not lost, f"{n}쪽 {w:.0f}x{h:.0f} {os.path.getsize(out) >> 10}KB {t:.1f}초 빠진 말 {lost} {text[:80]!r}")

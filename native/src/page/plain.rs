@@ -349,7 +349,7 @@ mod tests {
 
     #[test]
     fn wraps_at_words_and_grows() {
-        let look = Look { wrap: true, code: true, wide: 48.0 + 200.0, ..Look::default() };
+        let look = Look { wrap: true, code: true, wide: 48.0 + 140.0, ..Look::default() };
         let text = "짧은 줄\n\n이 줄은 길어서 여러 줄로 나뉘고 낱말 사이에서 바뀐다 그리고 끝난다\n끝";
         let (r, l) = rows(text, look);
         assert_eq!((r.lines, l[0].as_str(), l[1].as_str(), l.last().unwrap().as_str()), (4, "짧은 줄", "", "끝"));
