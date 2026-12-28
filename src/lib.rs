@@ -51,7 +51,7 @@ enum Doc {
     Table(Mutex<xlsx::Table>),
     /// 브라우저가 직접 그리는 파일 (PDF·이미지). 달라고 할 때마다 디스크에서 읽고 메모리에는 남기지 않는다.
     File(PathBuf, &'static str),
-    Text(text::Text),
+    Text(RwLock<text::Text>),
 }
 
 #[derive(Default)]
@@ -130,8 +130,8 @@ pub fn handle(path: &str, body: &[u8]) -> Reply {
     match path {
         "/api/open" => api(body, |v| open(&v).map(|v| v.to_string())),
         "/api/sheet" => api(body, sheet),
-        "/api/edit" => api(body, |v| on_doc(&v, |b| if v["take"]["pick"].is_array() { b.choices(&v) } else if v["take"].is_object() { b.take(&v) } else { b.edit(&v) }, |t| t.edit(&v), |w| w.edit(&v), |d| if v["take"].is_object() { d.take(&v["take"]) } else { d.edit(&v) }, |h| h.edit(&v))),
-        "/api/undo" => api(body, |v| on_doc(&v, |b| b.turn(v["again"] == true), |t| t.turn(v["again"] == true), |w| w.turn(v["again"] == true), |d| d.turn(v["again"] == true), |h| h.turn(v["again"] == true))),
+        "/api/edit" => api(body, |v| on_doc(&v, |b| if v["take"]["pick"].is_array() { b.choices(&v) } else if v["take"].is_object() { b.take(&v) } else { b.edit(&v) }, |t| t.edit(&v), |w| w.edit(&v), |d| if v["take"].is_object() { d.take(&v["take"]) } else { d.edit(&v) }, |h| h.edit(&v), |t| write(t).edit(&v))),
+        "/api/undo" => api(body, |v| on_doc(&v, |b| b.turn(v["again"] == true), |t| t.turn(v["again"] == true), |w| w.turn(v["again"] == true), |d| d.turn(v["again"] == true), |h| h.turn(v["again"] == true), |t| write(t).turn(v["again"] == true))),
         "/api/pages" => api(body, pages),
         "/api/save" => api(body, |v| {
             // 따로 적어 두는 것은 저장한 것으로 치지 않는다.
@@ -141,10 +141,12 @@ pub fn handle(path: &str, body: &[u8]) -> Reply {
             let word = |w: &mut docx::Word| { let o = save(&v, || w.bytes().map(Ok))?; if kept(&o) { w.saved() } Ok(o) };
             let deck = |d: &mut pptx::Deck| { let o = save(&v, || d.bytes().map(Ok))?; if kept(&o) { d.saved() } Ok(o) };
             let hwpx = |h: &mut hwpx::Hwpx| { let o = save(&v, || h.bytes().map(Ok))?; if kept(&o) { h.saved() } Ok(o) };
-            on_doc(&v, book, table, word, deck, hwpx)
+            // 디스크에 적는 동안에도 계속 칠 수 있게 붙잡고 있지 않는다.
+            let text = |t: &RwLock<text::Text>| { let o = save(&v, || if v["copy"] == true { write(t).copy() } else { write(t).bytes(v["utf8"] == true) })?; if kept(&o) { write(t).saved(Path::new(v["path"].as_str().unwrap_or(""))) } Ok(o) };
+            on_doc(&v, book, table, word, deck, hwpx, text)
         }),
         "/api/more" => api(body, |v| match store().docs.get(&(v["id"].as_u64().unwrap_or(0) as u32)).cloned().as_deref() {
-            Some(Doc::Text(t)) => t.more().map(|s| json!(s).to_string()),
+            Some(Doc::Text(t)) => write(t).more().map(|s| json!(s).to_string()),
             _ => Err("이미 닫힌 문서입니다.".into()),
         }),
         "/api/close" => api(body, |v| {
@@ -210,7 +212,7 @@ fn media(path: &str) -> Option<Reply> {
             Some(Reply { csp, ..reply(mime, std::fs::read(p).ok()?) })
         }
         Doc::Text(t) => {
-            let p = t.beside(&ooxml::url_decode(part))?;
+            let p = read(t).beside(&ooxml::url_decode(part))?;
             let mime = image_mime(&ext_of(&p))?;
             Some(Reply { csp: CSP_MEDIA, ..reply(mime, std::fs::read(p).ok()?) })
         }
@@ -274,8 +276,10 @@ fn read<T>(b: &RwLock<T>) -> RwLockReadGuard<'_, T> {
     b.read().unwrap_or_else(|e| e.into_inner())
 }
 
+fn write<T>(b: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> { b.write().unwrap_or_else(|e| e.into_inner()) }
+
 /// 고칠 수 있는 문서에 일을 시킨다.
-fn on_doc(v: &Value, book: impl FnOnce(&mut xlsx::Book) -> Res<Value>, table: impl FnOnce(&mut xlsx::Table) -> Res<Value>, word: impl FnOnce(&mut docx::Word) -> Res<Value>, deck: impl FnOnce(&mut pptx::Deck) -> Res<Value>, hwpx: impl FnOnce(&mut hwpx::Hwpx) -> Res<Value>) -> Res<String> {
+fn on_doc(v: &Value, book: impl FnOnce(&mut xlsx::Book) -> Res<Value>, table: impl FnOnce(&mut xlsx::Table) -> Res<Value>, word: impl FnOnce(&mut docx::Word) -> Res<Value>, deck: impl FnOnce(&mut pptx::Deck) -> Res<Value>, hwpx: impl FnOnce(&mut hwpx::Hwpx) -> Res<Value>, text: impl FnOnce(&RwLock<text::Text>) -> Res<Value>) -> Res<String> {
     let doc = store().docs.get(&(v["id"].as_u64().unwrap_or(0) as u32)).cloned().ok_or("이미 닫힌 문서입니다.")?;
     match &*doc {
         Doc::Book(b) => book(&mut b.write().unwrap_or_else(|e| e.into_inner())),
@@ -283,6 +287,7 @@ fn on_doc(v: &Value, book: impl FnOnce(&mut xlsx::Book) -> Res<Value>, table: im
         Doc::Word(w) => word(&mut w.write().unwrap_or_else(|e| e.into_inner())),
         Doc::Deck(d) => deck(&mut d.write().unwrap_or_else(|e| e.into_inner())),
         Doc::Hwpx(h) => hwpx(&mut h.write().unwrap_or_else(|e| e.into_inner())),
+        Doc::Text(t) => text(t),
         Doc::Hwp(_) => Err("옛 형식(.hwp)은 읽기만 할 수 있습니다. 한글에서 .hwpx로 저장하면 고칠 수 있습니다.".into()),
         _ => Err("아직 고칠 수 없는 형식입니다.".into()),
     }
@@ -347,6 +352,7 @@ fn pages(v: Value) -> Res<String> {
             o["layouts"] = json!(read(d).layouts());
             (o, "pptx")
         }
+        Doc::Text(t) => (write(t).now(&v)?, "text"),
         _ => return Err("쪽이 없는 문서입니다.".into()),
     };
     (o["id"], o["kind"]) = (v["id"].clone(), kind.into());
@@ -386,14 +392,15 @@ fn open(v: &Value) -> Res<Value> {
     };
     let (doc, mut o) = match kind(&ext) {
         "pdf" | "image" => file(p, &ext)?,
+        "text" if v["blank"] == true => { let mut t = text::Text::blank(p); let o = t.now(v)?; (Doc::Text(RwLock::new(t)), o) }
         "text" => {
-            let (t, o) = text::open(p, EXTENSIONS.contains(&ext.as_str()), v).map_err(|e| match ext.as_str() {
+            let (t, o) = text::open(src, EXTENSIONS.contains(&ext.as_str()), v).map_err(|e| match ext.as_str() {
                 _ if e != text::BINARY => e,
                 "" => "확장자가 없어 형식을 알 수 없습니다.".into(),
                 e if EXTENSIONS.contains(&e) => text::BINARY.into(),
                 _ => format!(".{ext} 파일은 지원하지 않습니다."),
             })?;
-            (Doc::Text(t), o)
+            (Doc::Text(RwLock::new(t)), o)
         }
         _ if matches!(ext.as_str(), "csv" | "tsv") => {
             std::fs::File::open(src).map_err(why)?;
@@ -407,6 +414,7 @@ fn open(v: &Value) -> Res<Value> {
         match &doc {
             Doc::Book(b) => b.write().unwrap_or_else(|e| e.into_inner()).edit.lose(),
             Doc::Table(t) => t.lock().unwrap_or_else(|e| e.into_inner()).lose(),
+            Doc::Text(t) => write(t).lose(p)?,
             Doc::Word(w) => w.write().unwrap_or_else(|e| e.into_inner()).past.lose(),
             Doc::Deck(d) => d.write().unwrap_or_else(|e| e.into_inner()).past.lose(),
             Doc::Hwpx(h) => h.write().unwrap_or_else(|e| e.into_inner()).past.lose(),
