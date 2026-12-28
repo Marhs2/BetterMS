@@ -115,7 +115,7 @@ fn swap(dmg: &Path, app: &Path) -> Result<(), String> {
     for p in [&next, &old] { let _ = std::fs::remove_dir_all(p); }
     let tool = |cmd: &str, args: &[&std::ffi::OsStr]| { let mut c = Command::new(cmd); c.args(args); run(c) };
     std::fs::create_dir_all(&at).map_err(|e| e.to_string())?;
-    tool("/usr/bin/hdiutil", &["attach".as_ref(), "-quiet".as_ref(), "-nobrowse".as_ref(), "-readonly".as_ref(), "-mountpoint".as_ref(), at.as_ref(), dmg.as_ref()])?;
+    tool("/usr/bin/hdiutil", &["attach".as_ref(), "-nobrowse".as_ref(), "-readonly".as_ref(), "-mountpoint".as_ref(), at.as_ref(), dmg.as_ref()])?;
     let moved = tool("/usr/bin/ditto", &[at.join("BetterMS.app").as_ref(), next.as_ref()]).and_then(|_| tool("/usr/bin/codesign", &["--verify".as_ref(), "--strict".as_ref(), next.as_ref()]));
     let _ = tool("/usr/bin/hdiutil", &["detach".as_ref(), "-quiet".as_ref(), "-force".as_ref(), at.as_ref()]);
     if let Err(e) = moved { let _ = std::fs::remove_dir_all(&next); return Err(e) }
@@ -161,7 +161,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn swaps_the_app_from_a_disk_image() {
-        let d = std::env::temp_dir().join(format!("betterms-swap-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("betterms-update-{}", std::process::id()));
         let make = |app: &Path, say: &str| {
             std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
             std::fs::write(app.join("Contents/Info.plist"), "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>a.b</string><key>CFBundleExecutable</key><string>x</string></dict></plist>").unwrap();
