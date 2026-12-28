@@ -804,6 +804,44 @@ pub(in crate::view) mod tests {
     }
 
     #[gpui::test]
+    fn old_files_are_saved_in_the_new_format(cx: &mut TestAppContext) {
+        cx.set_global(Prefs::default());
+        let dir = std::env::temp_dir().join(format!("betterms-old-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, new) in [("옛 매출.xls", "xlsx")] {
+            let path = dir.join(name);
+            std::fs::copy(format!("{}/../tests/samples/{name}", env!("CARGO_MANIFEST_DIR")), &path).unwrap();
+            let before = std::fs::read(&path).unwrap();
+            let p = path.to_string_lossy().into_owned();
+            let (v, cx) = cx.add_window_view(|w, cx| View::new(p, None, false, w, cx));
+            cx.run_until_parked();
+            v.update_in(cx, |v, w, cx| { assert!(v.ready() && !v.unsaved(cx), "{name} {:?}", v.fail.as_ref().map(|f| f.text.clone())); v.focus.focus(w, cx) });
+            if new == "pptx" { put(&v, [0, 0], cx) }
+            if new == "docx" { let p = long(&v, cx); put(&v, [p, 0], cx) }
+            cx.simulate_input("abc");
+            if new == "xlsx" { keys(cx, "enter") }
+            cx.run_until_parked();
+            assert!(v.read_with(cx, |v, cx| v.unsaved(cx)), "{name}");
+            // 저장은 먼저 까닭을 말하고 원래 파일을 건드리지 않는다.
+            let said = std::rc::Rc::new(std::cell::RefCell::new(vec![]));
+            let _sub = cx.update(|_, cx| { let said = said.clone(); cx.subscribe(&v, move |_, e: &Say, _| if let Say::Sure(_, why, l) = e { said.borrow_mut().push((why.clone(), l[0].run.clone())) }) });
+            v.update_in(cx, |v, w, cx| v.save(None, w, cx));
+            cx.run_until_parked();
+            let (why, go) = said.borrow_mut().pop().unwrap();
+            assert!(why.contains(new) && v.read_with(cx, |v, cx| v.unsaved(cx)), "{why}");
+            cx.update(|w, cx| go.unwrap()(w, cx));
+            cx.run_until_parked();
+            // 옛 확장자를 그대로 적어도 새 확장자로 저장한다.
+            cx.simulate_new_path_selection(|_| Some(path.clone()));
+            cx.run_until_parked();
+            let to = path.with_extension(new);
+            v.read_with(cx, |v, cx| assert!(!v.unsaved(cx) && v.dated().is_none() && Path::new(&v.path) == to, "{name} {}", v.path));
+            assert!(std::fs::read(&to).unwrap().starts_with(b"PK") && std::fs::read(&path).unwrap() == before, "{name}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
     fn unsaved_text_survives_a_crash(cx: &mut TestAppContext) {
         let dir = std::env::temp_dir().join(format!("betterms-kept-word-{}", std::process::id()));
         cx.set_global(crate::draft::Drafts::at(dir.clone()).unwrap());

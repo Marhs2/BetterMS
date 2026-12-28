@@ -165,7 +165,7 @@ impl Home {
         let words = [("열어서 바로 고침", "저장하기 전에는 원본이 그대로입니다"), ("파일을 잠그지 않음", "보는 동안에도 다른 프로그램에서 저장할 수 있습니다"), ("밖으로 보내지 않음", "문서는 이 PC 안에서만 읽습니다"), ("광고 없음", "로그인도 필요 없습니다")]
             .map(|(a, b)| div().flex_1().min_w_0().child(div().font_weight(FontWeight::SEMIBOLD).child(a)).child(div().mt(px(2.0)).text_size(px(13.0 * k)).text_color(rgba(t.ink2)).child(b)));
         div().flex().flex_col().items_center().gap(px(24.0 * k)).w(px(760.0 * k)).max_w_full()
-            .child(div().text_size(px(13.0 * k)).text_color(rgba(t.ink2)).child("PDF, CSV, 텍스트, 그림도 열 수 있습니다. 옛 형식(.doc, .xls, .ppt)은 Office에서 새 형식으로 저장한 뒤 여세요."))
+            .child(div().text_size(px(13.0 * k)).text_color(rgba(t.ink2)).child("PDF, CSV, 텍스트, 그림과 옛 형식(.doc, .xls, .ppt)도 열 수 있습니다."))
             .child(div().flex().w_full().gap(px(22.0)).pt(px(24.0)).border_t_1().border_color(rgba(t.line)).children(words))
     }
 

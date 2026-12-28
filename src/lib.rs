@@ -11,6 +11,7 @@ mod hwp5;
 mod hwpdraw;
 mod hwpx;
 mod numfmt;
+mod old;
 mod ole;
 mod ooxml;
 mod parts;
@@ -29,6 +30,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, RwLockReadGuard};
 use std::time::UNIX_EPOCH;
 
+pub use old::modern;
 pub use xlsx::{cramped, tall};
 
 /// 칸을 고칠 때 보일 글. 그대로 다시 넣으면 같은 값이 된다. `raw`는 시트가 준 글이고, `plain`이면 수식이나 수가 아니다.
@@ -68,12 +70,12 @@ fn store() -> std::sync::MutexGuard<'static, Store> {
 /// 열 수 있는 확장자. 파일 선택 창과 화면이 함께 쓴다.
 pub const EXTENSIONS: &[&str] = &[
     "docx", "docm", "dotx", "xlsx", "xlsm", "xltx", "pptx", "pptm", "ppsx", "potx", "csv", "tsv", "pdf", "png", "jpg", "jpeg", "gif",
-    "webp", "bmp", "svg", "txt", "md", "log", "json", "xml", "hwp", "hwpx",
+    "webp", "bmp", "svg", "txt", "md", "log", "json", "xml", "hwp", "hwpx", "doc", "dot", "xls", "xlt", "ppt", "pps", "pot",
 ];
 
 /// 화면이 아이콘과 색을 고르는 종류.
 pub fn kind(ext: &str) -> &'static str {
-    match ext {
+    match old::modern(ext).unwrap_or(ext) {
         "docx" | "docm" | "dotx" => "docx",
         "xlsx" | "xlsm" | "xltx" | "csv" | "tsv" => "xlsx",
         "pptx" | "pptm" | "ppsx" | "potx" => "pptx",
@@ -293,6 +295,10 @@ fn on_doc(v: &Value, book: impl FnOnce(&mut xlsx::Book) -> Res<Value>, table: im
 /// 지금 인코딩으로 적을 수 없는 글자가 있으면 쓰지 않고 그 글자를 알린다.
 fn save(v: &Value, bytes: impl FnOnce() -> Res<Result<Vec<u8>, (char, &'static str)>>) -> Res<Value> {
     let path = Path::new(v["path"].as_str().unwrap_or(""));
+    // 옛 형식은 읽기만 하고 새 형식으로만 저장한다. 원본을 덮지 않는다. 따로 적어 두는 것은 속만 새 형식이면 된다.
+    if let (Some(new), false) = (old::modern(&ext_of(path)), v["copy"] == true) {
+        return Err(format!("옛 형식(.{})으로는 저장할 수 없습니다. 새 형식(.{new})으로 저장해 주세요.", ext_of(path)));
+    }
     let now = stamp(path);
     if v["force"] != true && !v["stamp"].is_null() && json!(now) != v["stamp"] && now.is_some() {
         return Ok(json!({ "changed": true }));
@@ -375,9 +381,6 @@ fn open(v: &Value) -> Res<Value> {
     let src = from.unwrap_or(p);
     let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let ext = ext_of(p);
-    if matches!(ext.as_str(), "doc" | "xls" | "ppt") {
-        return Err(format!("옛 형식(.{ext})은 열 수 없습니다. Office에서 .{ext}x로 다시 저장해 주세요."));
-    }
     let seen = stamp(p);
     let id = {
         let mut s = store();
@@ -481,16 +484,20 @@ fn file(p: &Path, ext: &str) -> Res<(Doc, Value)> {
 }
 
 fn load(id: u32, bytes: Vec<u8>, ext: &str, ask: &Value) -> Res<(Doc, Value)> {
+    let (bytes, ext, locked) = match old::modern(ext) {
+        Some(new) => { let (b, l) = old::convert(bytes, ext, ask["password"].as_str())?; (b, new, l) }
+        None => (bytes, ext, false),
+    };
     let pack = |bytes: Vec<u8>| Package::open(id, unlock(bytes, ask["password"].as_str())?);
     Ok(match ext {
         "docx" | "docm" | "dotx" => {
-            let sealed = bytes.starts_with(ole::MAGIC);
+            let sealed = locked || bytes.starts_with(ole::MAGIC);
             let p = pack(bytes)?;
             let v = docx::open(&p, ask["seats"] == true)?;
             (Doc::Word(Box::new(RwLock::new(docx::Word::new(p, sealed)))), v)
         }
         "pptx" | "pptm" | "ppsx" | "potx" => {
-            let sealed = bytes.starts_with(ole::MAGIC);
+            let sealed = locked || bytes.starts_with(ole::MAGIC);
             let p = pack(bytes)?;
             let mut v = pptx::open(&p, ask["seats"] == true)?;
             let d = pptx::Deck::new(p, sealed);
@@ -498,7 +505,7 @@ fn load(id: u32, bytes: Vec<u8>, ext: &str, ask: &Value) -> Res<(Doc, Value)> {
             (Doc::Deck(Box::new(RwLock::new(d))), v)
         }
         "xlsx" | "xlsm" | "xltx" => {
-            let sealed = bytes.starts_with(ole::MAGIC);
+            let sealed = locked || bytes.starts_with(ole::MAGIC);
             let (mut b, v) = xlsx::Book::open(pack(bytes)?)?;
             b.edit.sealed = sealed;
             (Doc::Book(Box::new(RwLock::new(b))), v)
@@ -526,7 +533,7 @@ fn unlock(bytes: Vec<u8>, password: Option<&str>) -> Res<Vec<u8>> {
         return Ok(bytes);
     }
     let o = ole::Ole::open(bytes).ok_or(crypt::BROKEN)?;
-    let data = o.read("EncryptedPackage").ok_or("확장자와 달리 옛 형식으로 저장된 파일입니다. Office에서 새 형식으로 다시 저장해 주세요.")?;
+    let data = o.read("EncryptedPackage").ok_or("확장자와 달리 옛 형식으로 저장된 파일입니다. 파일 이름의 끝을 .doc, .xls, .ppt로 바꿔서 열어 주세요.")?;
     let info = o.read("EncryptionInfo").ok_or(crypt::UNKNOWN)?;
     // Excel은 구조만 보호한 통합 문서를 정해진 암호로 잠근다. Office는 이 암호를 묻지 않는다.
     crypt::open(&info, &data, password.unwrap_or("VelvetSweatshop")).map_err(|e| if password.is_none() && e == crypt::WRONG { LOCKED.into() } else { e })
