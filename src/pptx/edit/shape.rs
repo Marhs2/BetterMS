@@ -58,18 +58,23 @@ impl Sheet {
 }
 
 /// 도형이 놓인 자리들 (`spTree`의 아래 것 가운데)
-fn spots(floor: &Node) -> Vec<usize> {
+pub(super) fn spots(floor: &Node) -> Vec<usize> {
     floor.kids.iter().enumerate().filter(|k| KINDS.contains(&k.1.name())).map(|k| k.0).collect()
 }
 /// 호환을 위해 두 벌로 적은 도형은 둘 다 고친다.
-fn each(n: &mut Node, f: &mut dyn FnMut(&mut Node)) {
+pub(super) fn each(n: &mut Node, f: &mut dyn FnMut(&mut Node)) {
     if n.name() != "AlternateContent" { return f(n) }
     for c in n.kids.iter_mut().filter(|k| matches!(k.name(), "Choice" | "Fallback")) {
         c.kids.iter_mut().filter(|k| KINDS.contains(&k.name())).for_each(&mut *f);
     }
 }
+/// 화면의 상자를 EMU로
+pub(super) fn boxed(v: &Value) -> Option<[i64; 4]> {
+    let l: Vec<i64> = v.as_array()?.iter().filter_map(|n| Some((n.as_f64()?.clamp(-1e6, 1e6) * EMU).round() as i64)).collect();
+    Some([*l.first()?, *l.get(1)?, l.get(2)?.max(&0).to_owned(), l.get(3)?.max(&0).to_owned()])
+}
 /// 도형을 상자 `[x, y, w, h]`(EMU)에 놓는다.
-fn place(n: &mut Node, to: [i64; 4], a: &str) {
+pub(super) fn place(n: &mut Node, to: [i64; 4], a: &str) {
     let holder = match n.name() { "graphicFrame" => None, "grpSp" => Some("grpSpPr"), _ => Some("spPr") };
     let home = match holder { Some(h) => match n.c_mut(h) { Some(h) => h, None => return }, None => n };
     if home.c("xfrm").is_none() {
@@ -114,6 +119,7 @@ pub(super) fn still(root: &mut Node, gone: &[String]) {
             _ => aims(n, gone),
         }
     }
+    super::motion::drop(root, gone);
     let Some(i) = root.kids.iter().position(|k| k.name() == "timing") else { return };
     let t = &mut root.kids[i];
     if let Some(b) = t.c_mut("bldLst") {
@@ -208,10 +214,6 @@ impl Deck {
         let all = spots(floor);
         if pick.iter().any(|i| *i >= all.len()) || pick.is_empty() && !matches!(ask["do"].as_str(), Some("add" | "paste")) { return Err(ODD.into()) }
         let before = json!({ "slide": no, "shapes": pick });
-        let boxed = |v: &Value| -> Option<[i64; 4]> {
-            let l: Vec<i64> = v.as_array()?.iter().filter_map(|n| Some((n.as_f64()?.clamp(-1e6, 1e6) * EMU).round() as i64)).collect();
-            Some([*l.first()?, *l.get(1)?, l.get(2)?.max(&0).to_owned(), l.get(3)?.max(&0).to_owned()])
-        };
         let mut after = pick.clone();
         match ask["do"].as_str().unwrap_or("") {
             // `boxes`는 `pick`과 짝을 이룬다.
@@ -220,6 +222,9 @@ impl Deck {
                 each(&mut floor.kids[all[*i]], &mut |n| place(n, b, &a));
             },
             "paint" => for i in &pick { each(&mut floor.kids[all[*i]], &mut |n| paint(n, ask, &a)) },
+            "turn" | "flip" | "group" | "ungroup" => after = super::turn::go(&mut s, &pick, ask)?,
+            "anim" => super::motion::add(&mut s, &pick, ask)?,
+            "still" => super::motion::off(&mut s, &pick)?,
             "del" => {
                 let mut gone = vec![];
                 for i in pick.iter().rev() { ids(&floor.kids.remove(all[*i]), &mut gone) }
@@ -287,8 +292,7 @@ fn photo(id: u64, r: &str, [x, y, w, h]: [i64; 4]) -> String {
 }
 
 fn shove(n: &mut Node, by: [i64; 2]) {
-    let home = match n.name() { "graphicFrame" => Some(n), "grpSp" => n.c_mut("grpSpPr"), _ => n.c_mut("spPr") };
-    let Some(off) = home.and_then(|h| h.c_mut("xfrm")).and_then(|x| x.c_mut("off")) else { return };
+    let Some(off) = super::turn::home(n).and_then(|h| h.c_mut("xfrm")).and_then(|x| x.c_mut("off")) else { return };
     for (k, d) in ["x", "y"].iter().zip(by) {
         let v = off.a(k).and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
         off.open = with_attr(&off.open, k, &(v + d).to_string());

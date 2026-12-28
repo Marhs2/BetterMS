@@ -42,6 +42,10 @@ pub struct Read {
     pub tall: Option<f32>,
     pub noted: usize,
     pub page: gpui::ScrollHandle,
+    /// 노트를 적는 칸과, 문서에 넣은 글, 마지막으로 넣은 때의 고친 횟수와 커서 앞의 글자 수
+    pub pad: Option<Entity<Field>>,
+    pub jotted: String,
+    pub jot: Option<(usize, usize)>,
     /// 떠나온 자리와 돌아오면서 떠난 자리
     been: Vec<Anchor>,
     gone: Vec<Anchor>,

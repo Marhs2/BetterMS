@@ -1,6 +1,7 @@
 //! 문서 하나를 보여 주는 화면. 탭마다 하나씩 있다.
 
 mod band;
+mod arrange;
 mod book;
 mod clip;
 mod edit;
@@ -10,6 +11,7 @@ mod figure;
 mod hunt;
 mod pad;
 mod ink;
+mod motion;
 mod notes;
 mod player;
 mod read;

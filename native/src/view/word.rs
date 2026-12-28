@@ -37,7 +37,7 @@ pub(super) struct Caret {
 }
 
 /// 쪽을 다시 놓은 다음에 할 일
-pub(super) enum Held { Key(KeyDownEvent), Down(MouseDownEvent), Text(String), Cell(u32), /** 그만두기 */ Esc, Link }
+pub(super) enum Held { Key(KeyDownEvent), Down(MouseDownEvent), Text(String), Cell(u32), /** 그만두기 */ Esc, Link, Do(Box<dyn FnOnce(&mut View, &mut Context<View>)>) }
 
 fn sorted([a, b]: [Pos; 2]) -> [Pos; 2] { [a.min(b), a.max(b)] }
 
@@ -262,7 +262,7 @@ impl View {
             // 빼고 나서 하므로 다시 미루면 맨 앞으로 돌려놓는다.
             let mut rest = std::mem::take(&mut self.edit.held);
             let Some(h) = rest.pop_front() else { return };
-            match h { Held::Key(e) => if !self.word_key(&e, window, cx) && !self.writing() { if let Some(d) = self.pages.clone() { self.page_key(&d, &e, cx) } } Held::Down(e) => { self.down(&e, window, cx); (self.drag, self.edit.pull) = (Drag::None, None) } Held::Text(t) => self.add(t, false, cx), Held::Esc => { let _ = self.leave_caret(cx) || self.drop_picks(cx); } Held::Cell(n) => self.pick_cell(n, cx), Held::Link => self.ask_link(window, cx) }
+            match h { Held::Do(f) => f(self, cx), Held::Key(e) => if !self.word_key(&e, window, cx) && !self.writing() { if let Some(d) = self.pages.clone() { self.page_key(&d, &e, cx) } } Held::Down(e) => { self.down(&e, window, cx); (self.drag, self.edit.pull) = (Drag::None, None) } Held::Text(t) => self.add(t, false, cx), Held::Esc => { let _ = self.leave_caret(cx) || self.drop_picks(cx); } Held::Cell(n) => self.pick_cell(n, cx), Held::Link => self.ask_link(window, cx) }
             self.edit.held.append(&mut rest);
             self.loosen(window, cx);
         }
