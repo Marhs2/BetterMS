@@ -1356,6 +1356,7 @@ fn listing(pkg: &Package, theme: &Theme, main: &str) -> Res<Listing> {
     let meta = json!({
         "type": "book",
         "sheets": sheets.iter().map(|s| &s.name).collect::<Vec<_>>(),
+        "keys": sheets.iter().map(|s| &s.path).collect::<Vec<_>>(),
         "hide": hide,
         "tint": tint,
         "active": active.unwrap_or(0),

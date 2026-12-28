@@ -220,7 +220,7 @@ pub struct Package {
     pub id: u32,
     pub size: Size,
     zip: Mutex<zip::ZipArchive<Cursor<Vec<u8>>>>,
-    /// 고친 파트. 원본보다 먼저 읽는다.
+    /// 고친 파트. 원본보다 먼저 읽는다. 비었으면 지운 파트다.
     pub parts: HashMap<String, String>,
 }
 
@@ -239,7 +239,7 @@ impl Package {
 
     pub fn read(&self, path: &str) -> Option<Vec<u8>> {
         if let Some(t) = self.parts.get(path) {
-            return Some(t.clone().into_bytes());
+            return (!t.is_empty()).then(|| t.clone().into_bytes());
         }
         let mut zip = self.zip.lock().unwrap_or_else(|e| e.into_inner());
         let mut out = Vec::new();
@@ -250,13 +250,15 @@ impl Package {
     /// 들어 있는 파트의 이름들
     pub fn list(&self) -> Vec<String> {
         let zip = self.zip.lock().unwrap_or_else(|e| e.into_inner());
-        zip.file_names().filter_map(|n| n.ok().map(|n| n.to_string())).collect()
+        let mut l: std::collections::BTreeSet<String> = zip.file_names().filter_map(|n| n.ok().map(|n| n.to_string())).collect();
+        for (k, t) in &self.parts { if t.is_empty() { l.remove(k); } else { l.insert(k.clone()); } }
+        l.into_iter().collect()
     }
 
     /// 파트의 앞 `n`바이트만 푼다.
     pub fn head(&self, path: &str, n: u64) -> Option<String> {
         if let Some(t) = self.parts.get(path) {
-            return Some(t[..t.floor_char_boundary(n as usize)].into());
+            return (!t.is_empty()).then(|| t[..t.floor_char_boundary(n as usize)].into());
         }
         let mut zip = self.zip.lock().unwrap_or_else(|e| e.into_inner());
         let mut out = Vec::new();
@@ -311,6 +313,7 @@ impl Package {
                 continue;
             }
             match left.remove(&name) {
+                Some(t) if t.is_empty() => {}
                 Some(t) => {
                     out.start_file(&name, zip::write::SimpleFileOptions::default().large_file(t.len() > 1 << 31)).map_err(fail)?;
                     std::io::Write::write_all(&mut out, t.as_bytes()).map_err(|e| e.to_string())?;
@@ -318,8 +321,11 @@ impl Package {
                 None => out.raw_copy_file(f).map_err(fail)?,
             }
         }
-        if let Some(name) = left.keys().next() {
-            return Err(format!("파일을 만들지 못했습니다: {name}이 원본에 없습니다."));
+        let mut left: Vec<_> = left.into_iter().filter(|l| !l.1.is_empty()).collect();
+        left.sort_unstable();
+        for (name, t) in left {
+            out.start_file(name, zip::write::SimpleFileOptions::default().large_file(t.len() > 1 << 31)).map_err(fail)?;
+            std::io::Write::write_all(&mut out, t.as_bytes()).map_err(|e| e.to_string())?;
         }
         Ok(out.finish().map_err(fail)?.into_inner())
     }

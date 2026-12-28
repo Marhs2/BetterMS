@@ -169,6 +169,8 @@ pub struct Meta {
     pub id: u64,
     _open: Arc<Open>,
     pub names: Vec<String>,
+    /// 시트마다 바뀌지 않는 이름. 차례와 이름이 바뀌어도 같은 시트를 찾는다.
+    pub keys: Vec<String>,
     pub tint: Vec<Option<u32>>,
     pub hide: Vec<bool>,
     pub active: usize,
@@ -345,6 +347,7 @@ fn listed(v: &Value, id: u64, open: Arc<Open>, styles: Arc<RwLock<(Vec<Look>, Ar
     Meta {
         id, _open: open, styles,
         names: list("sheets").iter().map(|s| s.as_str().unwrap_or("").into()).collect(),
+        keys: list("keys").iter().map(|s| s.as_str().unwrap_or("").into()).collect(),
         tint: list("tint").iter().map(|c| c.as_str().and_then(color)).collect(),
         hide: list("hide").iter().map(|h| h.as_u64().unwrap_or(0) > 0).collect(),
         active: v["active"].as_u64().unwrap_or(0) as usize,

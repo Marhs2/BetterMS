@@ -85,6 +85,14 @@ impl View {
         // 찾는 동안에는 떠난 시트의 결과도 목록에 남는다.
         if let Some(s) = self.sheet.clone().filter(|_| self.find.is_some()) { self.hunt.others.insert(self.tab, s); }
     }
+    /// 시트마다 적어 둔 것의 이름을 바꾼다. 사라진 시트의 것은 버린다.
+    pub(super) fn recall_names(&mut self, to: &dyn Fn(&String) -> Option<String>) {
+        let b = &mut self.book;
+        b.left = std::mem::take(&mut b.left).into_iter().filter_map(|(n, x)| Some((to(&n)?, x))).collect();
+        b.mine = std::mem::take(&mut b.mine).into_iter().filter_map(|(n, x)| Some((to(&n)?, x))).collect();
+        b.name = to(&b.name).unwrap_or_default();
+    }
+    pub(super) fn forget(&mut self) { self.book.first = None; self.edit.moved.clear() }
     pub(super) fn stash(&mut self) {
         let b = &mut self.book;
         if let (Some(s), Some(f)) = (&self.sheet, &b.first) {
@@ -185,7 +193,33 @@ impl View {
         let said = self.change(cx, |s| { let i = s.table(r, c, one)?; let at = s.tables[i].at; f(s, i, c.clamp(at[1], at[3])) });
         if let Some(t) = said.filter(|t| !t.is_empty()) { cx.emit(note("sheet", t)) }
     }
-    fn sort(&mut self, down: bool, cx: &mut Context<Self>) { self.on_table(cx, |s, i, c| s.sort(i, c, down)) }
+    /// 고른 열로 정렬한다. 고칠 수 있는 시트는 행을 실제로 옮겨 파일에도 남고, 아니면 보이는 차례만 바꾼다.
+    fn sort(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_edit() { return self.on_table(cx, |s, i, c| s.sort(i, c, down)) }
+        let (Some(s), Some((r, c, one))) = (self.sheet.as_ref(), self.spot()) else { return };
+        let mut s = (**s).clone();
+        match s.table(r, c, one) { Ok(i) => { let at = s.tables[i].at; self.sort_rows(s, i, c.clamp(at[1], at[3]), down, window, cx) } Err(e) => cx.emit(note("sheet", e)) }
+    }
+    fn sort_rows(&mut self, s: Sheet, t: usize, c: u32, down: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit(window, cx);
+        // 방금 고친 값까지 보고 차례를 정한다.
+        if !self.settled() { return self.later(cx, move |s, w, cx| if let Some(n) = s.sheet.as_ref().map(|s| (**s).clone()) { if n.tables.len() > t { s.sort_rows(n, t, c, down, w, cx) } else { s.sort(down, w, cx) } }) }
+        let said = format!("{} {}으로 정렬했습니다", s.name(t, c), if down { "내림차순" } else { "오름차순" });
+        let rows = match s.order(t, c, down) { Ok(r) => r, Err(e) => return cx.emit(note("sheet", e)) };
+        if rows.is_sorted() { self.unsort(s.tables[t].at, cx); return cx.emit(note("sheet", said)) }
+        let at = s.tables[t].at;
+        self.flush(window, cx);
+        self.put(serde_json::json!({ "sheet": self.tab, "sort": { "at": [at[0] + 1, at[1], at[2], at[3]], "rows": rows }, "said": said, "by": [c, down] }), None, false, window, cx);
+    }
+    /// 행을 실제로 옮겼으니 보이는 차례만 바꾼 것은 푼다.
+    pub(super) fn unsort(&mut self, at: [u32; 4], cx: &mut Context<Self>) {
+        let hit = |t: &sheet::Table| t.sort.is_some() && t.at[0] < at[2] && t.at[2] > at[0];
+        if self.sheet.as_ref().is_some_and(|s| s.tables.iter().any(hit)) { self.change(cx, |s| { for t in &mut s.tables { if hit(t) { t.sort = None } } s.arrange(); Ok(()) }); }
+    }
+    /// 파일에서는 옮길 수 없는 표라 보이는 차례만 바꾼다.
+    pub(super) fn sort_shown(&mut self, r: u32, c: u32, down: bool, why: String, cx: &mut Context<Self>) {
+        if let Some(m) = self.change(cx, |s| { let i = s.table(r, c, false)?; if s.tables[i].sort == Some((c, down)) { return Ok(String::new()) } s.sort(i, c, down) }) { cx.emit(note("sheet", format!("{m}. 보이는 차례만 바꿨습니다: {why}").trim_start_matches(". ").to_string())) }
+    }
     fn switch(&mut self, cx: &mut Context<Self>) {
         let n = self.sheet.as_ref().map_or(0, |s| s.tables.len());
         self.on_table(cx, |s, i, _| {
@@ -281,7 +315,7 @@ impl View {
         let tick = |on: bool| div().flex().flex_none().items_center().justify_center().size(px(16.0)).rounded(px(4.0)).border_1().border_color(rgba(if on { t.accent } else { t.line })).when(on, |d| d.bg(rgba(t.accent)).child(crate::icon::line("check", 0xffffffff, 12.0)));
         let line = || div().h(px(1.0)).my(px(6.0)).bg(rgba(t.line));
         let input = |f: &Entity<Field>, hint: String, cx: &gpui::App| div().relative().flex_1().min_w_0().h(px(30.0)).px(px(9.0)).py(px(4.0)).rounded(px(7.0)).border_1().border_color(rgba(t.line)).children(f.read(cx).text.is_empty().then(|| div().absolute().left(px(9.0)).right(px(4.0)).top(px(4.0)).truncate().text_color(rgba(t.ink2)).child(hint))).child(f.clone());
-        let sort = |i: usize, cx: &mut Context<Self>| { let on = self.sheet.as_ref().is_some_and(|s| s.tables[p.t].sort == Some((p.c, i == 1))); self.button(("way", i), p.ways[i]).flex_1().border_1().border_color(rgba(t.line)).when(on, |d| d.bg(rgba(t.pick)).text_color(rgba(t.mark))).on_click(cx.listener(move |s, _, _, cx| { let Some((t, c)) = s.book.pop.as_ref().map(|p| (p.t, p.c)) else { return }; if let Some(m) = s.change(cx, |s| s.sort(t, c, i == 1)) { cx.emit(note("sheet", m)) } })) };
+        let sort = |i: usize, cx: &mut Context<Self>| { let on = self.sheet.as_ref().is_some_and(|s| s.tables[p.t].sort == Some((p.c, i == 1))); self.button(("way", i), p.ways[i]).flex_1().border_1().border_color(rgba(t.line)).when(on, |d| d.bg(rgba(t.pick)).text_color(rgba(t.mark))).on_click(cx.listener(move |s, _, w, cx| { let Some((t, c)) = s.book.pop.as_ref().map(|p| (p.t, p.c)) else { return }; if s.can_edit() { let Some(n) = s.sheet.as_ref().map(|s| (**s).clone()) else { return }; s.shut_filter(w, cx); return s.sort_rows(n, t, c, i == 1, w, cx) } if let Some(m) = s.change(cx, |s| s.sort(t, c, i == 1)) { cx.emit(note("sheet", m)) } })) };
         let ops = std::iter::once((None, "조건 없음")).chain(Op::ALL.iter().map(|o| (Some(o.0), o.1))).enumerate().map(|(i, (o, name))| self.button(("op", i), name).h(px(25.0)).px(px(8.0)).text_size(px(12.5)).when(p.op == o, |d| d.bg(rgba(t.pick)).text_color(rgba(t.mark)).font_weight(FontWeight::SEMIBOLD)).on_click(cx.listener(move |s, _, w, cx| {
             if let Some(p) = &mut s.book.pop { p.op = o; if o.is_some() { p.a.read(cx).focus.clone().focus(w, cx) } }
             s.sift(cx);
@@ -654,8 +688,8 @@ impl View {
         let mut l = vec![
             Cmd::new("링크 열기", "", act(me, move |s, w, cx| if let Some(l) = &link { s.follow(l, w, cx) })).off(self.link_at(self.sel[0], self.sel[1]).is_none()),
             Cmd::new("머리글과 함께 복사", "Ctrl+Shift+C", act(me, |s, _, cx| s.copy_cells(true, cx))),
-            Cmd::new("오름차순 정렬", "", act(me, |s, _, cx| s.sort(false, cx))),
-            Cmd::new("내림차순 정렬", "", act(me, |s, _, cx| s.sort(true, cx))),
+            Cmd::new("오름차순 정렬", "", act(me, |s, w, cx| s.sort(false, w, cx))),
+            Cmd::new("내림차순 정렬", "", act(me, |s, w, cx| s.sort(true, w, cx))),
             Cmd::new("머리글에 필터 단추", "Ctrl+Shift+L", act(me, |s, _, cx| s.switch(cx))).on(self.spot().is_some_and(|(r, c, _)| s.table_at(r, c).is_some())),
             Cmd::new("이 열 정렬과 필터", "Alt+Down", act(me, |s, w, cx| s.filter_here(w, cx))),
             Cmd::new("이 값만 보기", "", act(me, |s, _, cx| s.only(cx))),

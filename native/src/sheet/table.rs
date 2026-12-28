@@ -387,12 +387,23 @@ impl Sheet {
         let t = self.val(r, c).map_or(String::new(), |v| v.text.split_whitespace().collect::<Vec<_>>().join(" "));
         if t.is_empty() { format!("{}열", col_name(c)) } else { t }
     }
-    /// 같은 정렬을 다시 하면 푼다.
-    pub fn sort(&mut self, t: usize, c: u32, down: bool) -> Result<String, String> {
+    /// 정렬할 수 있는지 보고, 보이는 자료 행을 새 차례로 적는다. 숨은 행은 엑셀처럼 제자리에 둔다.
+    pub fn order(&self, t: usize, c: u32, down: bool) -> Result<Vec<u32>, String> {
+        self.sortable(t)?;
+        let gone: Vec<bool> = (0..=self.tables[t].at[2]).map(|r| self.shown(r).is_none()).collect();
+        Ok(self.sorted(&self.tables[t], (c, down), &gone))
+    }
+    fn sortable(&self, t: usize) -> Result<(), String> {
         let [a, _, e, _] = self.tables[t].at;
         if let Some(m) = self.joined.0.iter().find(|m| m[2] > m[0] && m[0] <= e && m[2] > a) {
             return Err(format!("{}{}:{}{} 칸이 여러 행에 걸쳐 병합되어 있어 정렬할 수 없습니다", col_name(m[1]), m[0] + 1, col_name(m[3]), m[2] + 1));
         }
+        Ok(())
+    }
+    /// 보이는 차례만 바꾼다. 같은 정렬을 다시 하면 푼다.
+    pub fn sort(&mut self, t: usize, c: u32, down: bool) -> Result<String, String> {
+        self.sortable(t)?;
+        let [a, _, e, _] = self.tables[t].at;
         // 행을 통째로 옮기므로 같은 행을 쓰는 다른 표의 정렬은 푼다.
         for (i, x) in self.tables.iter_mut().enumerate() { if i != t && x.at[0] < e && x.at[2] > a { x.sort = None } }
         let new = Some((c, down)).filter(|s| self.tables[t].sort != Some(*s));

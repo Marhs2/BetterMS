@@ -7,6 +7,7 @@ mod notes;
 mod player;
 mod read;
 pub mod show;
+mod tabs;
 mod tools;
 
 use crate::cmd::{act, ctrl, keys, Cmd, Note, MAC};
@@ -867,6 +868,8 @@ impl View {
     /// 찾기 칸에서 올라오는 키. 나머지는 명령 목록이 받는다.
     fn key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         match e.keystroke.key.as_str() {
+            "enter" if self.edit.tag.is_some() => self.name_tab(true, window, cx),
+            "escape" if self.edit.tag.is_some() => self.untag(window, cx),
             "enter" if self.enter(window, cx) => {}
             "enter" if self.find.is_some() => self.go_hit(if e.keystroke.modifiers.shift { -1 } else { 1 }, cx),
             "enter" => match self.fail.as_ref().map(|f| f.lock.is_some()) { Some(true) => self.unlock(window, cx), Some(false) => self.open(window, cx), None => return },
@@ -1049,12 +1052,16 @@ impl View {
         let (t, m, left) = (self.theme(), self.meta.clone().unwrap_or_default(), self.read_buttons(cx));
         let tabs = (0..m.names.len()).filter(|i| m.hide.get(*i) != Some(&true) || *i == self.tab).map(|i| {
             let on = i == self.tab;
+            if let Some(d) = self.tag_box(i, cx) { return d.into_any_element() }
             self.button(("tab", i), m.names[i].clone()).relative().px(px(14.0)).when(on, |d| d.bg(rgba(t.pick)).text_color(rgba(t.mark)).font_weight(FontWeight::SEMIBOLD))
                 .children(m.tint.get(i).copied().flatten().map(|c| div().absolute().left(px(12.0)).right(px(12.0)).bottom(px(1.0)).h(px(3.0)).rounded(px(2.0)).bg(rgba(c))))
-                .on_click(cx.listener(move |s, _, w, cx| s.go_tab(i, w, cx)))
-        });
+                .on_click(cx.listener(move |s, e: &gpui::ClickEvent, w, cx| if e.click_count() == 2 { s.rename(i, w, cx) } else { s.go_tab(i, w, cx) }))
+                .on_mouse_down(MouseButton::Right, cx.listener(move |s, e: &MouseDownEvent, w, cx| { cx.stop_propagation(); s.go_tab(i, w, cx); let l = s.tab_commands(&cx.entity()); if !l.is_empty() { cx.emit(Say::List(e.position, l)) } }))
+                .into_any_element()
+        }).collect::<Vec<_>>();
+        let more = self.is_sheets().then(|| self.button("add-tab", "").aria_label("새 시트").child(crate::icon::line("plus", t.ink2, 14.0)).on_click(cx.listener(|s, _, w, cx| s.add_tab(w, cx))));
         div().flex().flex_none().items_center().h(px(40.0)).px(px(6.0)).bg(rgba(t.surface)).border_t_1().border_color(rgba(t.line)).children(left)
-            .child(div().id("tabs").flex().flex_1().min_w_0().overflow_x_scroll().children(tabs))
+            .child(div().id("tabs").flex().flex_1().min_w_0().overflow_x_scroll().children(tabs).children(more))
             .child(div().flex_none().px(px(12.0)).text_size(px(13.0)).text_color(rgba(if self.dark { 0xff9d92ff } else { 0xb3261eff })).children(self.sheet.as_ref().map(|s| s.cut.clone())))
             .child(div().flex_none().px(px(12.0)).text_size(px(13.0)).text_color(rgba(t.ink2)).children(self.pages.as_ref().map(|d| self.page_no(d))))
             .child(div().flex().flex_none().items_center().children(self.chips()).children(self.sums(cx)))

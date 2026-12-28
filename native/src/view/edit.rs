@@ -70,6 +70,10 @@ pub struct Edit {
     warned: bool,
     /// 저장하지 않은 동안 다른 프로그램이 파일을 바꾼 때
     pub clash: Option<(u64, u64)>,
+    /// 밀린 일과 셈이 다 끝나면 할 일
+    later: Option<Act>,
+    /// 이름을 고치고 있는 시트의 `key`와 입력칸
+    pub(super) tag: Option<(String, Entity<Field>)>,
     /// 색 고르는 판
     pub(super) dye: Option<tools::Dye>,
 }
@@ -78,7 +82,7 @@ impl Edit {
     pub(super) fn new(focus: &FocusHandle, cx: &mut Context<View>) -> Edit {
         let pen = cx.new(|cx| { let mut f = Field::new(cx); (f.focus, f.guest, f.quiet) = (focus.clone(), true, true); f });
         let watch = cx.observe(&pen, |s: &mut View, _, cx| s.penned(cx));
-        Edit { pen, _watch: watch, at: None, jobs: VecDeque::new(), task: Task::ready(()), busy: false, left: 0, real: false, steps: [0; 2], clip: None, early: vec![], stale: false, turn: 0, moving: false, moved: vec![], land: None, warned: false, clash: None, dye: None }
+        Edit { pen, _watch: watch, at: None, jobs: VecDeque::new(), task: Task::ready(()), busy: false, left: 0, real: false, steps: [0; 2], clip: None, early: vec![], stale: false, turn: 0, moving: false, moved: vec![], land: None, warned: false, clash: None, later: None, tag: None, dye: None }
     }
 }
 
@@ -139,7 +143,9 @@ impl View {
     }
     pub fn editing(&self) -> bool { self.edit.at.is_some() }
     /// 이 시트의 칸을 고칠 수 있는지
-    pub fn can_edit(&self) -> bool { self.sheet.as_ref().is_some_and(|s| s.csv.is_none()) && !self.edit.moving }
+    pub fn can_edit(&self) -> bool { self.is_sheets() && !self.edit.moving }
+    /// 고칠 수 있는 통합 문서인지. 다른 시트를 읽어 오는 동안에도 참이라 탭의 단추와 메뉴가 깜빡이지 않는다.
+    pub fn is_sheets(&self) -> bool { self.sheet.as_ref().is_some_and(|s| s.csv.is_none()) }
     /// 저장하지 않은 것이 있는지
     pub fn unsaved(&self, cx: &gpui::App) -> bool { self.edit.real || self.edit.left > 0 || self.edit.at.as_ref().is_some_and(|a| a.was != self.edit.pen.read(cx).text) }
     pub fn edit_clash(&self) -> Option<(u64, u64)> { self.edit.clash }
@@ -240,10 +246,20 @@ impl View {
 
     pub(super) fn edit_aimed(&self) -> Option<[u32; 2]> { self.edit.at.as_ref()?.aim.as_ref().map(|a| a.2) }
 
+    /// 시트의 차례가 바뀌었다. `to`: 옛 차례 → 새 차례
+    pub(super) fn edit_moved(&mut self, to: &dyn Fn(usize) -> Option<usize>, cx: &mut Context<Self>) {
+        self.edit.early.retain_mut(|(o, _)| to(o.0).map(|i| o.0 = i).is_some());
+        self.edit.clip = self.edit.clip.take().and_then(|c| Some(Clip { tab: to(c.tab)?, ..c }));
+        if let Some(a) = &mut self.edit.at { match to(a.tab) { Some(i) => a.tab = i, None => self.cancel(cx) } }
+    }
+
     // ── 여러 칸 ──
 
     pub(super) fn put(&mut self, mut body: Value, one: Option<One>, land: bool, window: &mut Window, cx: &mut Context<Self>) {
         body["now"] = json!(now());
+        // 앞의 일이 시트의 차례를 바꿔도 제 시트에 하게 한다.
+        let keys = self.meta.as_ref().map_or(&[][..], |m| &m.keys);
+        for b in [None, Some("copy")] { let b = if let Some(k) = b { let c = &mut body[k]; if !c.is_object() { continue } c } else { &mut body }; if let Some(k) = b["sheet"].as_u64().and_then(|i| keys.get(i as usize)) { b["key"] = json!(k) } }
         self.edit.left += 1;
         self.pin_tab(cx);
         if !body["copy"].is_object() { self.edit.clip = None }
@@ -252,6 +268,9 @@ impl View {
         self.work(window, cx);
         cx.notify();
     }
+    /// 화면의 시트가 엔진의 것과 같은지
+    pub(super) fn settled(&self) -> bool { self.edit.left == 0 && !self.edit.stale && self.edit.jobs.is_empty() && !self.edit.busy }
+    pub(super) fn later(&mut self, cx: &mut Context<Self>, f: impl Fn(&mut View, &mut Window, &mut Context<View>) + 'static) { self.edit.later = Some(act(&cx.entity(), f)) }
     fn wipe(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(s), n) = (self.sheet.clone().filter(|_| self.can_edit()), self.norm()) else { return };
         if self.edit.left == 0 && s.filled(n).next().is_none() { return }
@@ -408,7 +427,10 @@ impl View {
                     s.edit.busy = go;
                     s.meta.clone().filter(|_| go).map(|m| (m, s.tab, s.edit.turn, s.book.read.clone(), Maker::new(cx.text_system().clone())))
                 }) else { return };
-                let Some((m, tab, turn, csv, maker)) = want else { return };
+                let Some((m, tab, turn, csv, maker)) = want else {
+                    let _ = me.update_in(cx, |s, w, cx| if let Some(f) = s.edit.later.take() { w.defer(cx, move |w, cx| f(w, cx)) });
+                    return;
+                };
                 let new = cx.background_spawn(async move { let mut s = Sheet::load(&m, tab, &csv)?; s.draw(maker); Ok::<_, String>(s) }).await;
                 let _ = me.update_in(cx, |s, w, cx| {
                     if s.tab != tab || s.edit.moving { return }
@@ -421,6 +443,7 @@ impl View {
 
     fn did(&mut self, j: Job, r: Result<Value, String>, window: &mut Window, cx: &mut Context<Self>) {
         let me = cx.entity();
+        let mut other = false;
         if !matches!(j, Job::Save { .. }) { self.edit.left = self.edit.left.saturating_sub(1) }
         if let (Ok(v), false) = (&r, matches!(j, Job::Save { .. })) {
             self.edit.real = v["dirty"] == true;
@@ -430,14 +453,16 @@ impl View {
             // 떠나 있는 시트의 셈도 바뀌었을 수 있다.
             self.hunt.others.clear();
             if let Ok(m) = serde_json::from_value(v["moved"].clone()) { self.shift(v["sheet"].as_u64().unwrap_or(0) as usize, m) }
-            if let (Some(m), true) = (&self.meta, v["book"].is_object()) { self.meta = Some(Arc::new(m.relist(&v["book"]))) }
+            if v["book"].is_object() { other = self.relist(&v["book"], window, cx) }
         }
         if let Job::Put { one: Some(o), .. } = &j {
             let i = self.edit.early.iter().position(|(e, done)| !done && e == o);
             match (i, r.is_ok()) { (Some(i), true) => self.edit.early[i].1 = true, (Some(i), false) => { self.edit.early.remove(i); } _ => {} }
         }
         match (j, r) {
-            (Job::Put { land, .. }, Ok(v)) => {
+            (Job::Put { land, body, .. }, Ok(v)) => {
+                if body["sort"].is_object() { if let Ok(at) = serde_json::from_value(body["sort"]["at"].clone()) { self.unsort(at, cx) } }
+                if let Some(t) = body["said"].as_str() { cx.emit(note(t)) }
                 if land && v["sheet"] == self.tab { self.edit.land = serde_json::from_value(v["at"].clone()).ok() }
                 if let Some(n) = v["loop"].as_str() { cx.emit(note(format!("수식이 자기 자신을 가리켜 계산할 수 없습니다: {n}"))) }
                 else if let Some(n) = v["left"][0].as_u64().filter(|_| !std::mem::replace(&mut self.edit.warned, true)) { cx.emit(note(format!("수식 {n}개는 계산하지 못해 저장된 값을 그대로 둡니다: {}", v["left"][1].as_str().unwrap_or("")))) }
@@ -445,6 +470,7 @@ impl View {
             (Job::Turn(_), Ok(v)) => {
                 self.edit.clip = None;
                 let (tab, at) = (v["sheet"].as_u64().unwrap_or(0) as usize, serde_json::from_value::<[u32; 4]>(v["at"].clone()).unwrap_or_default());
+                if other { return cx.notify() }
                 if tab != self.tab && self.edit.at.is_none() { self.book.goto = Some((at[0], at[1])); self.go_tab(tab, window, cx) } else if tab == self.tab { self.edit.land = Some(at) }
             }
             (Job::Save { path, then, .. }, Ok(v)) if v["changed"] == true => {
@@ -464,6 +490,10 @@ impl View {
             }
             (Job::Save { then, .. }, Err(e)) => cx.emit(Say::Note(Note::new("edit", e).act("다른 이름으로 저장", act(&me, move |s, w, cx| s.save_as(then.clone(), w, cx))))),
             (Job::Put { body, .. }, Err(_)) if body["size"].is_object() => self.unsized_(body["sheet"].as_u64().unwrap_or(0) as usize, &body["size"]),
+            (Job::Put { body, .. }, Err(e)) if body["sort"].is_object() => {
+                let n = |v: &Value| v.as_u64().unwrap_or(0) as u32;
+                if body["key"].as_str() == self.meta.as_ref().and_then(|m| m.keys.get(self.tab)).map(String::as_str) { self.sort_shown(n(&body["sort"]["at"][0]), n(&body["by"][0]), body["by"][1] == true, e, cx) }
+            }
             (Job::Put { one, .. }, Err(e)) => {
                 // 넣지 못한 것이 있으면 저장하고 닫는 일도 멈춘다.
                 self.edit.jobs.retain(|j| !matches!(j, Job::Save { .. }));
@@ -586,7 +616,7 @@ impl View {
             Cmd::new("오른쪽에 열 넣기", "", act(me, |s, w, cx| s.insert(1, true, w, cx))).off(all[1]),
             Cmd::new("행 삭제", "", act(me, |s, w, cx| s.remove(0, w, cx))).off(all[0]),
             Cmd::new("열 삭제", "", act(me, |s, w, cx| s.remove(1, w, cx))).off(all[1]),
-        ].into_iter().map(|c| c.of("고치기").own()).collect();
+        ].into_iter().chain(self.tab_commands(me)).map(|c| c.of("고치기").own()).collect();
         l.extend(self.look_commands(me));
         l.push(Cmd::new("저장", "Ctrl+S", act(me, |s, w, cx| s.save(None, w, cx))).of("파일"));
         l.push(Cmd::new("다른 이름으로 저장", "Ctrl+Shift+S", act(me, |s, w, cx| s.save_as(None, w, cx))).of("파일"));
@@ -706,6 +736,74 @@ mod tests {
         assert_eq!([5, 6, 7].map(|r| text(&v, cx, r, 1)), [a, b, c]);
         std::fs::remove_dir_all(Path::new(&path).parent().unwrap()).unwrap();
     }
+    fn run(v: &Entity<View>, cx: &mut VisualTestContext, n: &'static str) {
+        cx.run_until_parked();
+        v.update_in(cx, |s, w, cx| { let me = cx.entity(); let c = s.book_commands(&me).into_iter().find(|c| c.name == n).unwrap(); assert!(!c.off, "{n}"); let f = c.run.unwrap(); w.defer(cx, move |w, cx| f(w, cx)) });
+        cx.run_until_parked();
+    }
+    fn names(v: &Entity<View>, cx: &mut VisualTestContext) -> (Vec<String>, usize) { cx.run_until_parked(); v.read_with(cx, |v, _| (v.meta.as_ref().unwrap().names.clone(), v.tab)) }
+
+    #[gpui::test]
+    fn sorts_the_file_itself(cx: &mut TestAppContext) {
+        let (v, path, cx) = open("sort", cx);
+        let col = |v: &Entity<View>, cx: &mut VisualTestContext, c: u32| (1..5).map(|r| text(v, cx, r, c)).collect::<Vec<_>>();
+        let was = [0, 1].map(|c| col(&v, cx, c));
+        at(&v, cx, 2, 1);
+        // 방금 적은 값까지 보고 정렬한다.
+        cx.simulate_input("1");
+        run(&v, cx, "오름차순 정렬");
+        let now = [0, 1].map(|c| col(&v, cx, c));
+        assert_eq!((now[1][0].as_str(), &now[0][0]), ("1", &was[0][1]));
+        v.read_with(cx, |v, cx| { let s = v.sheet.as_ref().unwrap(); assert!(v.unsaved(cx) && s.tables.iter().all(|t| t.sort.is_none()) && (0..5).all(|r| s.file(r) == r)) });
+        for _ in 0..2 { keys(cx, "ctrl-z") }
+        assert_eq!([0, 1].map(|c| col(&v, cx, c)), was);
+        v.read_with(cx, |v, _| assert_eq!(v.edit.steps, [0, 2]));
+        std::fs::remove_dir_all(Path::new(&path).parent().unwrap()).unwrap();
+    }
+
+    #[gpui::test]
+    fn adds_names_moves_and_removes_sheets(cx: &mut TestAppContext) {
+        let (v, path, cx) = open("tabs", cx);
+        let (first, _) = names(&v, cx);
+        let n = first.len();
+        let kept = text(&v, cx, 1, 1);
+        v.update(cx, |v, cx| v.select(3, 2, false, cx));
+        run(&v, cx, "새 시트");
+        assert_eq!(names(&v, cx).1, 2);
+        // 새 시트에 적고, 이름을 바꾸고, 앞으로 옮긴다.
+        at(&v, cx, 0, 0);
+        cx.simulate_input("=1+2");
+        cx.simulate_keystrokes("enter");
+        run(&v, cx, "시트 이름 바꾸기");
+        cx.simulate_input("합계");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(names(&v, cx).0[2], "합계");
+        run(&v, cx, "시트를 왼쪽으로");
+        let (l, i) = names(&v, cx);
+        assert_eq!((l[1].as_str(), l[2] == first[1], i), ("합계", true, 1));
+        v.read_with(cx, |v, _| assert_eq!(v.sheet.as_ref().unwrap().at(0, 0).unwrap().text, "3"));
+        // 쓸 수 없는 이름이면 입력칸이 남는다.
+        run(&v, cx, "시트 이름 바꾸기");
+        cx.simulate_input("a/b");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        v.read_with(cx, |v, _| assert!(v.edit.tag.is_some()));
+        cx.simulate_keystrokes("escape");
+        // 옆 시트에는 고른 자리가 그대로 있다.
+        v.update_in(cx, |v, w, cx| v.go_tab(2, w, cx));
+        assert_eq!(text(&v, cx, 1, 1), kept);
+        v.read_with(cx, |v, _| assert_eq!(v.sel, [3, 2, 3, 2]));
+        run(&v, cx, "시트 삭제");
+        assert_eq!(names(&v, cx).0.len(), n);
+        v.read_with(cx, |v, _| assert!(v.sheet.is_some() && v.tab < n));
+        keys(cx, "ctrl-z");
+        assert_eq!((names(&v, cx).0.len(), names(&v, cx).1, text(&v, cx, 1, 1)), (n + 1, 2, kept));
+        for _ in 0..4 { keys(cx, "ctrl-z"); cx.run_until_parked() }
+        assert_eq!(names(&v, cx).0, first);
+        v.read_with(cx, |v, cx| assert!(!v.unsaved(cx)));
+        std::fs::remove_dir_all(Path::new(&path).parent().unwrap()).unwrap();
+    }
+
     #[gpui::test]
     fn dresses_and_keeps_sizes(cx: &mut TestAppContext) {
         let (v, path, cx) = open("look", cx);

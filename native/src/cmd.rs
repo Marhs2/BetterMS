@@ -31,7 +31,8 @@ impl Cmd {
     pub fn off(self, off: bool) -> Cmd { Cmd { off, ..self } }
     pub fn own(self) -> Cmd { Cmd { own: true, ..self } }
     pub fn of(self, group: &'static str) -> Cmd { Cmd { group, ..self } }
-    pub fn takes(&self, combo: &str) -> bool { self.key.split(' ').any(|k| k.eq_ignore_ascii_case(combo)) }
+    /// 입력기는 이름이 빈 키를 보내기도 한다. 단축키가 없는 일이 그것을 받으면 안 된다.
+    pub fn takes(&self, combo: &str) -> bool { !combo.is_empty() && self.key.split(' ').any(|k| k.eq_ignore_ascii_case(combo)) }
 }
 
 /// 화면이 사라졌으면 아무 일도 하지 않는 일
@@ -72,6 +73,7 @@ impl Note {
 #[cfg(test)]
 #[test]
 fn keys_follow_the_machine() {
+    assert!(!Cmd::new("", "", Rc::new(|_, _| {})).takes("") && Cmd::new("", "F2 Ctrl+D", Rc::new(|_, _| {})).takes("ctrl+d"));
     fn press(s: &'static str) -> String { combo(&Keystroke::parse(s).unwrap()) }
     let (main, tab) = if MAC { ("cmd-shift-t", "⌃") } else { ("ctrl-shift-t", "Ctrl") };
     assert_eq!((press(main).as_str(), press("ctrl-tab").as_str()), ("Ctrl+Shift+t", "Ctrl+tab"));

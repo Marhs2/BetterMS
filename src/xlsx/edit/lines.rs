@@ -13,9 +13,19 @@ pub(super) struct Move {
     del: bool,
     /// 뺄 묶음마다 (첫 줄, 끝 줄 다음, 그 앞에서 뺀 수). 차례대로 있고 겹치지 않는다.
     cut: Vec<(u32, u32, u32)>,
+    /// 줄이 아니라 시트의 이름을 바꾸거나 시트를 없앤 것
+    sheet: Option<Other>,
+}
+/// 시트에 생긴 일
+#[derive(Clone)]
+pub(super) enum Other {
+    Named(String),
+    /// 앞과 뒤의 시트. 여러 시트에 걸친 자리(`1월:3월!A1`)의 끝이 사라지면 이웃으로 줄어든다.
+    Gone(Option<String>, Option<String>),
 }
 
 impl Move {
+    pub(super) fn sheet(to: Other) -> Move { Move { axis: 0, at: MAX_ROW, n: 0, del: matches!(to, Other::Gone(..)), cut: vec![], sheet: Some(to) } }
     /// `runs`: [첫 줄, 줄 수]들. 넣는 것은 한 곳뿐이다.
     fn new(axis: usize, del: bool, mut runs: Vec<[u32; 2]>) -> Option<Move> {
         runs.sort_unstable();
@@ -28,7 +38,7 @@ impl Move {
             gone += n;
         }
         let [at, n] = *runs.first()?;
-        (del || runs.len() == 1 && n <= 10_000).then_some(Move { axis, at, n, del, cut })
+        (del || runs.len() == 1 && n <= 10_000).then_some(Move { axis, at, n, del, cut, sheet: None })
     }
     fn max(&self) -> u32 {
         [MAX_ROW, MAX_COL][self.axis]
@@ -110,6 +120,11 @@ fn refs_felt(f: &str, home: bool, sheet: &str, mv: &Move) -> (Option<String>, bo
         if r.is_empty() { c } else { format!("{c}{}{}", cash(r), k.0 + 1) }
     };
     let word = |c: char| c.is_alphanumeric() || "$_.\\?:".contains(c);
+    // 시트 이름 뒤에 적은 자리(`held`)는 `시트!A1:시트!B2`나 `시트!A1:INDEX(…)`의 앞쪽에서 끝난다.
+    let reach = |s: &str, held: bool| {
+        let n = s.find(|c| !word(c)).unwrap_or(s.len());
+        if held && s[n..].starts_with(['!', '(']) { s[..n].rfind(':').map_or(n, |i| i + 1) } else { n }
+    };
     let (mut o, mut rest, mut hit, mut felt) = (String::with_capacity(f.len() + 8), f, false, false);
     // 앞에 적힌 시트가 그 시트인지
     let mut on: Option<bool> = None;
@@ -132,13 +147,42 @@ fn refs_felt(f: &str, home: bool, sheet: &str, mv: &Move) -> (Option<String>, bo
                 });
                 end.map_or(rest.len(), |n| n + 1)
             }
-            c if word(c) => rest.find(|c| !word(c)).unwrap_or(rest.len()),
+            c if word(c) => reach(rest, on.is_some()),
             c => c.len_utf8(),
         };
         let (run, next) = rest.split_at(n);
         rest = next;
         if next.starts_with('!') && (c == '\'' || word(c)) {
             let named = if c == '\'' { run[1..run.len() - 1].replace("''", "'") } else { run.into() };
+            if let Some(to) = mv.sheet.as_ref().filter(|_| !o.ends_with(']')) {
+                let same = |n: &str| n.to_lowercase() == sheet.to_lowercase();
+                let ends: Vec<&str> = named.split(':').collect();
+                if ends.iter().any(|n| same(n)) {
+                    hit = true;
+                    let l: Option<Vec<String>> = ends.iter().enumerate().map(|(k, n)| match to {
+                        _ if !same(n) => Some(n.to_string()),
+                        Other::Named(new) => Some(new.clone()),
+                        Other::Gone(..) if ends.iter().all(|n| same(n)) => None,
+                        Other::Gone(prev, after) => if k == 0 { after.clone() } else { prev.clone() },
+                    }).collect();
+                    felt |= mv.del;
+                    rest = &next[1..];
+                    let Some(mut l) = l else {
+                        o += "#REF!";
+                        let n = if rest.starts_with("#REF!") { 5 } else { reach(rest, true) };
+                        if rest[..n].ends_with(':') { o.push(':') }
+                        rest = &rest[n..];
+                        continue;
+                    };
+                    l.dedup();
+                    // 칸 이름처럼 보이거나 기호가 든 이름은 따옴표로 감싼다.
+                    let bare = |n: &String| n.chars().all(|c| c.is_alphanumeric() || c == '_') && !n.starts_with(|c: char| c.is_ascii_digit()) && parse_ref(n).is_none() && !n.trim_start_matches(['r', 'R', 'c', 'C']).chars().all(|c| "0123456789cC".contains(c));
+                    o += &if l.iter().all(bare) { l.join(":") } else { format!("'{}'", l.join(":").replace('\'', "''")) };
+                    o.push('!');
+                    on = Some(false);
+                    continue;
+                }
+            }
             // 다른 파일의 시트(`[1]시트!A1`)는 그대로 둔다.
             on = Some(!o.ends_with(']') && named.to_lowercase() == sheet.to_lowercase());
             o += run;
@@ -205,7 +249,7 @@ fn refs_felt(f: &str, home: bool, sheet: &str, mv: &Move) -> (Option<String>, bo
 }
 
 /// `name` 요소마다 `f`가 준 것으로 바꾼다. None이면 뺀다.
-fn each(text: &str, name: &str, f: &mut dyn FnMut(&str) -> Option<String>) -> String {
+pub(super) fn each(text: &str, name: &str, f: &mut dyn FnMut(&str) -> Option<String>) -> String {
     let (open, end) = (format!("<{name}"), format!("</{name}>"));
     let (mut o, mut done, mut i) = (String::new(), 0, 0);
     while let Some(at) = text[i..].find(&open).map(|n| i + n) {
@@ -221,7 +265,7 @@ fn each(text: &str, name: &str, f: &mut dyn FnMut(&str) -> Option<String>) -> St
 }
 
 /// 글에 쓰인 요소의 이름들. 앞에 붙는 것(`c:`, `ns0:`)은 프로그램마다 다르다.
-fn named(text: &str, local: &str) -> BTreeSet<String> {
+pub(super) fn named(text: &str, local: &str) -> BTreeSet<String> {
     text.match_indices(local).filter_map(|(i, _)| {
         let from = text[..i].rfind('<')? + 1;
         let end = matches!(text.as_bytes().get(i + local.len()), Some(b' ' | b'>' | b'/' | b'\n' | b'\r' | b'\t'));
@@ -231,14 +275,14 @@ fn named(text: &str, local: &str) -> BTreeSet<String> {
 }
 
 /// 여는 태그의 속성 하나를 바꾼다. `f`가 None이면 요소를 뺀다.
-fn reattr(el: &str, key: &str, f: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+pub(super) fn reattr(el: &str, key: &str, f: &dyn Fn(&str) -> Option<String>) -> Option<String> {
     let t = tag(el, 0)?;
     let Some(old) = attr(t.attrs, key) else { return Some(el.into()) };
     Some([&with_attr(&el[..t.end], key, &f(old)?), &el[t.end..]].concat())
 }
 
 /// 속이 빈 요소는 빼고, 적어 둔 수를 맞춘다.
-fn recount(text: &str, name: &str) -> String {
+pub(super) fn recount(text: &str, name: &str) -> String {
     each(text, name, &mut |el| {
         let n = kids(el).len();
         let t = tag(el, 0)?;
@@ -390,7 +434,7 @@ impl Book {
     }
 
     /// 수식을 다시 셈해 달라진 값을 적는다.
-    fn settle(&mut self, hot: &[(usize, u32, u32)]) -> Res<()> {
+    pub(super) fn settle(&mut self, hot: &[(usize, u32, u32)]) -> Res<()> {
         let mut m = self.edit.model.take().expect("wake 뒤에 부른다");
         let mut keys: BTreeMap<usize, BTreeSet<Pos>> = BTreeMap::new();
         for c in m.recalc(hot).changed {
@@ -454,7 +498,7 @@ impl Book {
                 "comments" => each(&t, "comment", &mut |el| reattr(el, "ref", &|r| mv.list(r))),
                 "threadedComment" => each(&t, "threadedComment", &mut |el| reattr(el, "ref", &|r| mv.list(r))),
                 "drawing" => anchors(&anchors(&t, "twoCellAnchor", mv), "oneCellAnchor", mv),
-                "vmlDrawing" => notes(&t, mv),
+                "vmlDrawing" => notes(&t, mv.axis, &|k| mv.pos(k), &|_, l| mv.near(l as u32) as i64 - l),
                 "ctrlProp" => ["fmlaLink", "fmlaRange", "fmlaTxbx"].iter().fold(t, |t, k| each(&t, "formControlPr", &mut |el| reattr(el, k, &|f| Some(refs(&plain(f), true, &sheet, mv).map_or(f.into(), |f| esc(&f)))))),
                 "pivotTable" => {
                     let mut cut = false;
@@ -469,51 +513,7 @@ impl Book {
             };
             new.push((r.target.clone(), t));
         }
-        // 다른 시트와 모든 차트, 표, 이름에서 이 시트를 가리키는 것
-        let said = esc(&sheet).to_lowercase();
-        // 글자를 `&#44032;`처럼 번호로 적는 프로그램도 있다.
-        let called = |t: &str| t.contains("&#") || t.contains(&esc(&sheet)) || t.contains(&sheet) || sheet.contains('\'') || sheet != said && t.to_lowercase().contains(&said);
-        for s in (0..self.sheets.len()).filter(|s| *s != i) {
-            let t = self.text(s)?;
-            if !called(&t) { continue }
-            let Some((from, to)) = body(&t)? else { continue };
-            let (mut o, mut done) = (String::with_capacity(t.len()), from);
-            for row in rows(&t, (from, to)) {
-                let row = row?;
-                for c in cells(&t, row.body) {
-                    let (c, a, b) = c?;
-                    let mut hit = false;
-                    let x = self.slid(s, (row.n, c), &t[a..b], false, &sheet, mv, &mut hit)?;
-                    if hit { hot.push((s, row.n, c)) }
-                    if x != t[a..b] { o += &t[done..a]; o += &x; done = b }
-                }
-            }
-            o += &t[done..to];
-            let (h, f) = (formulas(t[..from].into(), false, &sheet, mv), formulas(t[to..].into(), false, &sheet, mv));
-            new.push((self.sheets[s].path.clone(), [h, o, f].concat()));
-        }
-        for p in self.pkg.list() {
-            if !p.ends_with(".xml") || new.iter().any(|n| n.0 == p) { continue }
-            if p.contains("/charts/") || p.contains("/chartEx/") {
-                let Some(t) = self.pkg.text(&p).filter(|t| called(t)) else { continue };
-                new.push((p, formulas(t, false, &sheet, mv)));
-            } else if p.contains("/pivotCache/pivotCacheDefinition") {
-                let Some(t) = self.pkg.text(&p) else { continue };
-                let t = each(&t, "worksheetSource", &mut |el| {
-                    let here = attr(tag(el, 0)?.attrs, "sheet").is_some_and(|s| unescape(s).to_lowercase() == sheet.to_lowercase());
-                    if here { reattr(el, "ref", &|r| Some(mv.list(r).unwrap_or(r.into()))) } else { Some(el.into()) }
-                });
-                new.push((p, t));
-            }
-        }
-        for s in 0..self.sheets.len() {
-            for r in self.pkg.rels(&self.sheets[s].path).values().filter(|r| r.kind == "table") {
-                let k = new.iter().position(|n| n.0 == r.target);
-                let Some(t) = k.map(|k| new[k].1.clone()).or_else(|| self.pkg.text(&r.target)) else { continue };
-                let t = formulas(t, s == i, &sheet, mv);
-                match k { Some(k) => new[k].1 = t, None => new.push((r.target.clone(), t)) }
-            }
-        }
+        self.elsewhere(Some(i), &sheet, mv, &mut new, &mut hot)?;
         let wb = self.pkg.text(&main).ok_or(ODD)?;
         let wb = each(&wb, "definedName", &mut |el| {
             let (t, to) = (tag(el, 0)?, el.rfind("</")?);
@@ -534,6 +534,58 @@ impl Book {
             if self.pkg.text(&p).as_ref() != Some(&t) { self.pkg.parts.insert(p, t); }
         }
         Ok((hot, all))
+    }
+
+    pub(super) fn elsewhere(&self, skip: Option<usize>, sheet: &str, mv: &Move, new: &mut Vec<(String, String)>, hot: &mut Vec<(usize, u32, u32)>) -> Res<()> {
+        // 다른 시트와 모든 차트, 표에서 이 시트를 가리키는 것
+        let said = esc(sheet).to_lowercase();
+        // 글자를 `&#44032;`처럼 번호로 적는 프로그램도 있다.
+        let called = |t: &str| t.contains("&#") || t.contains(&esc(sheet)) || t.contains(sheet) || sheet.contains('\'') || sheet != said && t.to_lowercase().contains(&said);
+        for s in (0..self.sheets.len()).filter(|s| Some(*s) != skip) {
+            let t = self.text(s)?;
+            if !called(&t) { continue }
+            let Some((from, to)) = body(&t)? else { continue };
+            let (mut o, mut done) = (String::with_capacity(t.len()), from);
+            for row in rows(&t, (from, to)) {
+                let row = row?;
+                for c in cells(&t, row.body) {
+                    let (c, a, b) = c?;
+                    let mut hit = false;
+                    let x = self.slid(s, (row.n, c), &t[a..b], false, sheet, mv, &mut hit)?;
+                    if hit { hot.push((s, row.n, c)) }
+                    if x != t[a..b] { o += &t[done..a]; o += &x; done = b }
+                }
+            }
+            o += &t[done..to];
+            let (h, f) = (formulas(t[..from].into(), false, sheet, mv), formulas(t[to..].into(), false, sheet, mv));
+            // 엑셀은 이름을 바꿔도 링크를 그대로 두어 끊어지게 한다. 우리는 함께 바꾼다.
+            let f = if matches!(mv.sheet, Some(Other::Named(_))) { each(&f, "hyperlink", &mut |el| reattr(el, "location", &|l| Some(refs(&plain(l), false, sheet, mv).map_or(l.into(), |l| esc(&l))))) } else { f };
+            new.push((self.sheets[s].path.clone(), [h, o, f].concat()));
+        }
+        for p in self.pkg.list() {
+            if !p.ends_with(".xml") || new.iter().any(|n| n.0 == p) { continue }
+            if p.contains("/charts/") || p.contains("/chartEx/") {
+                let Some(t) = self.pkg.text(&p).filter(|t| called(t)) else { continue };
+                new.push((p, formulas(t, false, sheet, mv)));
+            } else if p.contains("/pivotCache/pivotCacheDefinition") {
+                let Some(t) = self.pkg.text(&p) else { continue };
+                let t = each(&t, "worksheetSource", &mut |el| {
+                    let here = attr(tag(el, 0)?.attrs, "sheet").is_some_and(|s| unescape(s).to_lowercase() == sheet.to_lowercase());
+                    if let Some(Other::Named(n)) = mv.sheet.as_ref().filter(|_| here) { return reattr(el, "sheet", &|_| Some(esc(n))) }
+                    if here { reattr(el, "ref", &|r| Some(mv.list(r).unwrap_or(r.into()))) } else { Some(el.into()) }
+                });
+                new.push((p, t));
+            }
+        }
+        for s in 0..self.sheets.len() {
+            for r in self.pkg.rels(&self.sheets[s].path).values().filter(|r| r.kind == "table") {
+                let k = new.iter().position(|n| n.0 == r.target);
+                let Some(t) = k.map(|k| new[k].1.clone()).or_else(|| self.pkg.text(&r.target)) else { continue };
+                let t = formulas(t, Some(s) == skip, sheet, mv);
+                match k { Some(k) => new[k].1 = t, None => new.push((r.target.clone(), t)) }
+            }
+        }
+        Ok(())
     }
 
     fn slide_sheet(&self, i: usize, text: &str, sheet: &str, mv: &Move, hot: &mut Vec<(usize, u32, u32)>) -> Res<String> {
@@ -665,19 +717,19 @@ impl Book {
     }
 }
 
-/// 옛 형식의 메모 상자. 메모의 자리는 여기에도 적혀 있다.
-fn notes(text: &str, mv: &Move) -> String {
+/// 옛 형식의 메모 상자. 메모의 자리는 여기에도 적혀 있다. `to`는 칸이 옮겨 간 자리, `by`는 (칸, 상자의 줄)을 받아 상자를 옮길 만큼이다.
+pub(super) fn notes(text: &str, axis: usize, to: &dyn Fn(Pos) -> Option<Pos>, by: &dyn Fn(Option<Pos>, i64) -> i64) -> String {
     let first = |s: &str, n: &str| named(s, n).into_iter().next().unwrap_or_else(|| n.into());
     named(text, "shape").iter().fold(text.to_string(), |t, n| each(&t, n, &mut |el| {
-        let key = first(el, ["Row", "Column"][mv.axis]);
-        if number_in(el, &key).is_some_and(|n| mv.one(n).is_none()) { return None }
-        let x = renumber(el, &key, |n| mv.one(n).unwrap_or(n));
+        let (row, col) = (first(el, "Row"), first(el, "Column"));
+        let at = number_in(el, &row).zip(number_in(el, &col));
+        let x = match at { Some(k) => { let n = to(k)?; renumber(&renumber(el, &row, |_| n.0), &col, |_| n.1) } None => el.into() };
         Some(each(&x, &first(el, "Anchor"), &mut |q| {
             let (a, b) = (q.find('>')? + 1, q.rfind("</")?);
             let mut l: Vec<i64> = q[a..b].split(',').filter_map(|n| n.trim().parse().ok()).collect();
-            let k = 2 * (1 - mv.axis);
+            let k = 2 * (1 - axis);
             if l.len() != 8 { return Some(q.into()) }
-            let by = mv.near(l[k] as u32) as i64 - l[k];
+            let by = by(at, l[k]);
             for k in [k, k + 4] { l[k] += by }
             Some(format!("{}{}{}", &q[..a], l.iter().map(i64::to_string).collect::<Vec<_>>().join(", "), &q[b..]))
         }))
@@ -711,7 +763,7 @@ mod tests {
     fn elements_are_found_under_any_prefix() {
         let mv = Move::new(0, false, vec![[1, 2]]).unwrap();
         let v = r#"<xml><a:shapetype/><n0:shape id="1"><n2:Row>3</n2:Row><n2:Column>1</n2:Column><n2:Anchor>1, 2, 3, 4, 5, 6, 7, 8</n2:Anchor></n0:shape></xml>"#;
-        assert_eq!(notes(v, &mv), v.replace(">3<", ">5<").replace("1, 2, 3, 4, 5, 6, 7, 8", "1, 2, 5, 4, 5, 6, 9, 8"));
+        assert_eq!(notes(v, 0, &|k| mv.pos(k), &|_, l| mv.near(l as u32) as i64 - l), v.replace(">3<", ">5<").replace("1, 2, 3, 4, 5, 6, 7, 8", "1, 2, 5, 4, 5, 6, 9, 8"));
         assert_eq!(formulas("<ser><f>'가'!$A$1:$A$3</f><fill/></ser>".into(), false, "가", &mv), "<ser><f>&#39;가&#39;!$A$1:$A$5</f><fill/></ser>");
         assert_eq!(anchors("<wsDr><oneCellAnchor><from><col>4</col><row>2</row></from></oneCellAnchor></wsDr>", "oneCellAnchor", &mv), "<wsDr><oneCellAnchor><from><col>4</col><row>4</row></from></oneCellAnchor></wsDr>");
     }

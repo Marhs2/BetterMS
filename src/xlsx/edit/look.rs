@@ -413,11 +413,11 @@ impl Book {
         if m.tables.values().any(|t| t.at.0 == i && hit(&t.at.1)) { return Err("표 안의 칸은 합칠 수 없습니다.".into()) }
         l.retain(|g| !hit(g));
         let full: Vec<Pos> = self.within(&text, &a)?.into_iter().filter(|k| *m.get((i, k.0, k.1)) != V::None || m.formula((i, k.0, k.1)).is_some()).collect();
-        let mut puts: BTreeMap<Pos, Put> = full.iter().map(|k| (*k, Put { v: V::None, f: None, s: None })).collect();
+        let mut puts: BTreeMap<Pos, Put> = full.iter().map(|k| (*k, Put::new(V::None, None, None))).collect();
         let first = (a[0], a[1]);
         match full.first() {
             Some(k) if *k == first => { puts.remove(k); }
-            Some(k) => { let at = (i, k.0, k.1); puts.insert(first, Put { v: m.get(at).clone(), f: m.formula(at).map(|f| (f.to_string(), m.is_array(at))), s: None }); }
+            Some(k) => { let at = (i, k.0, k.1); puts.insert(first, Put::new(m.get(at).clone(), m.formula(at).map(|f| (f.to_string(), m.is_array(at))), None)); }
             None => {}
         }
         l.push(a);

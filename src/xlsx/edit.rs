@@ -7,6 +7,7 @@ use std::io::{Read, Write as _};
 
 mod lines;
 mod look;
+mod tabs;
 
 /// (행, 열). 0부터 센다.
 type Pos = (u32, u32);
@@ -63,6 +64,11 @@ struct Put {
     v: V,
     f: Option<(String, bool)>,
     s: Option<u32>,
+    /// 옮겨 온 칸의 XML. 값이 그대로면 이것을 적어 글자마다 다른 서식까지 지킨다.
+    xml: Option<String>,
+}
+impl Put {
+    fn new(v: V, f: Option<(String, bool)>, s: Option<u32>) -> Put { Put { v, f, s, xml: None } }
 }
 
 const ODD: &str = "고칠 수 없는 모양으로 저장된 파일입니다. Excel에서 다시 저장한 뒤 열어 주세요.";
@@ -394,11 +400,16 @@ fn area(v: &Value) -> Res<[u32; 4]> {
 impl Book {
     /// 고친 칸을 넣고 되돌릴 준비를 한다. `cells`: [[행, 열, 글]…], `clear`: 비울 자리, `copy`: { sheet, at, to }
     pub fn edit(&mut self, ask: &Value) -> Res<Value> {
-        let i = ask["sheet"].as_u64().unwrap_or(0) as usize;
+        // 시트의 차례는 그사이에 바뀔 수 있어 `key`로도 가리킨다.
+        let find = |v: &Value| v["key"].as_str().map_or(Some(v["sheet"].as_u64().unwrap_or(0) as usize), |k| self.sheets.iter().position(|s| s.path == k)).ok_or("시트가 지워졌습니다.");
+        let i = find(ask)?;
+        let mut ask = ask.clone();
+        if ask["copy"].is_object() { ask["copy"]["sheet"] = json!(find(&ask["copy"])?) }
+        let ask = &ask;
         let now = ask["now"].as_f64().unwrap_or(0.0);
         self.unsealed()?;
-        // 행과 열을 옮기는 데는 값이 필요 없다.
-        if !ask["lines"].is_object() {
+        // 행과 열, 시트를 옮기는 데는 값이 필요 없다.
+        if !ask["lines"].is_object() && !ask["tab"].is_object() {
             self.wake(now)?;
         }
         let looks = self.styles.css.len();
@@ -410,6 +421,10 @@ impl Book {
             self.sizes(i, &ask["size"])
         } else if ask["lines"].is_object() {
             self.lines(i, &ask["lines"], now)
+        } else if ask["tab"].is_object() {
+            self.tab(i, &ask["tab"], now)
+        } else if ask["sort"].is_object() {
+            self.sort(i, &ask["sort"])
         } else {
             self.fill_in(i, ask, now)
         };
@@ -435,7 +450,7 @@ impl Book {
             let a = area(&ask["clear"])?;
             // 열 전체를 골라 지워도 있는 칸만 본다.
             let has = self.within(&text, &a)?;
-            has.into_iter().map(|k| (k, Put { v: V::None, f: None, s: None })).collect()
+            has.into_iter().map(|k| (k, Put::new(V::None, None, None))).collect()
         };
         if puts.len() > MOST {
             return Err("한 번에 고치기에는 칸이 너무 많습니다.".into());
@@ -662,7 +677,7 @@ impl Book {
             let s = style[&k];
             let code = self.styles.codes.get(s as usize).unwrap_or(&self.styles.codes[0]);
             let m = self.edit.model.as_ref().expect("wake 뒤에 부른다");
-            let keep = |v| Put { v, f: None, s: Some(s) };
+            let keep = |v| Put::new(v, None, Some(s));
             let put = if t.is_empty() {
                 keep(V::None)
             } else if let Some(t) = t.strip_prefix('\'') {
@@ -719,14 +734,14 @@ impl Book {
         let m = self.edit.model.as_ref().expect("wake 뒤에 부른다");
         let mut o = BTreeMap::new();
         if cut && from == i {
-            o.extend(grid(&a).map(|k| (k, Put { v: V::None, f: None, s: Some(0) })));
+            o.extend(grid(&a).map(|k| (k, Put::new(V::None, None, Some(0)))));
         }
         for k in grid(&to) {
             let p = (a[0] + (k.0 - to[0]) % h, a[1] + (k.1 - to[1]) % w);
             let at = (from, p.0, p.1);
             let (dr, dc) = if cut { (0, 0) } else { (k.0 as i64 - p.0 as i64, k.1 as i64 - p.1 as i64) };
             let f = m.formula(at).map(|f| (shift(f, dr, dc), m.is_array(at)));
-            o.insert(k, Put { v: m.get(at).clone(), f, s: Some(src[&p]) });
+            o.insert(k, Put::new(m.get(at).clone(), f, Some(src[&p])));
         }
         Ok(o)
     }
@@ -893,6 +908,9 @@ impl Book {
                 let put = puts.get(&k).filter(|_| s == i);
                 let style = put.and_then(|p| p.s).unwrap_or_else(|| old.map_or_else(|| row.unwrap_or_else(|| cols(k.1)), style_of));
                 if let Some(p) = put {
+                    if let Some(x) = p.xml.as_ref().filter(|_| *v == p.v) {
+                        return Some(x.clone());
+                    }
                     return cell_xml(k, style, "", v, &p.f.as_ref().map(|f| formula_xml(&f.0, f.1, k)).unwrap_or_default());
                 }
                 let raw = old.unwrap_or("");
@@ -965,7 +983,7 @@ impl Book {
     pub fn bytes(&self) -> Res<Vec<u8>> {
         self.unsealed()?;
         let (mut new, mut drop) = (HashMap::new(), vec![]);
-        if !self.pkg.parts.is_empty() && self.edit.model.as_ref().is_none_or(Model::any) {
+        if !self.pkg.parts.is_empty() {
             let main = self.pkg.main_part().ok_or(ODD)?;
             // 계산 차례를 적은 파트는 없으면 엑셀이 다시 만든다. 고친 수식과 어긋나면 파일이 손상되었다고 한다.
             if let Some(chain) = rel_of(&self.pkg.rels(&main), "calcChain") {
@@ -977,6 +995,9 @@ impl Book {
                 }
                 drop.push(chain.to_string());
             }
+        }
+        if !self.pkg.parts.is_empty() && self.edit.model.as_ref().is_none_or(Model::any) {
+            let main = self.pkg.main_part().ok_or(ODD)?;
             // 엑셀이 열 때 모두 다시 계산하게 한다.
             let t = self.pkg.text(&main).ok_or(ODD)?;
             let set = |a: usize| tag(&t, a).map(|e| [&t[..a], &with_attr(&t[a..e.end], "fullCalcOnLoad", "1"), &t[e.end..]].concat());
@@ -988,7 +1009,7 @@ impl Book {
         let out = self.pkg.pack(&new, &drop)?;
         // 쓰기 전에 다시 열어 본다. 망가진 파일로 원본을 덮지 않는다.
         let again = Package::open(0, out.clone())?;
-        for path in self.pkg.parts.keys().chain(new.keys()) {
+        for path in self.pkg.parts.iter().filter(|p| !p.1.is_empty()).map(|p| p.0).chain(new.keys()) {
             let t = again.text(path).ok_or("만든 파일을 다시 읽지 못해 저장하지 않았습니다.")?;
             let mut rd = quick_xml::Reader::from_str(&t);
             loop {
