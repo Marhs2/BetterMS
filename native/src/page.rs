@@ -137,7 +137,7 @@ pub struct Head { pub page: u32, /** 쪽 안의 높이 */ pub y: f32, pub level:
 
 /// 메모 하나. 때는 적은 사람의 시각 그대로다.
 #[derive(Deserialize)]
-pub struct Memo { #[serde(default)] pub who: usize, #[serde(default)] pub at: Option<String>, pub text: String, #[serde(default)] pub done: bool, #[serde(default)] pub replies: Vec<Memo> }
+pub struct Memo { /** 고칠 때 부를 번호. 없으면 고칠 수 없다. */ #[serde(default)] pub id: Option<String>, #[serde(default)] pub who: usize, #[serde(default)] pub at: Option<String>, pub text: String, #[serde(default)] pub done: bool, #[serde(default)] pub replies: Vec<Memo> }
 
 /// 바뀐 곳은 [종류, 사람, 때]
 #[derive(Deserialize)]

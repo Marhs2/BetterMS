@@ -10,6 +10,7 @@ use crate::raw::{attr, clean, hits, letters, linked, node, places, plain, stretc
 use serde_json::{json, Value};
 
 mod look;
+mod memo;
 pub(super) mod page;
 mod table;
 mod track;
@@ -60,6 +61,7 @@ impl Word {
         self.only = ask["only"].as_array().map(|l| l.iter().filter_map(|i| (i.as_u64()? as usize).checked_sub(base)).chain([at[0].0, at[1].0]).collect());
         self.tracking = self.tracks();
         let done = self.act(ask, at).and_then(|after| {
+            if let Some(t) = was.get(&self.on).and_then(|t| memo::sweep(t, self.text())) { self.pkg.parts.insert(self.on.clone(), t); }
             // 고친 뒤에도 자리를 셀 수 있어야 한다.
             self.paras = Some(places(self.text(), "p")?);
             Ok(after)
@@ -115,6 +117,9 @@ impl Word {
         }
         if ask["table"].is_object() {
             return self.table(at, &ask["table"]);
+        }
+        if ask["memo"].is_object() {
+            return self.memo(at, &ask["memo"]);
         }
         if let Some(l) = ask.get("link") {
             return self.link(at, l.as_str());
@@ -919,7 +924,7 @@ mod tests {
 
     const NS: &str = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"";
 
-    fn word(body: &str) -> Word {
+    pub(super) fn word(body: &str) -> Word {
         let mut z = zip::ZipWriter::new(std::io::Cursor::new(vec![]));
         let styles = format!("<w:styles {NS}><w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"a\"><w:name w:val=\"Normal\"/></w:style><w:style w:type=\"paragraph\" w:styleId=\"1\"><w:name w:val=\"heading 1\"/><w:next w:val=\"a\"/></w:style></w:styles>");
         for (n, t) in [
@@ -934,7 +939,7 @@ mod tests {
         }
         Word::new(Package::open(1, z.finish().unwrap().into_inner()).unwrap(), false)
     }
-    fn body(w: &Word) -> String {
+    pub(super) fn body(w: &Word) -> String {
         let t = w.pkg.text("w/doc.xml").unwrap();
         t.split_once("<w:body>").unwrap().1.split_once("</w:body>").unwrap().0.replace(" xml:space=\"preserve\"", "")
     }
@@ -1228,6 +1233,8 @@ mod tests {
 
     #[test]
     fn tracked_edits_say_what_changed() {
+        let z = crate::parts::zone();
+        assert!(z % 900 == 0 && z.abs() <= 14 * 3600 && (std::env::var("TZ").as_deref() != Ok("Asia/Seoul") || z == 9 * 3600), "{z}");
         let put = |w: &mut Word, at: Value, t: &str| w.edit(&json!({ "at": at, "text": t })).unwrap()["at"][0].clone();
         let mut w = tracked("<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>가나다</w:t></w:r></w:p><w:p><w:r><w:t>라</w:t></w:r></w:p>");
         // 넣은 글은 이어서 쳐도 한 덩이고, 지운 글은 남는다. 내가 넣은 글은 지우면 사라진다.

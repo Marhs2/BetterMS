@@ -4,6 +4,7 @@ mod band;
 mod book;
 mod edit;
 mod extra;
+mod memo;
 mod figure;
 mod hunt;
 mod notes;

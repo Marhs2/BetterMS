@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
-type Units = Vec<(Range<u32>, char)>;
+pub(super) type Units = Vec<(Range<u32>, char)>;
 
 /// 되돌리기 한 번으로 묶을 수 있는 일
 #[derive(Clone, Copy, PartialEq)]
@@ -129,7 +129,7 @@ impl View {
     // ── 글자와 낱말 ──
 
     /// 문단의 글. 쪽을 다시 놓기 전이라 모르면 없다.
-    fn units(&self, para: u32) -> Option<Units> {
+    pub(super) fn units(&self, para: u32) -> Option<Units> {
         if let Some((p, u)) = self.edit.caret.as_ref().and_then(|c| c.units.as_ref()) { if *p == para { return Some(u.clone()) } }
         if self.edit.stale { return None }
         self.pages.as_ref().map(|d| d.units(para))
@@ -342,7 +342,7 @@ impl View {
         let Some(id) = self.pages.as_ref().map(|d| d.id).filter(|_| self.can_write()) else { return false };
         body["id"] = json!(id);
         let boxed = self.boxed(&mut body);
-        let kept = (boxed || self.edit.caret.is_none()) && (body["look"].is_object() || body["para"].is_object()) || (self.edit.caret.is_none() || self.read.way.band.is_some()) && ["paper", "first", "number", "track", "settle"].iter().any(|k| !body[*k].is_null()) || matches!(body["table"]["do"].as_str(), Some("fill" | "edge"));
+        let kept = (boxed || self.edit.caret.is_none()) && (body["look"].is_object() || body["para"].is_object()) || (self.edit.caret.is_none() || self.read.way.band.is_some()) && ["paper", "first", "number", "track", "settle", "memo"].iter().any(|k| !body[*k].is_null()) || matches!(body["table"]["do"].as_str(), Some("fill" | "edge"));
         let v: Value = match sheet::ask(path, body).and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string())) { Ok(v) => v, Err(e) => { cx.emit(note(e)); return false } };
         self.pin_tab(cx);
         self.edit.real = v["dirty"] == true;
@@ -537,6 +537,7 @@ impl View {
         if p.cell > 0 && self.writing() { l.extend(self.table_commands(me)); if !deck { l.extend(self.cell_commands(me)) } }
         l.push(Cmd::new("서식 도구 줄", "", Rc::new(|_, cx| crate::prefs::change(cx, |p| p.tools = !p.tools))).of("서식").on(self.tools));
         l.extend(self.link_commands(me).map(|c| { let off = c.off || !on; c.off(off) }));
+        if !deck { l.extend(self.memo_commands(me)) }
         for c in &mut l { c.own = !c.key.is_empty() }
         l.extend(self.save_commands(me));
         l
@@ -575,6 +576,7 @@ impl View {
         l.insert(1, Cmd::new("복사", "Ctrl+C", act(&me, |s, _, cx| s.copy_text(cx))).off(self.text[0] == self.text[1]));
         l.push(Cmd::line());
         l.extend(self.link_menu(&all));
+        l.extend(self.memo_menu(&all));
         l.extend(self.track_menu(&d, &all));
         if self.writing() && self.shaped().cell > 0 { l.push(Cmd::line()); l.extend(self.table_commands(&me)); l.push(Cmd::line()); l.extend(self.cell_commands(&me)) }
         if self.read.way.band.is_some() || self.band_zone(&d, p).is_some() { l.push(Cmd::line()); l.extend(self.page_commands(&me)) }

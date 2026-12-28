@@ -237,7 +237,7 @@ fn memos(x: &El, ext: &El, r: &mut Review) -> Vec<Value> {
                 }
                 plain(p, &mut text);
             }
-            let mut v = json!({ "who": r.person(c.a("author").unwrap_or("")), "at": c.a("date"), "text": text });
+            let mut v = json!({ "id": c.a("id"), "who": r.person(c.a("author").unwrap_or("")), "at": c.a("date"), "text": text });
             match at.filter(|_| replies) {
                 Some(at) => out[at]["replies"].as_array_mut().unwrap().push(v),
                 None => {

@@ -2,7 +2,7 @@
 //! 서식과 표의 모양을 바꾼 것은 기록하지 않는다.
 
 use super::*;
-use crate::parts::{now, utc};
+use crate::parts::{now, utc, zone};
 
 /// 기록에 적는 이름. 컴퓨터의 사용자 이름은 묻지 않고 파일에 남기지 않는다.
 const ME: &str = "BetterMS";
@@ -151,7 +151,7 @@ impl Word {
     pub(super) fn pen(&self) -> Pen {
         let used = self.text().match_indices("id=\"").filter_map(|(i, _)| self.text()[i + 4..].split('"').next()?.parse::<u64>().ok()).max();
         // Word는 번호를 32비트로 읽는다.
-        Pen { id: used.map_or(1, |n| n + 1).min(i32::MAX as u64 - 4096), date: utc(now()) }
+        Pen { id: used.map_or(1, |n| n + 1).min(i32::MAX as u64 - 4096), date: utc(now() + zone()) }
     }
 
     /// 고른 곳을 지운 것으로, `text`를 넣은 것으로 남긴다. (지운 글의 앞, 넣은 글의 끝)
