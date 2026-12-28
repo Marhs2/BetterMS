@@ -248,7 +248,7 @@ impl Hwpx {
     fn new_table(&mut self, (id, off): Pos, rows: usize, cols: usize) -> Res<[Pos; 2]> {
         let (sec, at, p) = (id >> SEC, self.place(id)?, self.para(id)?);
         let pre = p.pre();
-        let wide = self.room(id)? - 566.0;
+        let wide = self.room(id)?[0] - 566.0;
         let each = (wide / cols as f64).floor().max(300.0);
         let (edge, body) = { let h = self.head()?; (h.solid()?, h.style("0")) };
         let of = |k: &str| body.as_ref().and_then(|s| s.a(k)).unwrap_or("0".into());
@@ -285,21 +285,25 @@ impl Hwpx {
         Ok([(no, 0); 2])
     }
 
-    /// 문단이 놓인 칸이나 단의 글 너비
-    fn room(&self, id: u32) -> Res<f64> {
+    /// 문단이 놓인 칸이나 단의 글 너비와, 쪽의 글 높이
+    pub(super) fn room(&self, id: u32) -> Res<[f64; 2]> {
         let (at, t) = (self.place(id)?, self.text(id >> SEC));
         let read = |p: Place| tree(&t[p.a..p.b]).ok().and_then(|mut n| n.pop());
         let v = |n: Option<&Node>, k: &str| num(n, k).unwrap_or(0.0);
-        if let Some(c) = places(t, "tc")?.into_iter().rfind(|p| p.a < at.a && at.b <= p.b).and_then(read) {
+        let page = places(t, "pagePr")?.into_iter().next().and_then(read);
+        let cell = places(t, "tc")?.into_iter().rfind(|p| p.a < at.a && at.b <= p.b).and_then(read).map(|c| {
             let pad = c.c("cellMargin");
-            return Ok(v(c.c("cellSz"), "width") - v(pad, "left") - v(pad, "right"));
-        }
-        let Some(p) = places(t, "pagePr")?.into_iter().next().and_then(read) else { return Ok(42520.0) };
+            v(c.c("cellSz"), "width") - v(pad, "left") - v(pad, "right")
+        });
+        let Some(p) = page else { return Ok([cell.unwrap_or(42520.0), 65000.0]) };
         let (w, h, m) = (v(Some(&p), "width"), v(Some(&p), "height"), p.c("margin"));
-        let wide = if p.a("landscape").as_deref() == Some("NARROWLY") { h } else { w } - v(m, "left") - v(m, "right") - v(m, "gutter");
+        let (w, h) = if p.a("landscape").as_deref() == Some("NARROWLY") { (h, w) } else { (w, h) };
+        let tall = (h - ["top", "bottom", "header", "footer"].map(|k| v(m, k)).iter().sum::<f64>()).max(1000.0);
+        if let Some(c) = cell { return Ok([c, tall]) }
+        let wide = w - v(m, "left") - v(m, "right") - v(m, "gutter");
         let cols = places(t, "colPr")?.into_iter().rfind(|p| p.a < at.b).and_then(read).unwrap_or_default();
         let n = v(Some(&cols), "colCount").max(1.0);
-        Ok(((wide - (n - 1.0) * v(Some(&cols), "sameGap")) / n).max(1000.0))
+        Ok([((wide - (n - 1.0) * v(Some(&cols), "sameGap")) / n).max(1000.0), tall])
     }
 }
 

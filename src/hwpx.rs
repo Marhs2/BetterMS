@@ -35,10 +35,15 @@ fn takes<'a>(name: &str, mut kids: impl Iterator<Item = &'a str>) -> bool {
     }
 }
 
+/// 묶음 안의 파일들을 적은 파트
+fn listing(pkg: &Package) -> String {
+    let root = pkg.xml("META-INF/container.xml").and_then(|c| c.find("rootfile")?.a("full-path").map(String::from));
+    root.filter(|p| pkg.xml(p).is_some()).unwrap_or("Contents/content.hpf".into())
+}
+
 /// (묶음 안의 파일들, 구역들의 경로)
 fn sections(pkg: &Package) -> (HashMap<String, String>, Vec<String>) {
-    let root = pkg.xml("META-INF/container.xml").and_then(|c| c.find("rootfile")?.a("full-path").map(String::from));
-    let hpf = root.and_then(|p| pkg.xml(&p)).or_else(|| pkg.xml("Contents/content.hpf")).unwrap_or_default();
+    let hpf = pkg.xml(&listing(pkg)).unwrap_or_default();
     let files: HashMap<String, String> = hpf.at("manifest").iter().flat_map(|m| m.cs("item")).filter_map(|i| Some((i.a("id")?.into(), i.a("href")?.into()))).collect();
     let mut parts: Vec<String> = hpf.at("spine").iter().flat_map(|s| s.cs("itemref")).filter_map(|r| files.get(r.a("idref")?)).filter(|f| f.contains("section")).cloned().collect();
     if parts.is_empty() {

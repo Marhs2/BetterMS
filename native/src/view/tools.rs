@@ -166,7 +166,7 @@ impl View {
                 r.child(b.dye("pour", "도형 채우기", div().h(px(17.0)).child(b.pic("pour")).into_any_element(), None, false, cx)).child(b.dye("edge", "도형 선 색", div().h(px(17.0)).child(b.pic("pen")).into_any_element(), None, true, cx))
                     .child(b.one("wide", "도형 선 굵기").child(b.pic("wide")).on_click(cx.listener(|s, e: &gpui::ClickEvent, _, cx| s.drop_list(e.position(), s.wide_list(&cx.entity()), cx))))
                     .child(b.tool("맨 앞으로", "맨 앞으로", b.pic("front"))).child(b.tool("맨 뒤로", "맨 뒤로", b.pic("back")))
-            } else { r.child(b.grid(cx)) })
+            } else { r.child(b.tool("그림 넣기", "그림 넣기", b.pic("photo"))).child(b.grid(cx)) })
             .child(b.tool("서식 지우기", "서식 지우기 (Ctrl+Space)", b.pic("rub")))
     }
 

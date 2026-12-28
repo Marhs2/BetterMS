@@ -202,6 +202,7 @@ impl View {
     }
     pub(super) fn drop_shapes(&mut self, cx: &mut Context<Self>) {
         if self.drag != Drag::Shape { return }
+        if !self.is_deck() { return self.drop_still(cx) }
         self.drag = Drag::None;
         let Some(to) = self.edit.pull.as_mut().filter(|m| m.on).map(|m| { m.lines.clear(); m.to.clone() }) else { self.edit.pull = None; return };
         self.book.press = None;
@@ -209,7 +210,7 @@ impl View {
         if !self.shapes(json!({ "do": "move", "boxes": to }), cx) { self.edit.pull = None }
     }
     pub(super) fn shape_cursor(&self, d: &Doc, p: [f64; 2]) -> Option<Option<CursorStyle>> {
-        if !self.is_deck() { return None }
+        if !self.is_deck() { return self.still_cursor(d, p).map(Some) }
         let k = self.knob(d, p);
         if let Some(Some(k)) = k {
             let f = *self.picks(d).first()?;
@@ -301,6 +302,7 @@ impl View {
     }
     fn add_photo(&mut self, path: &std::path::Path, cx: &mut Context<Self>) -> bool {
         let Some([w, h]) = photo_size(path) else { cx.emit(note("그림 파일을 읽지 못했습니다")); return false };
+        if !self.is_deck() { return self.put_photo(path, [w, h], cx) }
         self.add_kind("pic", [w as f32, h as f32], json!({ "path": path.to_string_lossy() }), cx)
     }
     pub(super) fn ask_photo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -343,12 +345,17 @@ impl View {
             self.shapes(json!({ "do": "paste", "slide": i, "clip": body, "by": [n, n] }), cx);
             return true;
         }
+        self.paste_photos(&c, cx)
+    }
+    /// 클립보드의 그림이나 그림 파일을 넣는다. 없으면 거짓
+    pub(super) fn paste_photos(&mut self, c: &ClipboardItem, cx: &mut Context<Self>) -> bool {
         for e in c.entries() {
             match e {
                 gpui::ClipboardEntry::Image(m) => {
                     let p = std::env::temp_dir().join(format!("betterms-{}-{}", std::process::id(), m.id));
                     if std::fs::write(&p, &m.bytes).is_err() { cx.emit(note("그림을 붙여 넣지 못했습니다")); return true }
-                    self.add_photo(&p, cx);
+                    // 여기서 복사한 그림은 크기도 그대로다.
+                    match self.edit.photo.filter(|k| k.0 == m.id && !self.is_deck()) { Some((_, n)) => self.put_photo(&p, n, cx), None => self.add_photo(&p, cx) };
                     let _ = std::fs::remove_file(&p);
                     return true;
                 }

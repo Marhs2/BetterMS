@@ -1,10 +1,10 @@
 //! 한글(hwpx) 고치기. 바뀐 문단의 XML만 갈아 끼우고, 모르는 내용은 그대로 둔다.
 //! 자리는 (문단, 글자)다. 문단은 구역마다 `1 << SEC`씩 띄워 센 차례이고, 표나 필드의 시작처럼 글자가 아닌 것도 자리 하나를 차지한다.
 
-use super::{doubled, sections, takes, wide, HEADER, SEC};
+use super::{doubled, listing, sections, takes, wide, HEADER, SEC};
 use crate::ooxml::*;
 use crate::past::Past;
-use crate::raw::{clean, hits, letters, node, places, plain, stretch, tag, tree, with_attr, Node, Place, ODD};
+use crate::raw::{append, clean, hits, letters, node, places, plain, stretch, tag, tree, with_attr, Node, Place, ODD};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
@@ -83,6 +83,13 @@ impl Hwpx {
         if ask["table"].is_object() {
             return self.table(at, &ask["table"]);
         }
+        if ask["grow"].is_array() {
+            return self.grow(at, &ask["grow"]).map(|()| at);
+        }
+        if let Some(f) = ask["pic"].as_str() {
+            let p = self.photo(at, f, ask)?;
+            return Ok([p, p]);
+        }
         Err("알 수 없는 고치기입니다.".into())
     }
 
@@ -96,7 +103,11 @@ impl Hwpx {
         self.past.saved();
     }
     pub fn bytes(&self) -> Res<Vec<u8>> {
-        self.pkg.sure(&HashMap::new(), &[])
+        self.pkg.size.reset();
+        // 넣었다가 되돌린 그림은 담지 않는다.
+        let files = if self.pkg.blobs.is_empty() { HashMap::new() } else { sections(&self.pkg).0 };
+        let drop: Vec<String> = self.pkg.blobs.keys().filter(|b| !files.values().any(|f| f == *b)).cloned().collect();
+        self.pkg.sure(&HashMap::new(), &drop)
     }
 
     // ───────────── 자리 ─────────────
@@ -261,6 +272,72 @@ impl Hwpx {
             self.swap(i >> SEC, at.a, at.b, one);
         }
         Ok(pos)
+    }
+
+    /// 고른 그림의 크기를 바꾼다. 원래 크기는 두고 지금 크기와 늘린 배수를 고친다.
+    fn grow(&mut self, at: [Pos; 2], size: &Value) -> Res<()> {
+        const NO: &str = "이 그림의 크기는 바꿀 수 없습니다.";
+        let [w, h] = crate::parts::fit(&json!({ "size": size }), 75.0, [f64::MAX; 2])?;
+        let (no, off) = at[0];
+        let mut p = self.para(no)?;
+        let mut n = 0;
+        let pic = &mut p.bits.iter_mut().find(|b| { n += b.size; b.size > 0 && n > off }).filter(|b| b.node.name() == "pic").ok_or(NO)?.node;
+        let read = |n: Option<&Node>, k: &str| n.and_then(|n| n.a(k)).and_then(|v| v.parse::<f64>().ok());
+        if read(pic.c("rotationInfo"), "angle").unwrap_or(0.0) != 0.0 { return Err("돌린 그림의 크기는 아직 바꿀 수 없습니다.".into()) }
+        let old = ["width", "height"].map(|k| read(pic.c("sz"), k).filter(|n| *n > 0.0));
+        let [Some(a), Some(b)] = old else { return Err(NO.into()) };
+        let by = [w / a, h / b];
+        let org = ["width", "height"].map(|k| read(pic.c("orgSz"), k).unwrap_or(0.0));
+        let put = |n: &mut Node, l: [(&str, f64); 2]| for (k, v) in l { n.open = with_attr(&n.open, k, &v.to_string()) };
+        if let Some(n) = pic.c_mut("sz") { put(n, [("width", w), ("height", h)]); for k in ["widthRelTo", "heightRelTo"] { n.open = with_attr(&n.open, k, "ABSOLUTE") } }
+        // 0이면 원래 크기와 같다는 뜻이다.
+        if let Some(n) = pic.c_mut("curSz") {
+            let was = ["width", "height"].map(|k| read(Some(n), k).filter(|n| *n > 0.0));
+            put(n, [("width", (was[0].unwrap_or(org[0]) * by[0]).round()), ("height", (was[1].unwrap_or(org[1]) * by[1]).round())]);
+        }
+        if let Some(n) = pic.c_mut("rotationInfo") { put(n, [("centerX", (w / 2.0).round()), ("centerY", (h / 2.0).round())]) }
+        if let Some(n) = pic.c_mut("renderingInfo").and_then(|n| n.c_mut("scaMatrix")) {
+            let was = ["e1", "e5"].map(|k| read(Some(n), k).unwrap_or(1.0));
+            put(n, [("e1", was[0] * by[0]), ("e5", was[1] * by[1])]);
+        }
+        let spot = self.place(no)?;
+        self.swap(no >> SEC, spot.a, spot.b, vec![p.node()]);
+        Ok(())
+    }
+
+    /// 그림을 글자 하나처럼 넣고 그 뒤의 자리를 돌려준다.
+    fn photo(&mut self, at: [Pos; 2], file: &str, ask: &Value) -> Res<Pos> {
+        let (no, off) = self.replace(at, "", &Value::Null)?;
+        let sec = no >> SEC;
+        self.count(sec as usize)?;
+        let [w, h] = crate::parts::fit(ask, 75.0, self.room(no)?)?;
+        let [full, high] = crate::parts::fit(ask, 75.0, [f64::MAX; 2])?;
+        let (b, ext, mime) = crate::parts::photo(file)?;
+        let (list, had, all) = (listing(&self.pkg), sections(&self.pkg).0, self.pkg.list());
+        let name = (1..).map(|n| format!("image{n}")).find(|n| !had.contains_key(n) && !all.iter().any(|p| p.strip_prefix("BinData/").is_some_and(|p| p.split('.').next() == Some(n)))).unwrap();
+        let t = self.pkg.text(&list).ok_or(ODD)?;
+        let m = places(&t, "manifest")?.into_iter().next().ok_or(ODD)?;
+        let new = append(&t[m.a..m.b], "item", &format!("id=\"{name}\" href=\"BinData/{name}.{ext}\" media-type=\"{mime}\" isEmbeded=\"1\""))?;
+        self.pkg.parts.insert(list, [&t[..m.a], &new, &t[m.b..]].concat());
+        self.pkg.blobs.insert(format!("BinData/{name}.{ext}"), b.into());
+        // 그림의 꼭짓점과 셈은 다른 이름 공간에 있다. 문서가 알리지 않았으면 그림에 적는다.
+        let text = self.text(sec);
+        let core = tag(text, text.find("sec ").and_then(|i| text[..i].rfind('<')).ok_or(ODD)?).and_then(|r| crate::parts::names(r.attrs).into_iter().find(|n| n.1.ends_with("/core") && !n.0.is_empty()));
+        let (hc, ns) = core.map_or(("hc".into(), " xmlns:hc=\"http://www.hancom.co.kr/hwpml/2011/core\"".into()), |n| (n.0, String::new()));
+        let mut p = self.para(no)?;
+        let pre = p.pre();
+        let (id, one) = (some_id(), "e1=\"1\" e2=\"0\" e3=\"0\" e4=\"0\" e5=\"1\" e6=\"0\"");
+        let four = |n: &str| format!("<{pre}{n} left=\"0\" right=\"0\" top=\"0\" bottom=\"0\"/>");
+        let pic = node(&format!(
+            "<{pre}pic{ns} id=\"{id}\" zOrder=\"0\" numberingType=\"PICTURE\" textWrap=\"TOP_AND_BOTTOM\" textFlow=\"BOTH_SIDES\" lock=\"0\" dropcapstyle=\"None\" href=\"\" groupLevel=\"0\" instid=\"{}\" reverse=\"0\"><{pre}offset x=\"0\" y=\"0\"/><{pre}orgSz width=\"{w}\" height=\"{h}\"/><{pre}curSz width=\"{w}\" height=\"{h}\"/><{pre}flip horizontal=\"0\" vertical=\"0\"/><{pre}rotationInfo angle=\"0\" centerX=\"{}\" centerY=\"{}\" rotateimage=\"1\"/><{pre}renderingInfo><{hc}:transMatrix {one}/><{hc}:scaMatrix {one}/><{hc}:rotMatrix {one}/></{pre}renderingInfo><{pre}imgRect><{hc}:pt0 x=\"0\" y=\"0\"/><{hc}:pt1 x=\"{w}\" y=\"0\"/><{hc}:pt2 x=\"{w}\" y=\"{h}\"/><{hc}:pt3 x=\"0\" y=\"{h}\"/></{pre}imgRect><{pre}imgClip left=\"0\" right=\"{full}\" top=\"0\" bottom=\"{high}\"/>{}<{pre}imgDim dimwidth=\"{full}\" dimheight=\"{high}\"/><{hc}:img binaryItemIDRef=\"{name}\" bright=\"0\" contrast=\"0\" effect=\"REAL_PIC\" alpha=\"0\"/><{pre}effects/><{pre}sz width=\"{w}\" widthRelTo=\"ABSOLUTE\" height=\"{h}\" heightRelTo=\"ABSOLUTE\" protect=\"0\"/><{pre}pos treatAsChar=\"1\" affectLSpacing=\"0\" flowWithText=\"1\" allowOverlap=\"0\" holdAnchorAndSO=\"0\" vertRelTo=\"PARA\" horzRelTo=\"PARA\" vertAlign=\"TOP\" horzAlign=\"LEFT\" vertOffset=\"0\" horzOffset=\"0\"/>{}<{pre}shapeComment/></{pre}pic>",
+            id / 2, (w / 2.0).round(), (h / 2.0).round(), four("inMargin"), four("outMargin")));
+        p.put(off, "\u{fffc}", false, None);
+        let mut n = 0;
+        let b = p.bits.iter_mut().find(|b| { n += b.size; b.size > 0 && n > off }).ok_or(ODD)?;
+        (b.t, b.node) = (None, pic);
+        let at = self.place(no)?;
+        self.swap(sec, at.a, at.b, vec![p.node()]);
+        Ok((no, off + 1))
     }
 
     /// `p`를 `off`에서 나누고 사이에 줄을 넣는다. (문단들, 마지막 줄의 끝)

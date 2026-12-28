@@ -106,6 +106,11 @@ impl<'a> Tag<'a> {
     pub fn get(&self, key: &str) -> Option<&'a str> { self.css().filter(|d| d.0 == key).last().map(|d| d.1) }
     pub fn px(&self, key: &str) -> Option<f32> { px(self.get(key)?) }
     /// 위, 오른쪽, 아래, 왼쪽
+    /// 엔진이 내주는 그림 파일의 주소
+    pub fn media(&self) -> Option<String> {
+        let own = |s: &str| s.find("\"/m/").map(|i| s[i + 1..].split('"').next().unwrap_or("").replace("&amp;", "&"));
+        own(self.attrs).or_else(|| own(self.raw)).or_else(|| self.tags().find_map(Tag::media))
+    }
     pub fn four(&self, key: &str) -> [f32; 4] {
         let mut o = [0.0; 4];
         for (k, v) in self.css() {

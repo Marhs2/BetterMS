@@ -417,6 +417,7 @@ impl View {
     }
     pub(super) fn copy_text(&mut self, cx: &mut Context<Self>) {
         if self.edit.caret.is_none() && !self.edit.picked.l.is_empty() { return self.copy_shapes(cx) }
+        if self.copy_still(cx) { return }
         let ([a, b], Some(d)) = (self.picked_text(), &self.pages) else { return };
         // shortcut: 글만 옮긴다. 서식까지 붙이려면 엔진이 조각을 내주어야 한다.
         if a < b { cx.write_to_clipboard(ClipboardItem::new_string(d.copy(a, b))) }
@@ -429,8 +430,13 @@ impl View {
     }
     fn paste_text(&mut self, cx: &mut Context<Self>) {
         if self.is_deck() && self.paste_shapes(cx) { return }
-        let Some(t) = cx.read_from_clipboard().and_then(|c| c.text()).filter(|t| !t.is_empty()) else { return cx.emit(note("붙여 넣을 글이 없습니다")) };
-        if !self.writing() { return cx.emit(note("글을 붙여 넣을 곳을 먼저 눌러 주세요")) }
+        let c = cx.read_from_clipboard();
+        if !self.writing() { return cx.emit(note("붙여 넣을 곳을 먼저 눌러 주세요")) }
+        // 표나 글을 복사하면 글과 함께 그 모습의 그림도 담는 프로그램이 있다.
+        let Some(t) = c.as_ref().and_then(|c| c.text()).filter(|t| !t.is_empty()) else {
+            if !c.is_some_and(|c| !self.is_deck() && self.paste_photos(&c, cx)) { cx.emit(note("붙여 넣을 것이 없습니다")) }
+            return;
+        };
         self.insert_text(&t.replace("\r\n", "\n").replace('\r', "\n"), cx);
     }
     pub(super) fn undo_word(&mut self, again: bool, cx: &mut Context<Self>) {
@@ -477,6 +483,12 @@ impl View {
         let Some(at) = self.edit.caret.as_ref().map(|c| sorted(c.pick)) else { return cx.emit(note("표를 넣을 곳을 먼저 눌러 주세요")) };
         self.write("/api/edit", json!({ "at": at, "table": ask }), cx);
     }
+    /// 커서 자리에 그림을 글자처럼 넣는다.
+    pub(super) fn put_photo(&mut self, path: &std::path::Path, size: [f64; 2], cx: &mut Context<Self>) -> bool {
+        self.stop_pen(cx);
+        let Some(at) = self.edit.caret.as_ref().map(|c| sorted(c.pick)) else { cx.emit(note("그림을 넣을 곳을 먼저 눌러 주세요")); return false };
+        self.write("/api/edit", json!({ "at": at, "pic": path.to_string_lossy(), "size": size }), cx)
+    }
     /// 커서가 놓인 문단
     pub(super) fn shaped(&self) -> Spot { self.para_at().or_else(|| self.first_para()).cloned().unwrap_or(Spot { para: 0, style: String::new(), list: String::new(), align: "left".into(), cell: 0 }) }
 
@@ -494,6 +506,7 @@ impl View {
             Cmd::new("다시 하기", redo, act(me, |s, _, cx| s.undo_word(true, cx))).of("고치기").off(self.edit.steps[1] == 0),
             Cmd::new("잘라내기", "Ctrl+X", act(me, |s, _, cx| s.cut_text(cx))).of("고치기").off(!some),
             Cmd::new("붙여넣기", "Ctrl+V", act(me, |s, _, cx| s.paste_text(cx))).of("고치기").off(!on && !deck),
+            Cmd::new("그림 넣기", "", act(me, |s, w, cx| s.ask_photo(w, cx))).of("고치기").off(!on),
             Cmd::new("쪽 나누기", "", act(me, |s, _, cx| s.insert_text("\u{c}", cx))).of("고치기").off(!on),
             look("굵게", "Ctrl+B", json!({ "b": !w.bold })).on(w.bold), look("기울임꼴", "Ctrl+I", json!({ "i": !w.italic })).on(w.italic), look("밑줄", "Ctrl+U", json!({ "u": !w.under })).on(w.under), look("취소선", "", json!({ "strike": !w.strike })).on(w.strike),
             look("위 첨자", "", json!({ "up": if w.up == 1 { "" } else { "super" } })).on(w.up == 1), look("아래 첨자", "", json!({ "up": if w.up == -1 { "" } else { "sub" } })).on(w.up == -1),
@@ -503,7 +516,7 @@ impl View {
             para("글머리 기호", "Ctrl+Shift+L", if p.list == "bullet" { json!({ "list": false }) } else { json!({ "list": "bullet" }) }).on(p.list == "bullet"), para("번호 매기기", "", if p.list == "number" { json!({ "list": false }) } else { json!({ "list": "number" }) }).on(p.list == "number"),
             para("들여쓰기", "", json!({ "indent": 1 })), para("내어쓰기", "", json!({ "indent": -1 })),
         ];
-        if deck { l.retain(|c| *c.name != *"쪽 나누기"); l.extend(self.slide_commands(me)) } else { l.extend(self.styles(me)) }
+        if deck { l.retain(|c| !["쪽 나누기", "그림 넣기"].contains(&&*c.name)); l.extend(self.slide_commands(me)) } else { l.extend(self.styles(me)) }
         if p.cell > 0 && self.writing() { l.extend(self.table_commands(me)) }
         l.push(Cmd::new("서식 도구 줄", "", Rc::new(|_, cx| crate::prefs::change(cx, |p| p.tools = !p.tools))).of("서식").on(self.tools));
         for c in &mut l { c.own = !c.key.is_empty() }
@@ -527,6 +540,7 @@ impl View {
     pub(super) fn word_menu(&mut self, p: [f64; 2], cx: &mut Context<Self>) -> Vec<Cmd> {
         let Some(d) = self.pages.clone() else { return vec![] };
         if self.is_deck() { return self.slide_menu(&d, p, cx) }
+        if !self.edit.stale { self.pick_still(&d, p, cx); }
         let [a, b] = self.picked_text();
         // 고르지 않은 곳을 누르면 커서를 그리로 옮긴다.
         if let Some((at, tail)) = d.aim(self.sight(), p).filter(|(at, _)| !(a..b).contains(at) && !self.edit.stale) { self.text = [at, at]; self.aimed(tail, cx) }
@@ -571,6 +585,7 @@ impl View {
         if !self.edit.stale {
             if let Some(c) = &mut self.edit.caret { c.units = None }
             self.laid_shapes(cx);
+            if self.drag != Drag::Shape { self.edit.haul = None }
             if std::mem::take(&mut self.edit.follow) { self.follow_caret() }
         }
         cx.notify();
@@ -582,6 +597,7 @@ impl View {
         if !self.edit.held.is_empty() && !self.edit.stale { self.loosen(window, cx) }
         let (s, t, alone) = (self.sight(), self.theme(), self.text[0] == self.text[1]);
         let mut l = self.slide_box(d, window, cx);
+        l.extend(self.still_box(d));
         let Some(c) = &mut self.edit.caret else { return l };
         let Some([x, a, b]) = d.caret(s, self.text[1], c.tail) else { l.push(self.edit.pen.clone().into_any_element()); return l };
         let to = [(x + s.scroll[0]) / s.zoom, (a + s.scroll[1]) / s.zoom, (b + s.scroll[1]) / s.zoom];
@@ -634,6 +650,48 @@ pub(in crate::view) mod tests {
                 assert!(n > 200);
             });
         }
+    }
+
+    #[gpui::test]
+    fn pictures_are_letters(cx: &mut TestAppContext) {
+        cx.set_global(Prefs::default());
+        let dir = std::env::temp_dir().join(format!("betterms-still-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = dir.join("그림.png");
+        image::RgbImage::from_pixel(200, 100, image::Rgb([200, 60, 60])).save(&png).unwrap();
+        for ext in ["docx", "hwpx"] {
+            let (v, cx) = cx.add_window_view(|w, cx| View::new(format!("새 문서.{ext}"), None, false, w, cx));
+            cx.run_until_parked();
+            v.update_in(cx, |v, w, cx| v.focus.focus(w, cx));
+            cx.simulate_input("가나");
+            keys(cx, "left");
+            cx.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_image(&gpui::Image::from_bytes(gpui::ImageFormat::Png, std::fs::read(&png).unwrap()))));
+            keys(cx, "ctrl-v");
+            assert_eq!(line(&v, 0, cx), "가\u{fffc}나", "{ext}");
+            let size = |v: &View| v.pages.as_ref().unwrap().stills.iter().map(|f| [f.seat[2].round(), f.seat[3].round()]).collect::<Vec<_>>();
+            let spot = |v: &View| { let d = v.pages.as_ref().unwrap(); d.still(v.sight(), &d.stills[0]).unwrap() };
+            let point = |v: &View, p: [f64; 2]| v.area.origin + gpui::point(px(p[0] as f32), px(p[1] as f32));
+            assert_eq!(v.read_with(cx, |v, _| size(v)), [[200.0, 100.0]], "{ext}");
+            // 누르면 고르고, 모서리를 끌면 비율대로 커진다.
+            let (mid, edge) = v.read_with(cx, |v, _| { let [x, y, w, h] = spot(v); (point(v, [x + w / 2.0, y + h / 2.0]), point(v, [x + w, y + h])) });
+            cx.simulate_click(mid, gpui::Modifiers::default());
+            cx.run_until_parked();
+            assert_eq!(v.read_with(cx, |v, _| v.edit.caret.as_ref().map(|c| c.pick)), Some([[0, 1], [0, 2]]), "{ext}");
+            cx.simulate_mouse_down(edge, MouseButton::Left, gpui::Modifiers::default());
+            let to = edge + gpui::point(px(100.0 * v.read_with(cx, |v, _| v.zoom) as f32), px(0.0));
+            cx.simulate_mouse_move(to, MouseButton::Left, gpui::Modifiers::default());
+            cx.simulate_mouse_up(to, MouseButton::Left, gpui::Modifiers::default());
+            cx.run_until_parked();
+            assert_eq!(v.read_with(cx, |v, _| (size(v), v.edit.haul.is_none())), (vec![[300.0, 150.0]], true), "{ext}");
+            // 잘라서 옮겨도 크기가 그대로다.
+            keys(cx, "ctrl-x");
+            assert_eq!((line(&v, 0, cx).as_str(), v.read_with(cx, |v, _| size(v).len())), ("가나", 0), "{ext}");
+            keys(cx, "end ctrl-v");
+            assert_eq!((line(&v, 0, cx).as_str(), v.read_with(cx, |v, _| size(v))), ("가나\u{fffc}", vec![[300.0, 150.0]]), "{ext}");
+            keys(cx, "backspace");
+            assert_eq!(line(&v, 0, cx), "가나", "{ext}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[gpui::test]

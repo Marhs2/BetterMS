@@ -215,4 +215,45 @@ mod tests {
         }
         if keep.is_none() { std::fs::remove_dir_all(dir).unwrap() }
     }
+
+    #[test]
+    fn pictures_sit_in_the_text() {
+        let keep = std::env::var("BLANK").ok();
+        let dir = keep.clone().map_or(std::env::temp_dir().join(format!("betterms-pic-{}", std::process::id())), Into::into);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ask = |to: &str, v: Value| -> Value { serde_json::from_slice(&crate::handle(to, v.to_string().as_bytes()).body).unwrap() };
+        let png = dir.join("p.png");
+        std::fs::write(&png, b"\x89PNG\r\n\x1a\n").unwrap();
+        for ext in ["docx", "hwpx"] {
+            let id = ask("/api/open", json!({ "path": format!("새 문서.{ext}"), "blank": true, "seats": true }))["id"].clone();
+            let edit = |v: Value| { let mut v = v; v["id"] = id.clone(); ask("/api/edit", v) };
+            edit(json!({ "at": [[0, 0], [0, 0]], "text": "가다나" }));
+            // 고른 글을 바꾸고, 쪽보다 크면 줄인다.
+            let pic = |at: Value, size: Value| edit(json!({ "at": at, "pic": png, "size": size }));
+            assert_eq!(pic(json!([[0, 1], [0, 2]]), json!([100, 50]))["at"], json!([[0, 2], [0, 2]]));
+            assert_eq!(pic(json!([[0, 3], [0, 3]]), json!([1000, 4000]))["at"], json!([[0, 4], [0, 4]]));
+            let look = |name: &str| {
+                let to = dir.join(format!("{name}.{ext}"));
+                ask("/api/save", json!({ "id": id, "path": to, "copy": true }));
+                let t = ask("/api/open", json!({ "path": to, "seats": true })).to_string();
+                let z = zip::ZipArchive::new(std::fs::File::open(&to).unwrap()).unwrap();
+                (t, z.file_names().filter(|n| n.as_ref().is_ok_and(|n| n.ends_with(".png"))).count())
+            };
+            let (t, n) = look("그림");
+            assert_eq!((t.matches("class=\\\"im\\\"").count(), n), (2, 2), "{t}");
+            assert!(t.contains("data-o=\\\"0,1,1\\\"") && t.contains("width:100"), "{t}");
+            // 되돌린 그림은 파일에 남지 않는다.
+            for _ in 0..2 { ask("/api/undo", json!({ "id": id })); }
+            assert_eq!((look("되돌림").0.matches("class=\\\"im\\\"").count(), look("되돌림").1), (0, 0));
+            for _ in 0..2 { ask("/api/undo", json!({ "id": id, "again": true })); }
+            assert_eq!(look("다시").1, 2);
+            // 크기를 바꿔도 고른 채다. 그림이 아니면 고치지 않는다.
+            let at = json!([[0, 1], [0, 2]]);
+            assert_eq!(edit(json!({ "at": at, "grow": [200, 80] }))["at"], at);
+            assert!(look("키움").0.contains("width:200") && look("키움").0.contains("height:80"), "{}", look("키움").0);
+            assert!(edit(json!({ "at": [[0, 0], [0, 1]], "grow": [200, 80] }))["error"].is_string());
+            assert!(edit(json!({ "at": [[0, 0], [0, 0]], "pic": dir.join("없음"), "size": [1, 1] }))["error"].is_string());
+        }
+        if keep.is_none() { std::fs::remove_dir_all(dir).unwrap() }
+    }
 }

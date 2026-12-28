@@ -77,6 +77,26 @@ fn rename(k: &mut Node, theirs: &[(String, String)], map: &HashMap<String, Strin
 }
 
 
+/// 넣을 수 있는 그림 파일: (내용, 확장자, 종류)
+pub fn photo(file: &str) -> Res<(Vec<u8>, &'static str, &'static str)> {
+    let b = std::fs::read(file).map_err(|_| "그림 파일을 읽지 못했습니다.")?;
+    let (ext, mime) = match &b[..] {
+        [0x89, b'P', b'N', b'G', ..] => ("png", "image/png"),
+        [0xff, 0xd8, ..] => ("jpeg", "image/jpeg"),
+        [b'G', b'I', b'F', ..] => ("gif", "image/gif"),
+        [b'B', b'M', ..] => ("bmp", "image/bmp"),
+        _ => return Err("PNG, JPG, GIF, BMP 그림만 넣을 수 있습니다.".into()),
+    };
+    Ok((b, ext, mime))
+}
+/// 글 속에 놓을 그림의 크기. `ask`의 화소를 `unit`배 하고, 자리보다 크면 비율대로 줄인다.
+pub fn fit(ask: &Value, unit: f64, room: [f64; 2]) -> Res<[f64; 2]> {
+    let n = |i: usize| ask["size"][i].as_f64().filter(|n| n.is_finite() && *n >= 1.0).map(|n| n * unit).ok_or("그림의 크기가 잘못되었습니다.");
+    let (w, h) = (n(0)?, n(1)?);
+    let k = (room[0] / w).min(room[1] / h).min(1.0);
+    Ok([w, h].map(|n| (n * k).round().max(1.0)))
+}
+
 impl Package {
     /// 아직 없는 이름
     pub fn fresh(&self, stem: &str, ext: &str) -> String {
@@ -188,14 +208,7 @@ impl Package {
 
     /// 그림 파일을 `stem`으로 시작하는 이름으로 넣고 `from`이 가리키게 한 뒤 관계 번호를 돌려준다.
     pub fn picture(&mut self, from: &str, stem: &str, file: &str) -> Res<String> {
-        let b = std::fs::read(file).map_err(|_| "그림 파일을 읽지 못했습니다.")?;
-        let (ext, mime) = match &b[..] {
-            [0x89, b'P', b'N', b'G', ..] => ("png", "image/png"),
-            [0xff, 0xd8, ..] => ("jpeg", "image/jpeg"),
-            [b'G', b'I', b'F', ..] => ("gif", "image/gif"),
-            [b'B', b'M', ..] => ("bmp", "image/bmp"),
-            _ => return Err("PNG, JPG, GIF, BMP 그림만 넣을 수 있습니다.".into()),
-        };
+        let (b, ext, mime) = photo(file)?;
         let path = self.fresh(stem, ext);
         self.typed(ext, mime)?;
         self.blobs.insert(path.clone(), b.into());

@@ -270,7 +270,7 @@ impl Word {
         let p = self.para(i)?;
         let spot = self.paras()[i];
         let w = p.pre();
-        let wide = self.room(i)?;
+        let wide = self.room(i)?[0];
         let each = (wide / cols as f64).floor().max(100.0);
         let side = |s: &str| format!("<{w}{s} {w}val=\"single\" {w}sz=\"4\" {w}space=\"0\" {w}color=\"auto\"/>");
         let edges: String = ["top", "left", "bottom", "right", "insideH", "insideV"].map(side).concat();
@@ -293,20 +293,21 @@ impl Word {
         Ok([(no, 0), (no, 0)])
     }
 
-    /// 문단이 놓인 칸이나 쪽의 글 너비 (트윕)
-    fn room(&self, i: usize) -> Res<f64> {
+    /// 문단이 놓인 칸이나 쪽의 글 너비와, 쪽의 글 높이 (트윕)
+    pub(super) fn room(&self, i: usize) -> Res<[f64; 2]> {
         let t = self.text();
         let at = self.paras()[i];
         let num = |n: Option<&Node>, k: &str, d: f64| n.and_then(|n| n.a(k)).and_then(|v| v.parse::<f64>().ok()).unwrap_or(d);
-        if let Some(c) = places(t, "tc")?.into_iter().rfind(|p| p.a < at.a && at.b <= p.b) {
-            let c = tree(&t[c.a..c.b])?.pop().ok_or(ODD)?;
-            return Ok((num(c.c("tcPr").and_then(|p| p.c("tcW")), "w", 4000.0) - 216.0).max(400.0));
-        }
         let s = places(t, "sectPr")?.into_iter().find(|p| p.b > at.a).map(|p| tree(&t[p.a..p.b])).transpose()?.and_then(|mut n| n.pop()).unwrap_or_default();
         let (size, mar, cols) = (s.c("pgSz"), s.c("pgMar"), s.c("cols"));
+        let tall = (num(size, "h", 16838.0) - num(mar, "top", 1440.0).abs() - num(mar, "bottom", 1440.0).abs()).max(1000.0);
+        if let Some(c) = places(t, "tc")?.into_iter().rfind(|p| p.a < at.a && at.b <= p.b) {
+            let c = tree(&t[c.a..c.b])?.pop().ok_or(ODD)?;
+            return Ok([(num(c.c("tcPr").and_then(|p| p.c("tcW")), "w", 4000.0) - 216.0).max(400.0), tall]);
+        }
         let wide = num(size, "w", 11906.0) - num(mar, "left", 1440.0) - num(mar, "right", 1440.0) - num(mar, "gutter", 0.0);
         let n = num(cols, "num", 1.0).max(1.0);
-        Ok(((wide - (n - 1.0) * num(cols, "space", 720.0)) / n).max(1000.0))
+        Ok([((wide - (n - 1.0) * num(cols, "space", 720.0)) / n).max(1000.0), tall])
     }
 }
 

@@ -100,6 +100,16 @@ pub struct Frame {
     pub photo: bool,
 }
 
+/// 글자처럼 놓인 그림
+pub struct Still {
+    /// 글에서의 자리
+    pub at: u32,
+    /// 글자 자리의 왼쪽과 줄 바닥에서 떨어진 만큼, 폭과 높이
+    pub seat: [f32; 4],
+    /// 엔진에서의 주소. 차트처럼 파일이 아니면 없다.
+    pub src: Option<String>,
+}
+
 /// 문서를 보는 방식: 바뀐 곳과 메모를 보일지, 쪽 없이 한 줄기로 읽을지, 두 쪽씩 놓을지
 #[derive(Clone, Copy, Default, PartialEq)]
 pub struct Way { pub marks: bool, pub read: bool, pub two: bool }
@@ -139,6 +149,7 @@ pub struct Doc {
     pub side: String,
     pub canvases: Vec<Canvas>,
     pub pages: Vec<Page>,
+    pub stills: Vec<Still>,
     /// 그림마다 하나씩, 그 자체로 온전한 SVG
     pub pics: Vec<String>,
     /// 슬라이드라 한 장씩 넘겨 본다.
@@ -969,6 +980,8 @@ impl Maker {
                 match g.what {
                     What::Box(b) => {
                         later.push((b as usize, left + x, y + h - p.outer[b as usize][1]));
+                        let t = p.boxes[b as usize];
+                        if let (true, Some(w), Some(h)) = (t.is("im"), t.px("width"), t.px("height")) { let m = t.four("margin"); self.doc.stills.push(Still { at: g.at, seat: [m[3], m[2], w, h], src: t.media() }) }
                     }
                     What::Tab => if let Some((_, w, lead)) = widths.iter().find(|w| w.0 == k).filter(|w| !w.2.is_empty() && w.2 != "none") {
                         let kind = if matches!(*lead, "dot" | "middleDot") { Kind::Dots } else { Kind::Fill };

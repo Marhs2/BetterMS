@@ -4,6 +4,7 @@ use super::edit::note;
 use super::slide::{shown, sized, stretch, KNOBS};
 use super::*;
 use gpui::{fill, point, CursorStyle, ExternalPaths, PathPromptOptions};
+use crate::page::Still;
 use serde_json::{json, Value};
 
 const STILL: [f32; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
@@ -224,8 +225,83 @@ impl View {
         let ([x, y, w, h], moving, ink) = (self.fig_seat(s, at), self.edit.haul.as_ref().is_some_and(|m| m.on), rgba(self.theme().accent));
         // 고정한 쪽 뒤로 밀려 들어간 테두리는 가린다.
         let cut = [0, 1].map(|i| if at[i] < s.edge(i) { 0.0 } else { s.edge(i) * self.zoom });
-        Some(canvas(|_, _, _| (), move |b, _, window, _| {
-            let o = b.origin + point(px(HEAD[0] as f32), px(HEAD[1] as f32));
+        Some(rim([x, y, w, h], moving, ink, HEAD, cut))
+    }
+
+    // ── 글 속의 그림 ──
+
+    /// 고른 것이 그림 하나면 그 그림
+    fn still<'a>(&self, d: &'a Doc) -> Option<&'a Still> {
+        let [a, b] = [self.text[0].min(self.text[1]), self.text[0].max(self.text[1])];
+        d.stills.iter().find(|f| self.writing() && !self.is_deck() && f.at == a && f.at + '\u{fffc}'.len_utf8() as u32 == b)
+    }
+    fn still_knob(&self, d: &Doc, p: [f64; 2]) -> Option<usize> {
+        let [x, y, w, h] = d.still(self.sight(), self.still(d)?)?;
+        (0..8).find(|k| shown(&[0.0, 0.0, w as f32, h as f32], *k, 1.0) && (x + w * KNOBS[*k][0] as f64 - p[0]).hypot(y + h * KNOBS[*k][1] as f64 - p[1]) <= 7.0)
+    }
+    fn still_under(&self, d: &Doc, p: [f64; 2]) -> Option<u32> {
+        if !self.is_word() || self.is_deck() { return None }
+        let at = d.under(self.sight(), p)?;
+        let [x, y, w, h] = d.still(self.sight(), d.stills.iter().find(|f| f.at == at)?)?;
+        ((x..x + w).contains(&p[0]) && (y..y + h).contains(&p[1])).then_some(at)
+    }
+    /// 누른 자리의 그림을 고른다. 없으면 거짓
+    pub(super) fn pick_still(&mut self, d: &Doc, p: [f64; 2], cx: &mut Context<Self>) -> bool {
+        // 고치지 않는 동안에는 그림에 걸린 링크가 먼저다.
+        let Some(at) = self.still_under(d, p).filter(|_| self.writing() || self.link(d, p).is_none()) else { return false };
+        self.text = [at, at + '\u{fffc}'.len_utf8() as u32];
+        self.aimed(false, cx);
+        true
+    }
+    pub(super) fn still_down(&mut self, d: &Doc, p: [f64; 2], cx: &mut Context<Self>) -> bool {
+        self.edit.haul = None;
+        if let Some((k, f)) = self.still_knob(d, p).zip(self.still(d)) {
+            let was = [0.0, 0.0, f.seat[2] as f64, f.seat[3] as f64];
+            self.edit.haul = Some(Haul { from: p, scroll: self.scroll, knob: Some(k), was, to: was, on: false });
+            self.drag = Drag::Shape;
+            return true;
+        }
+        self.drag = Drag::None;
+        self.pick_still(d, p, cx)
+    }
+    pub(super) fn pull_still(&mut self, p: [f64; 2], cx: &mut Context<Self>) {
+        let Some(Haul { from, scroll, knob: Some(k), was, to, on }) = &mut self.edit.haul else { return };
+        let by = [0, 1].map(|i| (p[i] - from[i] + self.scroll[i] - scroll[i]) / self.zoom);
+        *on |= by[0].hypot(by[1]) * self.zoom >= 3.0;
+        if *on { *to = sized(STILL, [was[2] as f32, was[3] as f32], *k, by.map(|n| n as f32), !self.edit.shift).map(|n| n as f64) }
+        cx.notify();
+    }
+    pub(super) fn drop_still(&mut self, cx: &mut Context<Self>) {
+        self.drag = Drag::None;
+        let size = self.edit.haul.as_ref().filter(|m| m.on).map(|m| [m.to[2], m.to[3]]);
+        let at = self.edit.caret.as_ref().map(|c| [c.pick[0].min(c.pick[1]), c.pick[0].max(c.pick[1])]);
+        // 쪽을 다시 놓을 때까지 새 크기를 보여 둔다.
+        if !size.zip(at).is_some_and(|(n, at)| self.write("/api/edit", json!({ "at": at, "grow": n }), cx)) { self.edit.haul = None }
+    }
+    pub(super) fn still_cursor(&self, d: &Doc, p: [f64; 2]) -> Option<CursorStyle> {
+        self.still_knob(d, p).map(|k| stretch(STILL, k)).or_else(|| self.still_under(d, p).filter(|_| self.writing() || self.link(d, p).is_none()).map(|_| CursorStyle::Arrow))
+    }
+    pub(super) fn still_box(&self, d: &Doc) -> Option<gpui::AnyElement> {
+        let [x, y, w, h] = d.still(self.sight(), self.still(d)?)?;
+        let (moved, z, ink) = (self.edit.haul.as_ref().filter(|m| m.on), self.zoom, rgba(self.theme().accent));
+        Some(rim(moved.map_or([x, y, w, h], |m| [x + m.to[0] * z, y + m.to[1] * z, m.to[2] * z, m.to[3] * z]), moved.is_some(), ink, [0.0; 2], [0.0; 2]))
+    }
+    /// 고른 것이 그림 하나면 그 파일을 복사한다.
+    pub(super) fn copy_still(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some((src, size)) = self.pages.as_ref().and_then(|d| { let f = self.still(d)?; Some((f.src.clone()?, [f.seat[2] as f64, f.seat[3] as f64])) }) else { return false };
+        let r = betterms::handle(&src, b"");
+        let Some(kind) = gpui::ImageFormat::from_mime_type(&r.mime).filter(|_| r.status == 200) else { return false };
+        let m = gpui::Image::from_bytes(kind, r.body.into());
+        self.edit.photo = Some((m.id, size));
+        cx.write_to_clipboard(ClipboardItem::new_image(&m));
+        true
+    }
+}
+
+/// 고른 그림의 테두리와 손잡이. `head`는 겉에서 비켜난 만큼, `cut`은 가릴 만큼이다.
+fn rim([x, y, w, h]: [f64; 4], moving: bool, ink: gpui::Rgba, head: [f64; 2], cut: [f64; 2]) -> gpui::AnyElement {
+        canvas(|_, _, _| (), move |b, _, window, _| {
+            let o = b.origin + point(px(head[0] as f32), px(head[1] as f32));
             let on = |x: f64, y: f64, w: f64, h: f64| Bounds { origin: o + point(px(x as f32), px(y as f32)), size: size(px(w as f32), px(h as f32)) };
             let clip = Bounds::from_corners(o + point(px(cut[0] as f32), px(cut[1] as f32)), b.bottom_right());
             window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |window| {
@@ -234,8 +310,7 @@ impl View {
                     window.paint_quad(fill(on(x + w * a as f64 - 4.5, y + h * c as f64 - 4.5, 9.0, 9.0), rgba(0xffffffff)).corner_radii(px(4.5)).border_widths(px(1.5)).border_color(ink));
                 }
             });
-        }).absolute().top_0().left_0().size_full().into_any_element())
-    }
+        }).absolute().top_0().left_0().size_full().into_any_element()
 }
 
 #[cfg(test)]

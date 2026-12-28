@@ -727,6 +727,7 @@ impl View {
             if self.is_deck() { self.deck_down(&d, e, p, cx); return cx.notify() }
             // 글을 고치는 동안에는 링크도 글이다.
             self.book.press = (e.click_count == 1 && !e.modifiers.shift && (!self.writing() || ctrl(e.modifiers))).then_some(p);
+            if !e.modifiers.shift && !ctrl(e.modifiers) && self.still_down(&d, p, cx) { return cx.notify() }
             let Some((at, tail)) = d.aim(self.sight(), p) else { return };
             self.text = match e.click_count { 2 => d.word(at), 3 => d.para(at), _ if e.modifiers.shift => [self.text[0], at], _ => [at, at] };
             self.drag = if e.click_count > 1 { Drag::None } else { Drag::Text };
@@ -774,7 +775,7 @@ impl View {
         if let Drag::Size(axis, i, _) = self.drag { self.drag = Drag::Size(axis, i, p[axis]); return cx.notify() }
         if let Drag::Side(left) = self.drag { self.drag_side(left, p[0]); return cx.notify() }
         if let Drag::Notes(bottom) = self.drag { self.drag_notes(bottom, p[1]); return cx.notify() }
-        if self.drag == Drag::Shape { return if self.sheet.is_some() { self.pull_fig(p, cx) } else { self.pull_shapes(p, cx) } }
+        if self.drag == Drag::Shape { return if self.sheet.is_some() { self.pull_fig(p, cx) } else if self.is_deck() { self.pull_shapes(p, cx) } else { self.pull_still(p, cx) } }
         if let Drag::Pan(from, at) = self.drag {
             self.scroll_to([0, 1].map(|i| at[i] - p[i] + from[i]));
             self.scroll = self.goal;

@@ -181,6 +181,15 @@ impl Doc {
         Some([to(c.x + l.x + x, 0), to(y - size * 0.92, 1), to(y + size * 0.26, 1)])
     }
 
+    /// 글 속의 그림이 놓인 화면 자리: 왼쪽, 위, 폭, 높이
+    pub fn still(&self, s: Sight, f: &crate::page::Still) -> Option<[f64; 4]> {
+        let (p, c, l) = self.row_at(f.at, false)?;
+        let x = self.glyphs(c, l).find(|g| l.text.start + g.at as u32 == f.at)?.x;
+        let (o, [left, gap, w, h]) = (self.corner(p, s, self.size()[0]), f.seat);
+        let at = [c.x + l.x + x + left, c.y + l.y - c.zero() + l.h - gap - h].map(|n| n as f64 * s.zoom);
+        Some([o[0] + at[0], o[1] + at[1], w as f64 * s.zoom, h as f64 * s.zoom])
+    }
+
     /// 화면 자리를 쪽 안의 자리로 바꾼다.
     pub fn inside(&self, i: usize, s: Sight, p: [f64; 2]) -> [f32; 2] {
         let o = self.corner(&self.pages[i], s, self.size()[0]);

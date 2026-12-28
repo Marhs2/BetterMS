@@ -102,13 +102,15 @@ pub struct Edit {
     /// 시트: 고른 그림(시트, 차례, 번호)과, 끌고 있거나 옮긴 뒤 아직 다시 읽지 않은 그림
     pub(super) fig: Option<(usize, usize, Option<String>)>,
     pub(super) haul: Option<figure::Haul>,
+    /// Word와 한글: 복사한 그림과 그 크기
+    pub(super) photo: Option<(u64, [f64; 2])>,
 }
 
 impl Edit {
     pub(super) fn new(focus: &FocusHandle, cx: &mut Context<View>) -> Edit {
         let pen = cx.new(|cx| { let mut f = Field::new(cx); (f.focus, f.guest, f.quiet) = (focus.clone(), true, true); f });
         let watch = cx.observe(&pen, |s: &mut View, _, cx| s.penned(cx));
-        Edit { pen, _watch: watch, at: None, jobs: VecDeque::new(), task: Task::ready(()), busy: false, left: 0, real: false, steps: [0; 2], clip: None, early: vec![], stale: false, turn: 0, moving: false, moved: vec![], land: None, warned: false, clash: None, later: None, tag: None, dye: None, kept: 0, caret: None, held: VecDeque::new(), lay: Task::ready(()), shapes: Default::default(), laying: false, loose: false, follow: false, repic: None, sent: String::new(), grid: None, picked: Default::default(), pull: None, clip_at: None, enter: false, near: false, shift: false, fig: None, haul: None }
+        Edit { photo: None, pen, _watch: watch, at: None, jobs: VecDeque::new(), task: Task::ready(()), busy: false, left: 0, real: false, steps: [0; 2], clip: None, early: vec![], stale: false, turn: 0, moving: false, moved: vec![], land: None, warned: false, clash: None, later: None, tag: None, dye: None, kept: 0, caret: None, held: VecDeque::new(), lay: Task::ready(()), shapes: Default::default(), laying: false, loose: false, follow: false, repic: None, sent: String::new(), grid: None, picked: Default::default(), pull: None, clip_at: None, enter: false, near: false, shift: false, fig: None, haul: None }
     }
 }
 

@@ -3,8 +3,9 @@
 
 use super::field_kind;
 use crate::ooxml::*;
+use crate::parts::REL;
 use crate::past::Past;
-use crate::raw::{clean, hits, letters, linked, node, places, plain, stretch, tree, without_attr, Node, Place, ODD};
+use crate::raw::{attr, clean, hits, letters, linked, node, places, plain, stretch, tag, tree, with_attr, without_attr, Node, Place, ODD};
 use serde_json::{json, Value};
 
 mod look;
@@ -89,6 +90,13 @@ impl Word {
         if ask["table"].is_object() {
             return self.table(at, &ask["table"]);
         }
+        if ask["grow"].is_array() {
+            return self.grow(at, &ask["grow"]).map(|()| at);
+        }
+        if let Some(f) = ask["pic"].as_str() {
+            let p = self.photo(at, f, ask)?;
+            return Ok([p, p]);
+        }
         Err("알 수 없는 고치기입니다.".into())
     }
 
@@ -105,7 +113,10 @@ impl Word {
         if let Some(l) = self.lock {
             return Err(l.into());
         }
-        self.pkg.sure(&Default::default(), &[])
+        self.pkg.size.reset();
+        // 넣었다가 되돌린 그림은 담지 않는다.
+        let (new, drop) = if self.pkg.blobs.is_empty() { Default::default() } else { crate::parts::orphans(&self.pkg)? };
+        self.pkg.sure(&new, &drop)
     }
     // ───────────── 자리 ─────────────
 
@@ -217,6 +228,59 @@ impl Word {
             self.swap_text(at.a, at.b, &one);
         }
         Ok(pos)
+    }
+
+    /// 고른 그림의 크기를 바꾼다.
+    fn grow(&mut self, at: [Pos; 2], size: &Value) -> Res<()> {
+        const NO: &str = "이 그림의 크기는 바꿀 수 없습니다.";
+        let [w, h] = crate::parts::fit(&json!({ "size": size }), 9525.0, [f64::MAX; 2])?;
+        let (no, off) = at[0];
+        let mut p = self.para(no)?;
+        let b = p.bits().into_iter().find(|b| b.run && b.from <= off && off < b.to).ok_or(NO)?;
+        let mut n = b.from;
+        let kid = p.at_mut(&b.path).kids.iter_mut().find(|k| { n += self::size(k); n > off }).filter(|k| k.name() == "drawing").ok_or(NO)?;
+        let held = kid.kids.iter_mut().find(|k| matches!(k.name(), "inline" | "anchor")).ok_or(NO)?;
+        let put = |n: &mut Node, w: f64, h: f64| n.open = with_attr(&with_attr(&n.open, "cx", &w.to_string()), "cy", &h.to_string());
+        let read = |n: &Node, k: &str| n.a(k).and_then(|v| v.parse::<f64>().ok()).filter(|v| *v > 0.0);
+        let ext = held.c_mut("extent").ok_or(NO)?;
+        let by = [w / read(ext, "cx").ok_or(NO)?, h / read(ext, "cy").ok_or(NO)?];
+        put(ext, w, h);
+        // 자른 그림이나 돌린 그림은 속의 크기가 다르므로 같은 비율로 키운다. 차트는 겉의 크기만 있다.
+        let inner = held.c_mut("graphic").and_then(|g| g.c_mut("graphicData")).and_then(|g| g.kids.iter_mut().find(|k| !k.name().is_empty()));
+        let inner = inner.and_then(|k| { let n = if k.c("grpSpPr").is_some() { "grpSpPr" } else { "spPr" }; k.c_mut(n) }).and_then(|k| k.c_mut("xfrm")).and_then(|k| k.c_mut("ext"));
+        if let Some(e) = inner {
+            if let (Some(a), Some(b)) = (read(e, "cx"), read(e, "cy")) { put(e, (a * by[0]).round(), (b * by[1]).round()) }
+        }
+        let spot = self.paras()[no];
+        self.swap_text(spot.a, spot.b, &[p]);
+        Ok(())
+    }
+
+    /// 그림을 글자 하나처럼 넣고 그 뒤의 자리를 돌려준다.
+    fn photo(&mut self, at: [Pos; 2], file: &str, ask: &Value) -> Res<Pos> {
+        const DRAW: &str = "http://schemas.openxmlformats.org/drawingml/2006";
+        if self.text().contains("purl.oclc.org/ooxml/wordprocessingml") {
+            return Err("엄격한 형식(Strict)의 파일에는 그림을 넣을 수 없습니다. Word에서 보통 문서로 저장해 주세요.".into());
+        }
+        let (no, off) = self.replace(at, "", &Value::Null)?;
+        self.paras = Some(places(self.text(), "p")?);
+        let [w, h] = crate::parts::fit(ask, 9525.0, self.room(no)?.map(|n| n * 635.0))?;
+        let main = self.main.clone();
+        let dir = main.rsplit_once('/').map_or(String::new(), |d| format!("{}/", d.0));
+        let r = self.pkg.picture(&main, &format!("{dir}media/image"), file)?;
+        let t = self.text();
+        let used = t.match_indices("docPr ").filter_map(|(i, _)| tag(t, t[..i].rfind('<')?)).filter_map(|t| attr(t.attrs, "id")?.parse::<u64>().ok()).max();
+        let id = used.unwrap_or(0) + 1;
+        let size = format!("cx=\"{w}\" cy=\"{h}\"");
+        let mut p = self.para(no)?;
+        let pre = p.pre();
+        put_text(&mut p, off, "\u{fffc}", false, &json!({}));
+        let b = p.bits().into_iter().find(|b| b.from == off && b.to > off && b.run).ok_or(ODD)?;
+        *p.at_mut(&b.path).kids.iter_mut().find(|k| k.name() == "t").ok_or(ODD)? = node(&format!(
+            "<{pre}drawing><wp:inline xmlns:wp=\"{DRAW}/wordprocessingDrawing\" distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\"><wp:extent {size}/><wp:docPr id=\"{id}\" name=\"그림 {id}\"/><wp:cNvGraphicFramePr><a:graphicFrameLocks xmlns:a=\"{DRAW}/main\" noChangeAspect=\"1\"/></wp:cNvGraphicFramePr><a:graphic xmlns:a=\"{DRAW}/main\"><a:graphicData uri=\"{DRAW}/picture\"><pic:pic xmlns:pic=\"{DRAW}/picture\"><pic:nvPicPr><pic:cNvPr id=\"{id}\" name=\"그림 {id}\"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip xmlns:r=\"{REL}\" r:embed=\"{r}\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext {size}/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></{pre}drawing>"));
+        let spot = self.paras()[no];
+        self.swap_text(spot.a, spot.b, &[p]);
+        Ok((no, off + 1))
     }
 
     /// `p`를 `off`에서 나누고 사이에 줄을 넣는다. (문단들, 마지막 줄의 끝)

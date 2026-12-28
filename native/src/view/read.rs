@@ -166,7 +166,7 @@ impl View {
     // ── 링크와 풀이 ──
 
     /// 화면 자리에 있는 링크와 그 글
-    fn link(&self, d: &Doc, p: [f64; 2]) -> Option<(Range<u32>, Goal)> {
+    pub(super) fn link(&self, d: &Doc, p: [f64; 2]) -> Option<(Range<u32>, Goal)> {
         if !d.areas.is_empty() {
             let (i, q) = d.over(self.sight(), p)?;
             return d.areas.iter().enumerate().find(|(_, (page, r, _))| *page == i as u32 && (r[0]..r[2]).contains(&q[0]) && (r[1]..r[3]).contains(&q[1])).map(|(k, a)| (k as u32..k as u32, a.2.clone()));
