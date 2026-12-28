@@ -54,7 +54,7 @@ cat > "$app/Contents/Info.plist" <<XML
 <key>NSHighResolutionCapable</key><true/>
 <key>CFBundleDocumentTypes</key><array><dict>
 <key>CFBundleTypeName</key><string>문서</string>
-<key>CFBundleTypeRole</key><string>Viewer</string>
+<key>CFBundleTypeRole</key><string>Editor</string>
 <key>LSHandlerRank</key><string>Alternate</string>
 <key>CFBundleTypeExtensions</key><array>$exts</array>
 </dict></array>
