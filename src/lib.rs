@@ -25,6 +25,16 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, RwLockReadGuard};
 use std::time::UNIX_EPOCH;
 
+/// 칸을 고칠 때 보일 글. 그대로 다시 넣으면 같은 값이 된다. `raw`는 시트가 준 글이고, `plain`이면 수식이나 수가 아니다.
+pub fn entry(raw: &str, plain: bool) -> Cow<'_, str> {
+    if !plain {
+        return calc::shown(raw);
+    }
+    let first = |c: &[char]| raw.starts_with(c) && !raw[1..].starts_with([' ', '-']);
+    let odd = raw.starts_with(['\'', '=']) || first(&['+', '-']) || calc::typed(raw, 0.0).is_some() || calc::error(raw).is_some() || matches!(raw.to_uppercase().as_str(), "TRUE" | "FALSE");
+    if odd { format!("'{raw}").into() } else { raw.into() }
+}
+
 enum Doc {
     Pack(Package),
     Book(Box<RwLock<xlsx::Book>>),
@@ -462,6 +472,14 @@ fn decode(b: &[u8]) -> (Cow<'_, str>, &'static str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn entries_read_back_as_the_same_text() {
+        for (raw, shown) in [("007", "'007"), ("가나", "가나"), ("=a", "'=a"), ("+82-10", "'+82-10"), ("- 할 일", "- 할 일"), ("true", "'true"), ("2026-12-28", "'2026-12-28"), ("#N/A", "'#N/A"), ("'x", "''x"), ("", "")] {
+            assert_eq!(entry(raw, true), shown);
+        }
+        assert_eq!(entry("=_xlfn.IFS(A1,1)", false), "=IFS(A1,1)");
+    }
 
     #[test]
     fn the_default_excel_password_is_not_asked() {

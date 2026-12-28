@@ -1,0 +1,672 @@
+//! 칸 고치기: 적기, 지우기, 잘라 붙이기, 채우기, 되돌리기, 저장. 셈과 파일은 엔진이 맡고, 여기서는 차례대로 시키고 바뀐 시트를 다시 읽는다.
+
+use super::*;
+use crate::cmd::combo;
+use crate::field::Field;
+use serde_json::{json, Value};
+use std::collections::VecDeque;
+use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+use std::ops::Range;
+use std::path::Path;
+
+/// 고치고 있는 칸. 행은 파일의 행이다.
+struct At {
+    tab: usize,
+    r: u32,
+    c: u32,
+    /// 고치기 전의 글
+    was: String,
+    /// 바로 적기 시작해 화살표로 끝낼 수 있다.
+    quick: bool,
+    /// 위의 수식 줄에서 고친다.
+    bar: bool,
+    /// 칸을 눌러 수식에 넣은 이름: 글 속의 자리, 누르기 시작한 칸과 끝낸 칸
+    aim: Option<(Range<usize>, [u32; 2], [u32; 2])>,
+}
+
+/// 한 칸에 적은 글: 시트, 파일의 행, 열
+#[derive(Clone, PartialEq)]
+pub(super) struct One(usize, u32, u32, String);
+
+/// 엔진에 차례로 시킬 일
+enum Job {
+    /// 고칠 것과, 한 칸에 적은 글이면 그 칸. `land`면 고친 자리를 고른다.
+    Put { body: Value, one: Option<One>, land: bool },
+    /// 되돌리기. 참이면 다시 하기
+    Turn(bool),
+    Save { path: String, force: bool, then: Option<Act> },
+}
+type Act = crate::cmd::Act;
+
+/// 복사한 자리. 클립보드의 글이 그대로면 서식과 수식까지 옮긴다.
+struct Clip { mark: u64, tab: usize, at: [u32; 4], cut: bool }
+
+pub struct Edit {
+    pub pen: Entity<Field>,
+    _watch: gpui::Subscription,
+    at: Option<At>,
+    jobs: VecDeque<Job>,
+    task: Task<()>,
+    busy: bool,
+    /// 아직 끝나지 않은 고치기의 수와, 엔진이 알려 준 저장할 것이 있는지
+    left: usize,
+    real: bool,
+    /// 되돌릴 수 있는 수와 다시 할 수 있는 수
+    steps: [u64; 2],
+    clip: Option<Clip>,
+    /// 답이 오기 전에 미리 보일 글과, 엔진이 셈을 마쳤는지
+    pub(super) early: Vec<(One, bool)>,
+    /// 화면의 시트가 엔진의 것보다 낡았다. `turn`은 엔진의 것이 바뀐 횟수다.
+    pub(super) stale: bool,
+    pub(super) turn: usize,
+    /// 다른 시트나 파일을 읽는 중이라 화면의 칸과 번호가 맞지 않는다.
+    pub(super) moving: bool,
+    /// 다시 읽으면 고를 자리
+    pub(super) land: Option<[u32; 4]>,
+    /// 한 번만 알리는 말: 계산하지 못한 수식
+    warned: bool,
+    /// 저장하지 않은 동안 다른 프로그램이 파일을 바꾼 때
+    pub clash: Option<(u64, u64)>,
+}
+
+impl Edit {
+    pub(super) fn new(focus: &FocusHandle, cx: &mut Context<View>) -> Edit {
+        let pen = cx.new(|cx| { let mut f = Field::new(cx); (f.focus, f.guest, f.quiet) = (focus.clone(), true, true); f });
+        let watch = cx.observe(&pen, |s: &mut View, _, cx| s.penned(cx));
+        Edit { pen, _watch: watch, at: None, jobs: VecDeque::new(), task: Task::ready(()), busy: false, left: 0, real: false, steps: [0; 2], clip: None, early: vec![], stale: false, turn: 0, moving: false, land: None, warned: false, clash: None }
+    }
+}
+
+fn note(text: impl Into<String>) -> Say { Say::Note(Note::new("edit", text)) }
+fn mark(text: &str) -> u64 { BuildHasherDefault::<DefaultHasher>::default().hash_one(text.trim_end_matches('\n')) }
+
+/// 오늘을 엑셀이 세는 날수로
+fn now() -> f64 {
+    let z = jiff::Zoned::now();
+    let days = z.date().since(jiff::civil::date(1899, 12, 30)).map_or(0, |s| s.get_days());
+    days as f64 + (z.hour() as f64 * 3600.0 + z.minute() as f64 * 60.0 + z.second() as f64) / 86400.0
+}
+
+/// 다른 표에서 복사한 글을 칸으로 나눈다. 따옴표로 감싼 칸에는 줄 바꿈과 탭이 들 수 있다.
+fn split(text: &str) -> Vec<Vec<String>> {
+    let mut rows = vec![vec![]];
+    let mut rest = text.strip_suffix('\n').unwrap_or(text);
+    loop {
+        let (mut cell, mut end) = (String::new(), None);
+        // 따옴표가 짝이 맞고 바로 뒤에서 칸이 끝날 때만 감싼 것으로 본다.
+        if let Some(q) = rest.strip_prefix('"') {
+            let mut i = 0;
+            while let Some(k) = q[i..].find('"') {
+                cell += &q[i..i + k];
+                i += k + 1;
+                if q[i..].starts_with('"') { cell.push('"'); i += 1 } else { if q[i..].is_empty() || q[i..].starts_with(['\t', '\n']) { end = Some(i + 1) } break }
+            }
+        }
+        let end = end.unwrap_or_else(|| { let n = rest.find(['\t', '\n']).unwrap_or(rest.len()); cell = rest[..n].into(); n });
+        rows.last_mut().unwrap().push(cell);
+        let Some(by) = rest[end..].chars().next() else { return rows };
+        if by == '\n' { rows.push(vec![]) }
+        rest = &rest[end + 1..];
+    }
+}
+
+/// 수식 끝에 빠뜨린 닫는 괄호를 채운다.
+fn close(mut t: String) -> String {
+    if !t.starts_with('=') { return t }
+    let (mut n, mut quote) = (0i32, None);
+    for c in t.chars() {
+        match (quote, c) { (Some(q), _) => if c == q { quote = None }, (_, '"' | '\'') => quote = Some(c), (_, '(') => n += 1, (_, ')') => n -= 1, _ => {} }
+    }
+    if quote.is_none() { (0..n).for_each(|_| t.push(')')) }
+    t
+}
+
+fn name(a: [u32; 2], b: [u32; 2]) -> String {
+    let one = |r: u32, c: u32| format!("{}{}", col_name(c), r + 1);
+    let (p, q) = (one(a[0].min(b[0]), a[1].min(b[1])), one(a[0].max(b[0]), a[1].max(b[1])));
+    if a == b { p } else { format!("{p}:{q}") }
+}
+
+impl View {
+    fn penned(&mut self, cx: &mut Context<Self>) {
+        if self.edit.at.is_none() && !self.edit.pen.read(cx).text.is_empty() { self.start(true, false, cx) }
+        cx.notify();
+    }
+    pub fn editing(&self) -> bool { self.edit.at.is_some() }
+    /// 이 시트의 칸을 고칠 수 있는지
+    pub fn can_edit(&self) -> bool { self.sheet.as_ref().is_some_and(|s| s.csv.is_none()) && !self.edit.moving }
+    /// 저장하지 않은 것이 있는지
+    pub fn unsaved(&self, cx: &gpui::App) -> bool { self.edit.real || self.edit.left > 0 || self.edit.at.as_ref().is_some_and(|a| a.was != self.edit.pen.read(cx).text) }
+    pub fn edit_clash(&self) -> Option<(u64, u64)> { self.edit.clash }
+    pub fn set_clash(&mut self, at: Option<(u64, u64)>) { self.edit.clash = at }
+    /// 고친 것을 버리기로 했다. 파일을 새로 읽었을 때도 부른다.
+    pub fn forsake(&mut self, cx: &mut Context<Self>) {
+        self.edit = Edit { turn: self.edit.turn + 1, ..Edit::new(&self.focus, cx) };
+    }
+
+    // ── 적기 ──
+
+    /// 이 칸에 있는 글. 엔진이 셈하는 중이면 방금 적은 글이다.
+    fn entry(&self, s: &Sheet, r: u32, c: u32) -> String {
+        self.edit.early.iter().rev().find(|(o, _)| (o.0, o.1, o.2) == (self.tab, r, c)).map_or_else(|| s.entry(r, c), |(o, _)| o.3.clone())
+    }
+    /// 고른 칸을 고치기 시작한다. `quick`이면 이미 적은 글이 새 글이다.
+    fn start(&mut self, quick: bool, bar: bool, cx: &mut Context<Self>) {
+        let Some(s) = self.sheet.clone() else { return };
+        if s.csv.is_some() { return cx.emit(note("CSV는 아직 고칠 수 없습니다")) }
+        if self.edit.moving { return }
+        if let Some(a) = &mut self.edit.at { a.bar = bar; return cx.notify() }
+        let (r, c) = s.base(self.sel[0], self.sel[1]);
+        let was = self.entry(&s, r, c);
+        if !quick { let t = was.clone(); self.edit.pen.update(cx, |p, cx| { p.fill(t); cx.notify() }) }
+        self.edit.at = Some(At { tab: self.tab, r, c, was, quick, bar, aim: None });
+        self.pin_tab(cx);
+        let i = s.shown(r).unwrap_or(self.sel[0]);
+        self.sel = [i, c, i, c];
+        self.picked(true, cx);
+    }
+    /// 고치는 문서는 미리 보기 탭으로 두지 않는다.
+    fn pin_tab(&mut self, cx: &mut Context<Self>) { if std::mem::take(&mut self.peek) { cx.emit(Say::Ready) } }
+
+    fn cancel(&mut self, cx: &mut Context<Self>) {
+        self.edit.at = None;
+        self.edit.pen.update(cx, |p, cx| { p.take(); cx.notify() });
+        cx.notify();
+    }
+    /// 적던 것을 칸에 넣는다.
+    pub fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(a) = self.edit.at.take() else { return };
+        let text = self.edit.pen.update(cx, |p, cx| { cx.notify(); close(p.take()) });
+        if text != a.was { self.put(json!({ "sheet": a.tab, "cells": [[a.r, a.c, text]] }), Some(One(a.tab, a.r, a.c, text)), false, window, cx) }
+        cx.notify();
+    }
+
+    /// 고치는 동안의 키. 받았으면 참
+    pub(super) fn pen_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(a) = &mut self.edit.at else { return false };
+        let (k, pen) = (&e.keystroke, self.edit.pen.clone());
+        let (m, tab, r, c) = (k.modifiers, a.tab, a.r, a.c);
+        // 수식을 적을 때 화살표는 글 안에서 움직인다.
+        let quick = a.quick && !pen.read(cx).text.starts_with('=');
+        let step = match k.key.as_str() {
+            "escape" => { self.cancel(cx); None }
+            "enter" if m.alt => { pen.update(cx, |p, cx| { p.insert("\n"); cx.notify() }); None }
+            "enter" => Some((if m.shift { -1 } else { 1 }, 0)),
+            "tab" if !ctrl(m) => Some((0, if m.shift { -1 } else { 1 })),
+            "up" if quick => Some((-1, 0)),
+            "down" if quick => Some((1, 0)),
+            "left" if quick => Some((0, -1)),
+            "right" if quick => Some((0, 1)),
+            "up" | "down" => None,
+            "f2" => { a.quick = !a.quick; None }
+            _ => { pen.update(cx, |p, cx| p.key(e, window, cx)); return true }
+        };
+        cx.stop_propagation();
+        let Some((dr, dc)) = step else { return true };
+        self.commit(window, cx);
+        if tab != self.tab {
+            // 다른 시트의 칸을 수식에 넣고 왔다.
+            self.book.goto = Some(((r as i64 + dr).max(0) as u32, (c as i64 + dc).max(0) as u32));
+            self.go_tab(tab, window, cx);
+        } else if let Some(s) = self.sheet.clone() {
+            let i = s.shown(r).unwrap_or(self.sel[0]);
+            let n = s.joint(r, c).filter(|_| dr > 0 || dc > 0).map_or([i, c], |m| [s.shown(m[2]).unwrap_or(i), m[3]]);
+            self.select(if dr != 0 { s.lines.step(n[0], dr, s.count[0]) } else { i }, if dc != 0 { s.cols.step(n[1], dc, s.count[1]) } else { c }, false, cx);
+        }
+        true
+    }
+
+    /// 수식에 칸의 이름을 넣을 차례면 넣는다. `r`은 파일의 행이고, `more`면 앞에서 누른 칸부터 여기까지다.
+    pub(super) fn aim(&mut self, r: u32, c: u32, more: bool, cx: &mut Context<Self>) -> bool {
+        let there = self.edit.at.as_ref().filter(|a| a.tab != self.tab).and_then(|_| self.meta.as_ref()?.names.get(self.tab).map(|n| format!("'{}'!", n.replace('\'', "''")))).unwrap_or_default();
+        let Some(a) = &mut self.edit.at else { return false };
+        let done = self.edit.pen.update(cx, |p, cx| {
+            let i = p.caret();
+            let old = a.aim.take().filter(|x| x.0.end == i);
+            if !p.text.starts_with('=') || old.is_none() && !p.text[..i].trim_end().ends_with(['=', '(', ',', '+', '-', '*', '/', '^', '&', '<', '>', ':', ';']) { return None }
+            let (at, from) = match old { Some((at, from, _)) => (at, if more { from } else { [r, c] }), None => (i..i, [r, c]) };
+            cx.notify();
+            Some((p.swap(at, &(there + &name(from, [r, c]))), from, [r, c]))
+        });
+        a.aim = done;
+        cx.notify();
+        a.aim.is_some()
+    }
+
+    pub(super) fn edit_aimed(&self) -> Option<[u32; 2]> { self.edit.at.as_ref()?.aim.as_ref().map(|a| a.2) }
+
+    // ── 여러 칸 ──
+
+    fn put(&mut self, mut body: Value, one: Option<One>, land: bool, window: &mut Window, cx: &mut Context<Self>) {
+        body["now"] = json!(now());
+        self.edit.left += 1;
+        self.pin_tab(cx);
+        if !body["copy"].is_object() { self.edit.clip = None }
+        self.edit.early.extend(one.clone().map(|o| (o, false)));
+        self.edit.jobs.push_back(Job::Put { body, one, land });
+        self.work(window, cx);
+        cx.notify();
+    }
+    fn wipe(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(s), n) = (self.sheet.clone().filter(|_| self.can_edit()), self.norm()) else { return };
+        if self.edit.left == 0 && s.filled(n).next().is_none() { return }
+        let body = if s.straight(n[0], n[2]) { json!({ "clear": [s.file(n[0]), n[1], s.file(n[2]), n[3]] }) } else { json!({ "cells": s.filled(n).map(|(r, c)| json!([r, c, ""])).collect::<Vec<_>>() }) };
+        self.put(with(body, self.tab), None, false, window, cx);
+    }
+    /// 복사한 자리를 적어 둔다. 머리글까지 복사했으면 글로만 붙인다.
+    pub(super) fn clip(&mut self, text: &str, head: bool) {
+        self.edit.clip = None;
+        let Some(s) = self.sheet.as_ref().filter(|_| !head) else { return };
+        let n = self.norm();
+        let end = [n[2].min(s.used[0].max(n[0])), n[3].min(s.used[1].max(n[1]))];
+        let whole = s.csv.is_none() && s.straight(n[0], end[0]) && (n[1]..=end[1]).all(|c| s.cols.size(c) > 0.0);
+        self.edit.clip = whole.then(|| Clip { mark: mark(text), tab: self.tab, at: [s.file(n[0]), n[1], s.file(end[0]), end[1]], cut: false });
+    }
+    fn cut(&mut self, cx: &mut Context<Self>) {
+        if !self.can_edit() { return }
+        self.copy_cells(false, cx);
+        match &mut self.edit.clip {
+            Some(c) => { c.cut = true; cx.emit(note("잘라냈습니다. 붙여 넣으면 옮겨집니다")) }
+            None => cx.emit(note("걸러지거나 숨은 칸이 섞여 있어 잘라낼 수 없습니다. 복사만 했습니다")),
+        }
+    }
+    fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(s), mut n) = (self.sheet.clone().filter(|_| self.can_edit()), self.norm()) else { return };
+        let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()).map(|t| t.replace("\r\n", "\n")).filter(|t| !t.is_empty()) else { return cx.emit(note("붙여 넣을 글이 없습니다")) };
+        // 열이나 행 전체를 골랐으면 복사한 크기만큼만 넣는다.
+        for i in [0, 1] { if n[i] == 0 && n[i + 2] + 1 == s.count[i] { n[i + 2] = n[i] } }
+        let m = mark(&text);
+        if let Some(c) = self.edit.clip.take().filter(|c| c.mark == m) {
+            let (tab, at, cut, end) = (c.tab, c.at, c.cut, n[2].max(n[0] + c.at[2] - c.at[0]));
+            if !cut { self.edit.clip = Some(c) }
+            if s.straight(n[0], end) {
+                self.put(json!({ "sheet": self.tab, "copy": { "sheet": tab, "at": at, "to": [s.file(n[0]), n[1], s.file(n[2]), n[3]] }, "cut": cut }), None, true, window, cx);
+                if cut && tab != self.tab { self.put(json!({ "sheet": tab, "clear": at }), None, false, window, cx) }
+                return;
+            }
+        }
+        let l = split(&text);
+        let (h, w) = (l.len() as u32, l.iter().map(Vec::len).max().unwrap_or(1) as u32);
+        let times = |n: u32, k: u32| if n % k == 0 { n } else { k };
+        let (rows, cols) = (times(n[2] - n[0] + 1, h), times(n[3] - n[1] + 1, w));
+        if rows as u64 * cols as u64 > 1 << 20 { return cx.emit(note("한 번에 붙여 넣기에는 칸이 너무 많습니다")) }
+        // 걸러진 행은 건너뛰고 보이는 줄에만 넣는다.
+        let cells: Vec<Value> = (0..rows).flat_map(|i| { let (r, l) = (s.file(n[0] + i), &l[(i % h) as usize]); (0..cols).filter_map(move |c| Some(json!([r, n[1] + c, l.get((c % w) as usize)?]))) }).collect();
+        self.put(json!({ "sheet": self.tab, "cells": cells }), None, true, window, cx);
+    }
+    /// 고른 자리의 첫 줄을 나머지에 채운다. 한 줄만 골랐으면 바로 앞줄을 가져온다.
+    fn fill(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(s), mut n) = (self.sheet.clone().filter(|_| self.can_edit()), self.norm()) else { return };
+        n[2] = n[2].min(s.used[0].max(n[0]));
+        if n[i] == n[i + 2] { if n[i] == 0 { return } n[i] -= 1 }
+        if !s.straight(n[0], n[2]) { return cx.emit(note("걸러지거나 숨은 행이 섞인 자리는 채울 수 없습니다")) }
+        let (mut at, mut to) = ([s.file(n[0]), n[1], s.file(n[2]), n[3]], [s.file(n[0]), n[1], s.file(n[2]), n[3]]);
+        at[i + 2] = at[i];
+        to[i] += 1;
+        self.put(json!({ "sheet": self.tab, "copy": { "sheet": self.tab, "at": at, "to": to } }), None, false, window, cx);
+    }
+    fn turn(&mut self, again: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.edit.left += 1;
+        self.edit.jobs.push_back(Job::Turn(again));
+        self.work(window, cx);
+    }
+
+    // ── 저장 ──
+
+    /// `then`: 저장이 끝나면 할 일
+    pub fn save(&mut self, then: Option<Act>, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit(window, cx);
+        if !self.unsaved(cx) { return match then { Some(f) => window.defer(cx, move |w, cx| f(w, cx)), None => cx.emit(note("바뀐 것이 없습니다")) } }
+        self.store(self.path.clone(), false, then, window, cx);
+    }
+    fn store(&mut self, path: String, force: bool, then: Option<Act>, window: &mut Window, cx: &mut Context<Self>) {
+        self.edit.jobs.push_back(Job::Save { path, force, then });
+        self.work(window, cx);
+    }
+    pub fn save_as(&mut self, then: Option<Act>, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit(window, cx);
+        let old = Path::new(&self.path).to_path_buf();
+        let ask = cx.prompt_for_new_path(old.parent().unwrap_or(Path::new("")), Some(&self.name));
+        cx.spawn_in(window, async move |me, cx| {
+            let Ok(Ok(Some(mut p))) = ask.await else { return };
+            let _ = me.update_in(cx, |s, w, cx| {
+                // 형식은 바꾸지 않으므로 확장자도 그대로여야 엑셀이 연다.
+                let ext = |p: &Path| p.extension().map(|e| e.to_string_lossy().to_lowercase());
+                if ext(&p) != ext(&old) {
+                    p = format!("{}.{}", p.to_string_lossy(), ext(&old).unwrap_or_default()).into();
+                    if p.exists() { return cx.emit(note(format!("같은 이름의 파일이 있어 저장하지 않았습니다: {}", p.file_name().unwrap_or_default().to_string_lossy()))) }
+                }
+                s.store(p.to_string_lossy().into_owned(), true, then, w, cx);
+            });
+        }).detach();
+    }
+
+    // ── 엔진에 시키기 ──
+
+    /// 밀린 일을 뒤에서 차례로 하고, 다 하면 시트를 다시 읽는다.
+    pub(super) fn work(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(meta) = self.meta.clone().filter(|_| !self.edit.busy) else { return };
+        self.edit.busy = true;
+        self.edit.task = cx.spawn_in(window, async move |me, cx| {
+            loop {
+                // 저장은 혼자 한다. 앞의 저장이 남긴 때를 알아야 한다.
+                let Ok(jobs) = me.update(cx, |s, _| {
+                    let j = &mut s.edit.jobs;
+                    let n = j.iter().take_while(|j| !matches!(j, Job::Save { .. })).count().max(1).min(j.len());
+                    j.drain(..n).collect::<Vec<_>>()
+                }) else { return };
+                if !jobs.is_empty() {
+                    let Ok(stamp) = me.read_with(cx, |s, _| s.about.stamp) else { return };
+                    let m = meta.clone();
+                    let id = m.id;
+                    let asks: Vec<_> = jobs.iter().map(|j| match j {
+                        Job::Put { body, .. } => { let mut b = body.clone(); b["id"] = json!(id); ("/api/edit", b) }
+                        Job::Turn(again) => ("/api/undo", json!({ "id": id, "again": again })),
+                        Job::Save { path, force, .. } => ("/api/save", json!({ "id": id, "path": path, "stamp": stamp, "force": force })),
+                    }).collect();
+                    let done = cx.background_spawn(async move {
+                        asks.into_iter().map(|(to, b)| {
+                            let r = sheet::ask(to, b).and_then(|b| serde_json::from_slice::<Value>(&b).map_err(|e| e.to_string()));
+                            if let Ok(v) = &r { m.restyle(v) }
+                            r
+                        }).collect::<Vec<_>>()
+                    }).await;
+                    if me.update_in(cx, |s, w, cx| for (j, r) in jobs.into_iter().zip(done) { s.did(j, r, w, cx) }).is_err() { return }
+                    continue;
+                }
+                let Ok(want) = me.update(cx, |s, cx| {
+                    let go = s.edit.stale && !s.edit.moving && s.sheet.is_some();
+                    s.edit.busy = go;
+                    go.then(|| (s.tab, s.edit.turn, s.book.read.clone(), Maker::new(cx.text_system().clone())))
+                }) else { return };
+                let Some((tab, turn, csv, maker)) = want else { return };
+                let m = meta.clone();
+                let new = cx.background_spawn(async move { let mut s = Sheet::load(&m, tab, &csv)?; s.draw(maker); Ok::<_, String>(s) }).await;
+                let _ = me.update_in(cx, |s, w, cx| {
+                    if s.tab != tab || s.edit.moving { return }
+                    if s.edit.turn == turn { s.edit.stale = false }
+                    match new { Ok(n) => s.renew(n, w, cx), Err(e) => { s.edit.stale = false; cx.emit(note(e)) } }
+                });
+            }
+        });
+    }
+
+    fn did(&mut self, j: Job, r: Result<Value, String>, window: &mut Window, cx: &mut Context<Self>) {
+        let me = cx.entity();
+        if !matches!(j, Job::Save { .. }) { self.edit.left = self.edit.left.saturating_sub(1) }
+        if let (Ok(v), false) = (&r, matches!(j, Job::Save { .. })) {
+            self.edit.real = v["dirty"] == true;
+            self.edit.steps = [&v["undo"], &v["redo"]].map(|n| n.as_u64().unwrap_or(0));
+            self.edit.turn += 1;
+            self.edit.stale = true;
+            // 떠나 있는 시트의 셈도 바뀌었을 수 있다.
+            self.hunt.others.clear();
+        }
+        if let Job::Put { one: Some(o), .. } = &j {
+            let i = self.edit.early.iter().position(|(e, done)| !done && e == o);
+            match (i, r.is_ok()) { (Some(i), true) => self.edit.early[i].1 = true, (Some(i), false) => { self.edit.early.remove(i); } _ => {} }
+        }
+        match (j, r) {
+            (Job::Put { land, .. }, Ok(v)) => {
+                if land && v["sheet"] == self.tab { self.edit.land = serde_json::from_value(v["at"].clone()).ok() }
+                if let Some(n) = v["loop"].as_str() { cx.emit(note(format!("수식이 자기 자신을 가리켜 계산할 수 없습니다: {n}"))) }
+                else if let Some(n) = v["left"][0].as_u64().filter(|_| !std::mem::replace(&mut self.edit.warned, true)) { cx.emit(note(format!("수식 {n}개는 계산하지 못해 저장된 값을 그대로 둡니다: {}", v["left"][1].as_str().unwrap_or("")))) }
+            }
+            (Job::Turn(_), Ok(v)) => {
+                self.edit.clip = None;
+                let (tab, at) = (v["sheet"].as_u64().unwrap_or(0) as usize, serde_json::from_value::<[u32; 4]>(v["at"].clone()).unwrap_or_default());
+                if tab != self.tab && self.edit.at.is_none() { self.book.goto = Some((at[0], at[1])); self.go_tab(tab, window, cx) } else if tab == self.tab { self.edit.land = Some(at) }
+            }
+            (Job::Save { path, then, .. }, Ok(v)) if v["changed"] == true => {
+                let [a, b] = [then.clone(), then];
+                let acts = vec![
+                    Cmd::new("다른 이름으로 저장", "", act(&me, move |s, w, cx| s.save_as(a.clone(), w, cx))),
+                    Cmd::new("덮어쓰기", "", act(&me, move |s, w, cx| s.store(path.clone(), true, b.clone(), w, cx))),
+                ];
+                cx.emit(Say::Sure("파일이 그사이에 바뀌었습니다".into(), format!("{}을(를) 연 뒤에 다른 프로그램이 저장했습니다. 덮어쓰면 그 내용이 사라집니다.", self.name), acts));
+            }
+            (Job::Save { path, then, .. }, Ok(v)) => {
+                (self.edit.real, self.edit.clash, self.lost) = (false, None, false);
+                self.about.stamp = serde_json::from_value(v["stamp"].clone()).unwrap_or(None);
+                if path != self.path { (self.name, self.kind) = name_of(&path); self.path = path; cx.emit(Say::Ready) }
+                cx.emit(Say::Note(Note::new("edit", format!("저장했습니다: {}", self.name))));
+                if let Some(f) = then { window.defer(cx, move |w, cx| f(w, cx)) }
+            }
+            (Job::Save { then, .. }, Err(e)) => cx.emit(Say::Note(Note::new("edit", e).act("다른 이름으로 저장", act(&me, move |s, w, cx| s.save_as(then.clone(), w, cx))))),
+            (Job::Put { one, .. }, Err(e)) => {
+                // 넣지 못한 것이 있으면 저장하고 닫는 일도 멈춘다.
+                self.edit.jobs.retain(|j| !matches!(j, Job::Save { .. }));
+                let mut say = Note::new("edit", e);
+                if let Some(One(tab, r, c, text)) = one {
+                    // 적은 글을 잃지 않게 그 칸을 다시 연다.
+                    let again = move |s: &mut View, w: &mut Window, cx: &mut Context<View>| s.reopen(tab, r, c, &text, w, cx);
+                    if self.edit.at.is_none() && tab == self.tab { again(self, window, cx) } else { say = say.act("다시 고치기", act(&me, again)) }
+                }
+                cx.emit(Say::Note(say));
+            }
+            (Job::Turn(_), Err(e)) => cx.emit(note(e)),
+        }
+        cx.notify();
+    }
+    /// 넣지 못한 글을 들고 그 칸으로 돌아간다.
+    fn reopen(&mut self, tab: usize, r: u32, c: u32, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit(window, cx);
+        if tab != self.tab { self.book.goto = Some((r, c)); return self.go_tab(tab, window, cx) }
+        let Some(i) = self.sheet.as_ref().and_then(|s| s.shown(r)) else { return };
+        self.select(i, c, false, cx);
+        self.start(false, false, cx);
+        self.edit.pen.update(cx, |p, cx| { p.fill(text.into()); cx.notify() });
+    }
+
+    /// 고친 뒤 다시 읽은 시트로 바꾼다. 보던 자리와 고른 칸, 정렬과 필터는 그대로다.
+    fn renew(&mut self, mut s: Sheet, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(old) = self.sheet.clone() else { return };
+        self.stash();
+        self.dress(&mut s);
+        if !s.follow(&old) { self.clear_shots(|_| false, window) }
+        s.freeze = self.held(&s);
+        self.edit.early.retain(|e| !e.1);
+        let land = self.edit.land.take().and_then(|a| Some([s.shown(a[0])?, a[1], s.shown(a[2])?, a[3]].map(|n| n))).map(|a| [0, 1, 2, 3].map(|i| a[i].min(s.count[i % 2] - 1)));
+        self.sheet = Some(Arc::new(s));
+        if self.find.as_ref().is_some_and(|f| !f.read(cx).text.is_empty()) { self.hunt.asked = Default::default(); self.still = true; self.look_up(cx) }
+        self.scroll_to(self.goal);
+        self.review(cx);
+        let to = land.filter(|_| self.edit.at.is_none());
+        if let Some(a) = to { self.sel = a }
+        self.picked(to.is_some_and(|a| a[2] - a[0] < 30), cx);
+    }
+
+    // ── 화면 ──
+
+    /// 고치는 칸이 놓인 화면 자리. 보이지 않으면 없다.
+    fn pen_at(&self, s: &Sheet) -> Option<[f64; 4]> {
+        let a = self.edit.at.as_ref().filter(|a| !a.bar && a.tab == self.tab)?;
+        let m = s.joint(a.r, a.c).copied().unwrap_or([a.r, a.c, a.r, a.c]);
+        let [x, y, x2, y2] = self.frame().cell(s, [s.shown(a.r)?, m[1], s.shown(m[2]).or(s.shown(a.r))?, m[3]]);
+        let room = self.room();
+        (x >= -1.0 && y >= -1.0 && x < room[0] - 20.0 && y < room[1] - 12.0).then_some([x, y, x2, y2])
+    }
+    /// 시트 위에 얹는 것: 셈하는 동안 미리 보일 글, 수식이 가리키는 자리, 입력칸
+    pub(super) fn pen_box(&self, s: &Sheet, window: &Window, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        if !self.can_edit() { return vec![] }
+        let (t, f, room, mut out) = (self.theme(), self.frame(), self.room(), vec![]);
+        let place = |[x, y, x2, y2]: [f64; 4]| div().absolute().left(px((HEAD[0] + x) as f32)).top(px((HEAD[1] + y) as f32)).w(px((x2 - x) as f32)).h(px((y2 - y) as f32));
+        let cell = |r: u32, c: u32| { let i = s.shown(r)?; let b = f.cell(s, [i, c, i, c]); (b[0] >= -1.0 && b[1] >= -1.0 && b[0] < room[0] && b[1] < room[1]).then_some(b) };
+        let paper = t.tone.paper();
+        for (One(tab, r, c, text), _) in &self.edit.early {
+            // 수식은 답이 나올 때까지 그대로 둔다.
+            if *tab != self.tab || text.starts_with('=') { continue }
+            if let Some(b) = cell(*r, *c) { out.push(place([b[0] + 1.0, b[1] + 1.0, b[2] - 1.0, b[3] - 1.0]).flex().items_center().overflow_hidden().whitespace_nowrap().px(px(3.0)).bg(rgba(paper)).text_color(rgba(t.tone.lift(0x1a1f28ff))).text_size(px((14.67 * self.zoom) as f32)).child(text.clone()).into_any_element()) }
+        }
+        if let Some((_, a, to)) = self.edit.at.as_ref().and_then(|a| a.aim.as_ref()) {
+            if let (Some(p), Some(q)) = (cell(a[0].min(to[0]), a[1].min(to[1])), cell(a[0].max(to[0]), a[1].max(to[1]))) { out.push(place([p[0], p[1], q[2], q[3]]).border_2().border_dashed().border_color(rgba(t.mark)).bg(rgba(t.mark & !0xff | 0x1a)).into_any_element()) }
+        }
+        let pen = &self.edit.pen;
+        if self.editing() {
+            if let Some([x, y, x2, y2]) = self.pen_at(s) {
+                let a = self.edit.at.as_ref().unwrap();
+                let size = s.at(a.r, a.c).map_or(14.67, |v| s.look(v.s).size) as f64 * self.zoom;
+                let wide = grid::measure(&pen.read(cx).text, &sheet::Look { size: size as f32, ..Default::default() }, window) + 14.0;
+                pen.update(cx, |p, _| (p.quiet, p.size, p.ink) = (false, size as f32, t.tone.lift(0x1a1f28ff)));
+                let (w, h) = ((x2 - x).max(wide.min(room[0] - x - 4.0)), (y2 - y).max(size * 1.5));
+                out.push(place([x - 1.0, y - 1.0, x + w, y + h]).occlude().flex().items_center().px(px(3.0)).bg(rgba(paper)).border_2().border_color(rgba(t.mark)).shadow_md().child(div().w_full().h(px((size * 1.4) as f32)).child(pen.clone())).into_any_element());
+            }
+        } else {
+            // 글자를 치면 바로 받을 수 있게 고른 칸에 놓아 둔다. 입력기의 후보 창도 이 자리에 뜬다.
+            pen.update(cx, |p, _| p.quiet = true);
+            let [x, y, x2, y2] = cell(s.file(self.sel[0]), self.sel[1]).unwrap_or([0.0, 0.0, 1.0, 1.0]);
+            out.push(place([x, y, x2.max(x + 1.0), y2.max(y + 1.0)]).child(pen.clone()).into_any_element());
+        }
+        out
+    }
+    /// 수식 줄에 보일 것: 고치는 글이나 입력칸. 고치지 않으면 없다.
+    pub(super) fn pen_bar(&self, s: &Sheet, cx: &mut Context<Self>) -> Option<(String, gpui::AnyElement)> {
+        let a = self.edit.at.as_ref()?;
+        let (t, pen) = (self.theme(), &self.edit.pen);
+        let body = if self.pen_at(s).is_some() { div().truncate().child(pen.read(cx).text.replace('\n', " ")).into_any_element() } else {
+            pen.update(cx, |p, _| (p.quiet, p.size, p.ink) = (false, 14.0, t.ink));
+            div().h(px(22.65)).child(pen.clone()).into_any_element()
+        };
+        Some((name([a.r, a.c], [a.r, a.c]), body))
+    }
+    pub(super) fn bar_click(&mut self, cx: &mut Context<Self>) { if self.can_edit() { self.start(false, true, cx) } }
+    pub(super) fn cell_click(&mut self, cx: &mut Context<Self>) { self.start(false, false, cx) }
+
+    pub(super) fn edit_commands(&self, me: &Entity<View>) -> Vec<Cmd> {
+        if self.sheet.as_ref().is_none_or(|s| s.csv.is_some()) { return vec![] }
+        let redo = if crate::cmd::MAC { "Ctrl+Shift+Z Ctrl+Y" } else { "Ctrl+Y Ctrl+Shift+Z" };
+        let wait = self.edit.left > 0;
+        let mut l: Vec<Cmd> = vec![
+            Cmd::new("되돌리기", "Ctrl+Z", act(me, |s, w, cx| s.turn(false, w, cx))).off(self.edit.steps[0] == 0 && !wait),
+            Cmd::new("다시 하기", redo, act(me, |s, w, cx| s.turn(true, w, cx))).off(self.edit.steps[1] == 0 && !wait),
+            Cmd::new("칸 고치기", "F2", act(me, |s, _, cx| s.cell_click(cx))),
+            Cmd::new("잘라내기", "Ctrl+X", act(me, |s, _, cx| s.cut(cx))),
+            Cmd::new("붙여넣기", "Ctrl+V", act(me, |s, w, cx| s.paste(w, cx))),
+            Cmd::new("내용 지우기", "Delete Backspace", act(me, |s, w, cx| s.wipe(w, cx))),
+            Cmd::new("아래로 채우기", "Ctrl+D", act(me, |s, w, cx| s.fill(0, w, cx))),
+            Cmd::new("오른쪽으로 채우기", "", act(me, |s, w, cx| s.fill(1, w, cx))),
+        ].into_iter().map(|c| c.of("고치기").own()).collect();
+        l.push(Cmd::new("저장", "Ctrl+S", act(me, |s, w, cx| s.save(None, w, cx))).of("파일"));
+        l.push(Cmd::new("다른 이름으로 저장", "Ctrl+Shift+S", act(me, |s, w, cx| s.save_as(None, w, cx))).of("파일"));
+        l
+    }
+    /// 고른 칸에 하는 일의 키. 받았으면 참
+    pub(super) fn edit_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let k = combo(&e.keystroke);
+        let Some(c) = self.edit_commands(&cx.entity()).into_iter().find(|c| c.own && c.takes(&k)) else { return false };
+        if let Some(run) = c.run.filter(|_| !c.off) { window.defer(cx, move |w, cx| run(w, cx)) }
+        cx.stop_propagation();
+        true
+    }
+}
+
+fn with(mut body: Value, tab: usize) -> Value { body["sheet"] = json!(tab); body }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::prefs::Prefs;
+    use gpui::{TestAppContext, VisualTestContext};
+
+    /// 견본을 임시 폴더에 베껴 연다.
+    fn open<'a>(tag: &str, cx: &'a mut TestAppContext) -> (Entity<View>, String, &'a mut VisualTestContext) {
+        let dir = std::env::temp_dir().join(format!("betterms-edit-{}-{tag}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("매출.xlsx");
+        std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/samples/매출.xlsx"), &path).unwrap();
+        let path = path.to_string_lossy().into_owned();
+        cx.set_global(Prefs::default());
+        let p = path.clone();
+        let (v, cx) = cx.add_window_view(|w, cx| View::new(p, None, false, w, cx));
+        cx.run_until_parked();
+        v.update_in(cx, |v, w, cx| { assert!(v.sheet.is_some(), "{:?}", v.fail.as_ref().map(|f| f.text.clone())); v.focus.focus(w, cx); v.go_tab(1, w, cx) });
+        cx.run_until_parked();
+        (v, path, cx)
+    }
+    fn keys(cx: &mut VisualTestContext, k: &str) { cx.simulate_keystrokes(&if crate::cmd::MAC { k.replace("ctrl", "cmd") } else { k.into() }) }
+    fn at(v: &Entity<View>, cx: &mut VisualTestContext, r: u32, c: u32) { v.update(cx, |v, cx| v.select(r, c, false, cx)); cx.run_until_parked() }
+    fn text(v: &Entity<View>, cx: &mut VisualTestContext, r: u32, c: u32) -> String { cx.run_until_parked(); v.read_with(cx, |v, _| v.sheet.as_ref().unwrap().entry(r, c)) }
+
+    #[gpui::test]
+    fn types_undoes_and_saves(cx: &mut TestAppContext) {
+        let (v, path, cx) = open("type", cx);
+        assert_eq!(text(&v, cx, 1, 1), "420");
+        at(&v, cx, 1, 1);
+        // 바로 적으면 새 글이 되고 Enter는 아래로 간다.
+        cx.simulate_input("999");
+        v.read_with(cx, |v, cx| assert!(v.editing() && v.unsaved(cx)));
+        cx.simulate_keystrokes("enter");
+        assert_eq!(text(&v, cx, 1, 1), "999");
+        v.read_with(cx, |v, cx| assert_eq!((v.sel, v.editing(), v.unsaved(cx)), ([2, 1, 2, 1], false, true)));
+        // F2는 있던 글에 이어 적고, Esc는 버린다.
+        cx.simulate_keystrokes("f2");
+        cx.simulate_input("7");
+        cx.simulate_keystrokes("escape");
+        assert_eq!(text(&v, cx, 2, 1), "515");
+        // 수식은 앞의 고친 값으로 셈한다.
+        at(&v, cx, 7, 5);
+        cx.simulate_input("=SUM(B2:B3");
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        v.read_with(cx, |v, _| { let s = v.sheet.as_ref().unwrap(); assert_eq!((s.at(7, 5).unwrap().text, v.sel[1]), ("1514", 6)) });
+        // 되돌리고 다시 하기
+        keys(cx, "ctrl-z");
+        assert_eq!(text(&v, cx, 7, 5), "");
+        keys(cx, "ctrl-y");
+        assert_eq!(text(&v, cx, 7, 5), "=SUM(B2:B3)");
+        // 지우고 아래로 채운다.
+        v.update(cx, |v, _| v.sel = [1, 2, 2, 2]);
+        keys(cx, "ctrl-d");
+        assert_eq!(text(&v, cx, 2, 2), "310");
+        cx.simulate_keystrokes("delete");
+        assert_eq!([text(&v, cx, 1, 2), text(&v, cx, 2, 2)], ["", ""]);
+        // 저장한 파일을 새로 읽어도 그대로다.
+        v.update_in(cx, |v, w, cx| v.save(None, w, cx));
+        cx.run_until_parked();
+        v.read_with(cx, |v, cx| assert!(!v.unsaved(cx)));
+        v.update_in(cx, |v, w, cx| v.open(w, cx));
+        assert_eq!([text(&v, cx, 1, 1), text(&v, cx, 7, 5), text(&v, cx, 1, 2)], ["999", "=SUM(B2:B3)", ""]);
+        std::fs::remove_dir_all(Path::new(&path).parent().unwrap()).unwrap();
+    }
+
+    #[gpui::test]
+    fn copies_cuts_and_keeps_refused_text(cx: &mut TestAppContext) {
+        let (v, path, cx) = open("copy", cx);
+        at(&v, cx, 7, 5);
+        cx.simulate_input("=B2");
+        cx.simulate_keystrokes("enter");
+        // 복사는 수식의 자리를 옮기고, 잘라내기는 그대로 옮긴다.
+        at(&v, cx, 7, 5);
+        keys(cx, "ctrl-c");
+        at(&v, cx, 8, 5);
+        keys(cx, "ctrl-v");
+        assert_eq!(text(&v, cx, 8, 5), "=B3");
+        keys(cx, "ctrl-x");
+        at(&v, cx, 9, 6);
+        keys(cx, "ctrl-v");
+        assert_eq!([text(&v, cx, 8, 5), text(&v, cx, 9, 6)], ["", "=B3"]);
+        // 다른 곳에서 복사한 글은 칸으로 나눈다.
+        cx.write_to_clipboard(ClipboardItem::new_string("1\t2\n3\t\"가\n나\"\n".into()));
+        at(&v, cx, 12, 5);
+        keys(cx, "ctrl-v");
+        assert_eq!([text(&v, cx, 12, 5), text(&v, cx, 12, 6), text(&v, cx, 13, 5), text(&v, cx, 13, 6)], ["1", "2", "3", "가\n나"]);
+        v.read_with(cx, |v, _| assert_eq!(v.sel, [12, 5, 13, 6]));
+        // 틀린 수식은 적은 글을 든 채로 그 칸이 다시 열린다.
+        at(&v, cx, 15, 5);
+        cx.simulate_input("=1+");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        v.read_with(cx, |v, cx| assert_eq!((v.editing(), v.edit.pen.read(cx).text.as_str(), v.sel), (true, "=1+", [15, 5, 15, 5])));
+        std::fs::remove_dir_all(Path::new(&path).parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn splits_pasted_text_and_names_cells() {
+        assert_eq!(split("a\tb\nc"), [vec!["a", "b"], vec!["c"]]);
+        assert_eq!(split("\"a\"\"b\"\t\"c\nd\"\n"), [["a\"b", "c\nd"]]);
+        assert_eq!(split("\"따옴\"표\t\"x"), [["\"따옴\"표", "\"x"]]);
+        assert_eq!((split("\t"), split("a\n\n")), (vec![vec!["".to_string(), "".into()]], vec![vec!["a".to_string()], vec!["".into()]]));
+        assert_eq!(["=SUM(A1,(B1", "=\"(\"", "=A(\"x", "(a", "=A1)"].map(|t| close(t.into())), ["=SUM(A1,(B1))", "=\"(\"", "=A(\"x", "(a", "=A1)"]);
+        assert_eq!([name([0, 0], [0, 0]), name([4, 27], [1, 0])], ["A1", "A2:AB5"]);
+    }
+}

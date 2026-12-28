@@ -575,10 +575,10 @@ impl Book {
             let keep = |v| Put { v, f: None, s: Some(s) };
             let put = if t.is_empty() {
                 keep(V::None)
-            } else if code.src == "@" {
-                keep(V::T(t.as_str().into()))
             } else if let Some(t) = t.strip_prefix('\'') {
                 Put { s: Some(self.restyle(s, &[("quotePrefix", "1")])), ..keep(V::T(t.into())) }
+            } else if code.src == "@" {
+                keep(V::T(t.as_str().into()))
             } else if let Some(f) = t.strip_prefix('=').filter(|f| !f.trim().is_empty()) {
                 Put { f: Some(m.accept(f, (i, k.0, k.1))?), ..keep(V::None) }
             } else if matches!(t.to_uppercase().as_str(), "TRUE" | "FALSE") {

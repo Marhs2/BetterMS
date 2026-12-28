@@ -79,11 +79,15 @@ impl View {
 
     /// 떠나는 시트의 모습을 적어 둔다.
     pub(super) fn leave(&mut self) {
+        self.stash();
         let b = &mut self.book;
-        if let (Some(s), Some(f)) = (&self.sheet, &b.first) { b.left.insert(b.name.clone(), (s.keep(f), self.goal, self.sel)); }
         (b.pop, b.over, b.cursor) = (None, None, None);
         // 찾는 동안에는 떠난 시트의 결과도 목록에 남는다.
         if let Some(s) = self.sheet.clone().filter(|_| self.find.is_some()) { self.hunt.others.insert(self.tab, s); }
+    }
+    pub(super) fn stash(&mut self) {
+        let b = &mut self.book;
+        if let (Some(s), Some(f)) = (&self.sheet, &b.first) { b.left.insert(b.name.clone(), (s.keep(f), self.goal, self.sel)); }
     }
     /// 떠나온 시트의 정렬과 필터
     pub(super) fn kept(&self, name: &str) -> Option<sheet::Kept> { self.book.left.get(name).map(|l| l.0.clone()) }
@@ -112,7 +116,7 @@ impl View {
         if let Some((r, c)) = self.book.goto.take() { self.go_cell(r, c, cx) }
     }
 
-    fn held(&self, s: &Sheet) -> [u32; 2] { if self.area.size.width > px(0.0) { s.held(self.room().map(|n| n / self.zoom)) } else { s.freeze } }
+    pub(super) fn held(&self, s: &Sheet) -> [u32; 2] { if self.area.size.width > px(0.0) { s.held(self.room().map(|n| n / self.zoom)) } else { s.freeze } }
     /// 창이나 배율이 바뀌면 고정할 수 있는 만큼을 다시 정한다.
     pub(super) fn pin(&mut self) {
         let Some(s) = &self.sheet else { return };
@@ -138,7 +142,7 @@ impl View {
     }
 
     /// 아래에 보일 알림을 다시 만든다.
-    fn review(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn review(&mut self, cx: &mut Context<Self>) {
         let (Some(s), Some(m), me) = (self.sheet.clone(), self.meta.clone(), cx.entity()) else { return };
         let mut l: Vec<(String, crate::cmd::Act)> = vec![];
         let n = |n: usize| number(n as f64);
@@ -583,7 +587,9 @@ impl View {
         let (Some(s), at) = (self.sheet.clone(), self.norm()) else { return };
         let r = s.file(at[0]);
         let top = head.then(|| s.table_at(r, at[1]).map(|t| s.tables[t].at).or_else(|| s.region(r, at[1])).map(|t| t[0])).flatten().filter(|h| s.shown(*h).is_some_and(|i| i < at[0]));
-        crate::os::copy(s.copy(at, top), s.html(at, top), cx);
+        let text = s.copy(at, top);
+        self.clip(&text, head);
+        crate::os::copy(text, s.html(at, top), cx);
         let rows = at[2].min(s.used[0].max(at[0])) - at[0] + 1 + top.is_some() as u32;
         let cols = (at[1]..=at[3].min(s.used[1].max(at[1]))).filter(|c| s.cols.size(*c) > 0.0).count();
         let said = if s.single(at) && top.is_none() { "복사했습니다".into() } else { format!("{}행 {}열을 복사했습니다", number(rows as f64), number(cols as f64)) };
@@ -594,13 +600,14 @@ impl View {
 
     /// 고른 칸의 이름과 값
     pub(super) fn formula(&self, s: &Sheet, cx: &mut Context<Self>) -> Div {
-        let (t, [r0, c0, r1, c1]) = (self.theme(), self.norm());
-        let name = if s.single([r0, c0, r1, c1]) { at(s.file(r0), c0) } else { format!("{}:{}", at(s.file(r0), c0), at(s.file(r1), c1)) };
+        let (t, [r0, c0, r1, c1], pen) = (self.theme(), self.norm(), self.pen_bar(s, cx));
+        let name = if let Some((n, _)) = &pen { n.clone() } else if s.single([r0, c0, r1, c1]) { at(s.file(r0), c0) } else { format!("{}:{}", at(s.file(r0), c0), at(s.file(r1), c1)) };
         let (tall, value) = (self.book.tall, Some(s.base(self.sel[0], self.sel[1])).and_then(|(r, c)| s.at(r, c)).map_or(String::new(), |v| v.raw.unwrap_or(v.text).chars().take(20_000).collect::<String>()));
         let text = if tall { value } else { value.chars().take(500).map(|c| if c == '\n' { ' ' } else { c }).collect() };
         div().flex().flex_none().min_h(px(36.0)).bg(rgba(t.surface)).border_b_1().border_color(rgba(t.line))
             .child(div().id("where").flex().flex_none().items_center().justify_center().min_w(px(92.0)).px(px(10.0)).h(px(35.0)).border_r_1().border_color(rgba(t.line)).font_weight(FontWeight::SEMIBOLD).hover(|s| s.bg(rgba(t.ink & !0xff | 0x0f))).cursor_pointer().role(gpui::Role::Button).aria_label("칸으로 이동").child(name).on_click(cx.listener(|_, _, _, cx| cx.emit(Say::Where))))
-            .child(div().id("value").flex_1().min_w_0().px(px(14.0)).py(px(7.0)).map(|d| if tall { d.min_h(px(70.0)).max_h(px(170.0)).overflow_y_scroll() } else { d.truncate() }).child(text))
+            .child(div().id("value").flex_1().min_w_0().px(px(14.0)).py(px(7.0)).when(self.can_edit(), |d| d.cursor_text()).on_mouse_down(MouseButton::Left, cx.listener(|s, _, w, cx| { s.focus.focus(w, cx); s.bar_click(cx) }))
+                .map(|d| if tall { d.min_h(px(70.0)).max_h(px(170.0)).overflow_y_scroll() } else { d.truncate() }).map(|d| match pen { Some((_, body)) => d.child(body), None => d.child(text) }))
             .child(self.button("tall", "").h(px(35.0)).aria_label("셀 내용 펼치기").child(crate::icon::line(if tall { "up" } else { "down" }, t.ink2, 13.0)).on_click(cx.listener(|s, _, _, cx| { s.book.tall = !s.book.tall; cx.notify() })))
     }
     pub(super) fn chips(&self) -> Vec<Stateful<Div>> {
@@ -639,13 +646,13 @@ impl View {
         if !m.notes.is_empty() { l.push(Cmd::new("메모 목록", "", act(me, |s, _, cx| s.toggle_side(Side::Notes, cx))).on(self.book.side == Some(Side::Notes))) }
         if m.names.len() > 1 { l.push(Cmd::new("시트 목록", "", act(me, |s, _, cx| s.sheet_list(cx)))) }
         if s.csv.is_some() { l.push(Cmd::new("CSV 구분자와 인코딩 바꾸기", "", act(me, |s, _, cx| s.csv_menu(cx)))) }
-        l.into_iter().map(|c| c.of("시트")).collect()
+        self.edit_commands(me).into_iter().chain(l.into_iter().map(|c| c.of("시트"))).collect()
     }
     /// 칸을 오른쪽으로 누르면 뜨는 것
     pub(super) fn cell_menu(&self, me: &Entity<View>) -> Vec<Cmd> {
         let all = self.book_commands(me);
         let mut l = vec![Cmd::new("복사", "Ctrl+C", act(me, |s, _, cx| s.copy_cells(false, cx)))];
-        for n in ["링크 열기", "머리글과 함께 복사", "", "오름차순 정렬", "내림차순 정렬", "이 열 정렬과 필터", "이 값만 보기", "필터와 정렬 모두 지우기", "", "열 너비 맞춤", "열 숨기기", "열 통계", "행을 목록으로 보기", "", "여기서 틀 고정", "첫 행 고정", "틀 고정 해제"] {
+        for n in ["잘라내기", "붙여넣기", "내용 지우기", "칸 고치기", "", "링크 열기", "머리글과 함께 복사", "", "오름차순 정렬", "내림차순 정렬", "이 열 정렬과 필터", "이 값만 보기", "필터와 정렬 모두 지우기", "", "열 너비 맞춤", "열 숨기기", "열 통계", "행을 목록으로 보기", "", "여기서 틀 고정", "첫 행 고정", "틀 고정 해제"] {
             if n.is_empty() { l.push(Cmd::line()) } else { l.extend(all.iter().find(|c| *c.name == *n && !c.off).cloned().map(|c| Cmd { on: None, key: if n == "행을 목록으로 보기" { "Space" } else { c.key }, ..c })) }
         }
         l

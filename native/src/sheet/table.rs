@@ -180,7 +180,9 @@ impl Sheet {
     }
 
     /// 정렬·필터·숨은 행에 맞춰 화면의 줄 차례를 다시 만든다.
-    pub fn arrange(&mut self) {
+    pub fn arrange(&mut self) { self.line_up(None) }
+    /// `old`: 고치기 전의 차례. 칸을 고칠 때마다 다시 정렬하거나 걸러 그 행이 달아나지 않게 한다.
+    pub(super) fn line_up(&mut self, old: Option<&Order>) {
         let len = self.ends[0].max(self.rows_off.last().copied().unwrap_or(0)) as usize + 1;
         let mut gone = vec![false; len];
         let some = !self.rows_off.is_empty() || self.tables.iter().any(|t| !t.rules.is_empty() || t.sort.is_some());
@@ -190,6 +192,12 @@ impl Sheet {
                 for r in t.at[0] + 1..=t.at[2] { if !gone[r as usize] && !self.passes(t, r, None) { gone[r as usize] = true } }
             }
             let (mut at, mut inv, mut r) = (Vec::with_capacity(len), vec![u32::MAX; len], 0);
+            if let Some(o) = old.filter(|o| o.inv.len() <= len) {
+                at.extend(o.at.iter().copied().chain(o.inv.len() as u32..len as u32));
+                for (g, i) in gone.iter_mut().zip(&o.inv) { *g = *i == u32::MAX }
+                for g in &mut gone[o.inv.len()..] { *g = false }
+                r = len;
+            }
             while r < len {
                 match self.tables.iter().find(|t| t.sort.is_some() && t.at[0] as usize + 1 == r) {
                     Some(t) => { at.extend(self.sorted(t, t.sort.unwrap(), &gone)); r = t.at[2] as usize + 1 }

@@ -15,6 +15,8 @@ pub struct Cmd {
     /// 켜고 끄는 것이면 지금 켜졌는지
     pub on: Option<bool>,
     pub off: bool,
+    /// 키를 문서가 직접 받는다. 다른 입력칸에 초점이 있으면 그 칸의 것이다.
+    pub own: bool,
     /// 앞에 놓을 파일 그림
     pub kind: &'static str,
     /// 없으면 메뉴의 제목
@@ -22,11 +24,12 @@ pub struct Cmd {
 }
 
 impl Cmd {
-    pub fn new(name: impl Into<SharedString>, key: &'static str, run: Act) -> Cmd { Cmd { group: "", name: name.into(), key, on: None, off: false, kind: "", run: Some(run) } }
+    pub fn new(name: impl Into<SharedString>, key: &'static str, run: Act) -> Cmd { Cmd { group: "", name: name.into(), key, on: None, off: false, own: false, kind: "", run: Some(run) } }
     pub fn line() -> Cmd { Cmd { run: None, ..Cmd::new("", "", Rc::new(|_, _| {})) } }
     pub fn head(name: &'static str) -> Cmd { Cmd { name: name.into(), ..Cmd::line() } }
     pub fn on(self, on: bool) -> Cmd { Cmd { on: Some(on), ..self } }
     pub fn off(self, off: bool) -> Cmd { Cmd { off, ..self } }
+    pub fn own(self) -> Cmd { Cmd { own: true, ..self } }
     pub fn of(self, group: &'static str) -> Cmd { Cmd { group, ..self } }
     pub fn takes(&self, combo: &str) -> bool { self.key.split(' ').any(|k| k.eq_ignore_ascii_case(combo)) }
 }

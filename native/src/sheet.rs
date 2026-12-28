@@ -7,7 +7,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 mod rich;
 mod table;
@@ -170,9 +170,8 @@ pub struct Meta {
     pub tint: Vec<Option<u32>>,
     pub hide: Vec<bool>,
     pub active: usize,
-    pub looks: Vec<Look>,
-    /// 스타일마다의 표시 형식. 0이면 일반, 음수면 날짜
-    fmts: Arc<Vec<i64>>,
+    /// 스타일과, 스타일마다의 표시 형식. 형식은 0이면 일반, 음수면 날짜다. 칸을 고치면 뒤에 새것이 붙는다.
+    styles: RwLock<(Vec<Look>, Arc<Vec<i64>>)>,
     d1904: bool,
     /// 메모: (시트, 행, 열, 주고받은 말)
     pub notes: Vec<(usize, u32, u32, Vec<Said>)>,
@@ -235,6 +234,8 @@ pub struct Sheet {
     /// 그림과 차트, 돌린 글. `art`의 쪽 하나가 `figs` 하나다.
     pub figs: Arc<Vec<Fig>>,
     pub art: Option<Arc<crate::page::Doc>>,
+    /// 그린 것의 지문. 같으면 전에 그린 것을 그대로 쓴다.
+    drawn: u64,
     /// `figs`마다 시작하는 줄. 숨었으면 없다.
     fig_rows: Vec<Option<u32>>,
     fmts: Arc<Vec<i64>>,
@@ -341,10 +342,18 @@ pub fn meta(body: &[u8]) -> Result<Meta, String> {
         tint: list("tint").iter().map(|c| c.as_str().and_then(color)).collect(),
         hide: list("hide").iter().map(|h| h.as_u64().unwrap_or(0) > 0).collect(),
         active: v["active"].as_u64().unwrap_or(0) as usize,
-        looks: list("css").iter().map(|c| Look::over(&Look::default(), c.as_str().unwrap_or(""))).collect(),
-        fmts: Arc::new(list("fmts").iter().map(|n| n.as_i64().unwrap_or(1)).collect()), d1904: v["d1904"] == true,
+        styles: RwLock::new(styles(&v)), d1904: v["d1904"] == true,
         notes: serde_json::from_value(v["notes"].clone()).unwrap_or_default(),
     })
+}
+
+fn styles(v: &Value) -> (Vec<Look>, Arc<Vec<i64>>) {
+    let list = |k: &str| v[k].as_array().map_or(&[][..], |a| a);
+    (list("css").iter().map(|c| Look::over(&Look::default(), c.as_str().unwrap_or(""))).collect(), Arc::new(list("fmts").iter().map(|n| n.as_i64().unwrap_or(1)).collect()))
+}
+impl Meta {
+    /// 칸을 고친 답에 새 스타일이 있으면 바꾼다.
+    pub fn restyle(&self, v: &Value) { if v["css"].is_array() { *self.styles.write().unwrap_or_else(|e| e.into_inner()) = styles(v) } }
 }
 
 /// 여는 도중에 취소되어도 엔진이 문서를 놓게 한다.
@@ -401,8 +410,11 @@ impl Sheet {
     pub fn load(meta: &Meta, i: usize, read: &[String; 2]) -> Result<Sheet, String> {
         // shortcut: 엔진이 만든 JSON을 통째로 받아 옮긴다. 읽는 동안의 메모리까지 줄이려면 엔진에 칸을 바로 넘기는 문이 있어야 한다.
         let [enc, sep] = read.each_ref().map(|r| Some(r).filter(|r| !r.is_empty()));
-        let mut s = Sheet::parse(&ask("/api/sheet", serde_json::json!({ "id": meta.id, "sheet": i, "enc": enc, "sep": sep }))?, &meta.looks)?;
-        (s.fmts, s.d1904) = (meta.fmts.clone(), meta.d1904);
+        let body = ask("/api/sheet", serde_json::json!({ "id": meta.id, "sheet": i, "enc": enc, "sep": sep }))?;
+        // 시트를 읽은 뒤에 꺼내야 그 시트가 쓰는 스타일이 모두 있다.
+        let (looks, fmts) = meta.styles.read().unwrap_or_else(|e| e.into_inner()).clone();
+        let mut s = Sheet::parse(&body, &looks)?;
+        (s.fmts, s.d1904) = (fmts, meta.d1904);
         s.notes = Arc::new(meta.notes.iter().filter(|n| n.0 == i).map(|n| ((n.1, n.2), n.3.clone())).collect());
         s.arrange();
         Ok(s)
@@ -470,7 +482,7 @@ impl Sheet {
             grid: v["grid"] == true, count: [0; 2], used, ends: used, cut: cut(n(&v["csv"]["rows"]) as u64, n(&v["csv"]["cols"]) as u64), page: setup(&v["page"]),
             tables: list("tables").iter().map(|t| Table::new(four(&t["at"]), t["on"].as_array().map_or(vec![], |a| a.iter().map(|c| n(c) as u32).collect()), used[0])).collect(),
             rows_off: off.into_keys().collect(), cols_off: list("cols").iter().filter(|c| c[4].is_number()).flat_map(|c| (n(&c[0]) as u32..=n(&c[1]) as u32).map(|i| (i, n(&c[4])))).collect(),
-            links: Arc::new(links), notes: Default::default(), csv, figs: Arc::new(list("drawings").iter().filter_map(|d| Fig::deserialize(d).ok()).collect()), art: None, fig_rows: vec![], fmts: Default::default(), d1904: false, cols,
+            links: Arc::new(links), notes: Default::default(), csv, figs: Arc::new(list("drawings").iter().filter_map(|d| Fig::deserialize(d).ok()).collect()), art: None, drawn: 0, fig_rows: vec![], fmts: Default::default(), d1904: false, cols,
         };
         s.arrange();
         Ok(s)
@@ -495,7 +507,9 @@ impl Sheet {
         }
         if figs.is_empty() { return }
         let list: Vec<Value> = figs.iter_mut().map(|f| serde_json::json!({ "html": std::mem::take(&mut f.html), "w": f.w.max(1.0), "h": f.h.max(1.0) })).collect();
-        self.art = maker.slides(serde_json::json!({ "id": 0, "w": 1, "h": 1, "slides": list }).to_string().into_bytes()).ok().map(Arc::new);
+        let list = serde_json::json!({ "id": 0, "w": 1, "h": 1, "slides": list }).to_string();
+        self.drawn = std::hash::BuildHasher::hash_one(&std::hash::BuildHasherDefault::<std::hash::DefaultHasher>::default(), &list);
+        self.art = maker.slides(list.into_bytes()).ok().map(Arc::new);
         self.figs = Arc::new(if self.art.is_some() { figs } else { vec![] });
         self.arrange();
     }
@@ -504,6 +518,23 @@ impl Sheet {
         let (f, r) = (&self.figs[i], (*self.fig_rows.get(i)?)?);
         let (x, y) = (self.cols.pos(f.at.2) + f.at.3, self.lines.pos(r) + f.at.1);
         Some([x, y, x + f.w, y + f.h])
+    }
+
+    /// 칸을 고친 뒤 다시 읽은 시트에 앞의 모습을 잇는다. 그림이 그대로면 참
+    pub fn follow(&mut self, old: &Sheet) -> bool {
+        let same = self.drawn == old.drawn;
+        if same { (self.art, self.figs) = (old.art.clone(), old.figs.clone()) }
+        self.line_up(old.order.as_deref());
+        for i in [0, 1] { self.count[i] = self.count[i].max(old.count[i]) }
+        same
+    }
+    /// 줄 a부터 b까지가 파일에서도 잇달아 있는지
+    pub fn straight(&self, a: u32, b: u32) -> bool { self.order.is_none() || (a..=b).all(|i| self.file(i) == self.file(a) + i - a) }
+    /// 범위 안에서 비어 있지 않은 칸의 (파일의 행, 열)
+    pub fn filled(&self, at: [u32; 4]) -> impl Iterator<Item = (u32, u32)> + use<'_> { self.within(at).filter(|(_, v)| !v.text.is_empty() || v.raw.is_some()).map(|(i, v)| (self.file(i), v.c)) }
+    /// 파일의 (행, 열)에 있는 것을 고칠 때 보일 글
+    pub fn entry(&self, r: u32, c: u32) -> String {
+        self.at(r, c).map_or(String::new(), |v| { let raw = v.raw.unwrap_or(v.text); betterms::entry(raw, v.num.is_none() && !v.mid && !(v.raw.is_some() && raw.starts_with('='))).into_owned() })
     }
 
     /// 화면의 줄 i에 놓인 파일의 행

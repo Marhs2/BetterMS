@@ -2,7 +2,7 @@
 
 use crate::view::show::{Aside, End, Show};
 use crate::Play;
-use crate::cmd::{act, combo, Cmd, Note, MAC};
+use crate::cmd::{act, combo, Act, Cmd, Note, MAC};
 use crate::folder::{self, Folder, Pick};
 use crate::grid::{theme, Theme};
 use crate::over::{Done, Entry, Held, Kind, Menu, Panel};
@@ -45,7 +45,7 @@ impl Shell {
             Cmd::new("같은 폴더의 파일", "Ctrl+Shift+E", act(&me, |s, w, cx| s.folder(w, cx))).of("파일").off(!on).on(self.side.is_some()),
             Cmd::new("같은 폴더의 다음 파일", "Alt+PageDown", act(&me, |s, w, cx| s.neighbor(1, w, cx))).of("파일").off(!on),
             Cmd::new("같은 폴더의 이전 파일", "Alt+PageUp", act(&me, |s, w, cx| s.neighbor(-1, w, cx))).of("파일").off(!on),
-            Cmd::new("다시 불러오기", "Ctrl+R", act(&me, |s, w, cx| if let Some(v) = s.now().cloned() { v.update(cx, |v, cx| v.open(w, cx)) })).of("파일").off(!on),
+            Cmd::new("다시 불러오기", "Ctrl+R", act(&me, |s, w, cx| if let Some(v) = s.now().cloned() { s.reload(&v, w, cx) })).of("파일").off(!on),
             Cmd::new("문서 정보", "Ctrl+I", act(&me, |s, w, cx| if let Some(i) = s.at { s.info(i, w, cx) })).of("파일").off(!on),
             Cmd::new("탭 닫기", "Ctrl+W Ctrl+F4", act(&me, |s, w, cx| if let Some(i) = s.at { s.close(i, w, cx) })).of("탭").off(!on),
             Cmd::new("닫은 탭 다시 열기", "Ctrl+Shift+T", act(&me, |s, w, cx| s.reopen(w, cx))).of("탭").off(self.closed.is_empty()),
@@ -65,7 +65,7 @@ impl Shell {
         l.push(Cmd::new("단축키 보기", "F1", act(&me, |s, w, cx| s.help(w, cx))).of("도움"));
         l.push(Cmd::new("설정", "Ctrl+,", act(&me, |s, w, cx| s.settings(w, cx))).of("도움"));
         // 같은 묶음끼리 모은다.
-        let order = ["파일", "탭", "보기", "이동", "이 문서", "시트", "발표", "도움"];
+        let order = ["파일", "탭", "보기", "이동", "이 문서", "고치기", "시트", "발표", "도움"];
         l.sort_by_key(|c| order.iter().position(|g| *g == c.group));
         l
     }
@@ -81,7 +81,7 @@ impl Shell {
             let i = if d == 9 { n.wrapping_sub(1) } else { d - 1 };
             if i < n { self.show(Some(i), window, cx) }
         } else {
-            let Some(c) = self.commands(cx).into_iter().find(|c| c.takes(&k)) else { return };
+            let Some(c) = self.commands(cx).into_iter().find(|c| !c.own && c.takes(&k)) else { return };
             if let Some(run) = c.run.filter(|_| !c.off) { window.defer(cx, move |w, cx| run(w, cx)) }
         }
         cx.stop_propagation();
@@ -122,17 +122,17 @@ impl Shell {
 
     pub fn tab_menu(&mut self, i: usize, pos: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let (me, v, n) = (cx.entity(), self.tabs[i].clone(), self.tabs.len());
-        let (a, b, c, d, e) = (v.clone(), v.clone(), v.clone(), v.clone(), v.clone());
+        let (a, b, c, d, e, f) = (v.clone(), v.clone(), v.clone(), v.clone(), v.clone(), v.clone());
         // 메뉴가 떠 있는 동안 탭의 차례가 바뀔 수 있다.
         let find = |s: &Shell, v: &Entity<View>| s.tabs.iter().position(|x| x == v);
         let [p, q] = [(); 2].map(|_| v.read(cx).path.clone());
         let items = vec![
             Cmd::new("닫기", "Ctrl+W", act(&me, move |s, w, cx| if let Some(i) = find(s, &a) { s.close(i, w, cx) })),
-            Cmd::new("다른 탭 모두 닫기", "", act(&me, move |s, w, cx| { for x in (0..s.tabs.len()).rev() { if s.tabs[x] != b { s.close(x, w, cx) } } })).off(n < 2),
-            Cmd::new("오른쪽 탭 닫기", "", act(&me, move |s, w, cx| if let Some(i) = find(s, &c) { for x in (i + 1..s.tabs.len()).rev() { s.close(x, w, cx) } })).off(i + 1 == n),
+            Cmd::new("다른 탭 모두 닫기", "", act(&me, move |s, w, cx| { let l = s.tabs.iter().filter(|x| **x != b).cloned().collect(); s.close_all(l, w, cx) })).off(n < 2),
+            Cmd::new("오른쪽 탭 닫기", "", act(&me, move |s, w, cx| if let Some(i) = find(s, &c) { s.close_all(s.tabs[i + 1..].to_vec(), w, cx) })).off(i + 1 == n),
             Cmd::line(),
             Cmd::new("옆에 나란히 보기", "", act(&me, move |s, w, cx| s.put(e.clone(), w, cx))).off(n < 2),
-            Cmd::new("다시 불러오기", "Ctrl+R", act(&v, |v, w, cx| v.open(w, cx))),
+            Cmd::new("다시 불러오기", "Ctrl+R", act(&me, move |s, w, cx| s.reload(&f, w, cx))),
             Cmd::line(),
             Cmd::new("폴더에서 보기", "", Rc::new(move |_, cx| os::reveal(&p, cx))),
             Cmd::new("다른 앱으로 열기", "", Rc::new(move |_, cx| os::launch(&q, cx))),
@@ -192,10 +192,10 @@ impl Shell {
     pub fn help(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut l: Vec<Entry> = self.commands(cx).into_iter().filter(|c| !c.key.is_empty()).map(|c| Entry { cmd: c, sub: String::new(), plus: 0, more: false }).collect();
         // 목록에는 없지만 알려 줄 만한 것
-        for (g, name, key) in [("탭", "1~8번째 탭, 마지막 탭", "Ctrl+1~9"), ("보기", "확대와 축소", "Ctrl+휠"), ("시트", "글이 있는 칸의 끝으로", "Ctrl+화살표"), ("시트", "범위 넓혀 고르기", "Shift+화살표"), ("시트", "모두 고르기", "Ctrl+A"), ("시트", "복사", "Ctrl+C"), ("시트", "행을 목록으로 보기", "Space"), ("시트", "열 전체, 행 전체 고르기", "Ctrl+Space Shift+Space"), ("이 문서", "그림: 창에 맞춤과 실제 크기", "두 번 누르기"), ("이 문서", "그림: 폴더의 앞뒤 그림", "←/→"), ("이 문서", "그림: 확대와 축소", "휠"), ("발표", "발표하는 중: 쓸 수 있는 키 모두 보기", "F1")] {
+        for (g, name, key) in [("탭", "1~8번째 탭, 마지막 탭", "Ctrl+1~9"), ("보기", "확대와 축소", "Ctrl+휠"), ("시트", "글이 있는 칸의 끝으로", "Ctrl+화살표"), ("시트", "범위 넓혀 고르기", "Shift+화살표"), ("시트", "모두 고르기", "Ctrl+A"), ("시트", "복사", "Ctrl+C"), ("고치기", "고른 칸에 적기", "글자"), ("고치기", "칸 안에서 줄 바꾸기", "Alt+Enter"), ("고치기", "적던 것 버리기", "Escape"), ("시트", "행을 목록으로 보기", "Space"), ("시트", "열 전체, 행 전체 고르기", "Ctrl+Space Shift+Space"), ("이 문서", "그림: 창에 맞춤과 실제 크기", "두 번 누르기"), ("이 문서", "그림: 폴더의 앞뒤 그림", "←/→"), ("이 문서", "그림: 확대와 축소", "휠"), ("발표", "발표하는 중: 쓸 수 있는 키 모두 보기", "F1")] {
             l.push(Entry { cmd: Cmd { key, ..Cmd::head(name) }.of(g), sub: String::new(), plus: 0, more: false });
         }
-        let order = ["파일", "탭", "보기", "이동", "이 문서", "시트", "발표", "도움"];
+        let order = ["파일", "탭", "보기", "이동", "이 문서", "고치기", "시트", "발표", "도움"];
         l.sort_by_key(|e| order.iter().position(|g| *g == e.cmd.group));
         self.panel(Kind::Keys(l), "단축키", "기능이나 키로 찾기", window, cx);
     }
@@ -345,12 +345,54 @@ impl Shell {
         if !matches!(self.veil, Veil::None) { return }
         let was = v.read(cx).about.stamp;
         if !changed(self.watch.entry(path.into()).or_default(), was, now) { return }
+        // 고치던 것이 있으면 새로 읽지 않는다. 저장할 때 어떻게 할지 묻는다.
+        if all.iter().any(|v| v.read(cx).unsaved(cx)) {
+            if v.read(cx).edit_clash() != now { v.update(cx, |v, _| v.set_clash(now)); let name = v.read(cx).name.clone(); self.say(Note::new("reload", format!("{name}: 고치는 동안 다른 프로그램이 파일을 바꿨습니다")), cx) }
+            return;
+        }
         if cx.global::<Prefs>().reload { for v in all { v.update(cx, |v, cx| if v.grow(window, cx) { v.about.stamp = now } else { v.told = true; v.open(window, cx) }) } } else {
             let name = v.read(cx).name.clone();
             for v in &all { v.update(cx, |v, _| v.about.stamp = now) }
             let again = std::rc::Rc::new(move |w: &mut Window, cx: &mut gpui::App| for v in &all { v.update(cx, |v, cx| v.open(w, cx)) });
             self.say(Note::new("reload", format!("{name}: 파일이 바뀌었습니다")).act("다시 불러오기", again), cx);
         }
+    }
+
+    // ── 저장하지 않은 것 ──
+
+    /// 저장할지 묻고, 모두 저장했거나 버리기로 했으면 `go`를 한다. `go`는 두 번 불릴 수 있다.
+    pub fn sure(&mut self, l: Vec<Entity<View>>, go: Act, window: &mut Window, cx: &mut Context<Self>) {
+        let names = l.iter().map(|v| v.read(cx).name.clone()).collect::<Vec<_>>().join(", ");
+        let (a, b, end) = (l.clone(), l, go.clone());
+        let save: Act = Rc::new(move |w, cx| {
+            let (all, go) = (a.clone(), go.clone());
+            let then: Act = Rc::new(move |w, cx| if !all.iter().any(|v| v.read(cx).unsaved(cx)) { go(w, cx) });
+            for v in &a { v.update(cx, |v, cx| v.save(Some(then.clone()), w, cx)) }
+        });
+        let drop: Act = Rc::new(move |w, cx| { for v in &b { v.update(cx, |v, cx| v.forsake(cx)) } end(w, cx) });
+        self.panel(Kind::Sure(format!("{names}에 저장하지 않은 내용이 있습니다."), vec![Cmd::new("저장", "", save), Cmd::new("저장 안 함", "", drop)]), "바뀐 내용을 저장할까요?", "", window, cx);
+    }
+    pub fn close_all(&mut self, l: Vec<Entity<View>>, window: &mut Window, cx: &mut Context<Self>) {
+        let (ask, free): (Vec<_>, Vec<_>) = l.into_iter().partition(|v| v.read(cx).unsaved(cx));
+        for v in free { self.shut(&v, window, cx) }
+        if ask.is_empty() { return }
+        // 묻는 문서를 보인다.
+        if !self.now().is_some_and(|v| ask.contains(v)) { let i = self.tabs.iter().position(|v| *v == ask[0]); self.show(i, window, cx) }
+        let gone = ask.clone();
+        self.sure(ask, act(&cx.entity(), move |s: &mut Shell, w, cx| for v in &gone { s.shut(v, w, cx) }), window, cx);
+    }
+    /// 창을 닫아도 되는지. 저장하지 않은 것이 있으면 묻고, 다 되면 닫는다.
+    pub fn may_leave(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let l: Vec<_> = self.tabs.iter().filter(|v| v.read(cx).unsaved(cx)).cloned().collect();
+        if l.is_empty() { self.leave(window, cx); return true }
+        self.stop(window, cx);
+        self.sure(l, act(&cx.entity(), |s: &mut Shell, w, cx| { s.leave(w, cx); w.remove_window() }), window, cx);
+        false
+    }
+    fn reload(&mut self, v: &Entity<View>, window: &mut Window, cx: &mut Context<Self>) {
+        if !v.read(cx).unsaved(cx) { return v.update(cx, |v, cx| v.open(window, cx)) }
+        let again = act(v, |v: &mut View, w, cx| { v.forsake(cx); v.open(w, cx) });
+        self.panel(Kind::Sure(format!("{}에 저장하지 않은 내용이 있습니다. 다시 불러오면 사라집니다.", v.read(cx).name), vec![Cmd::new("버리고 다시 불러오기", "", again)]), "다시 불러올까요?", "", window, cx);
     }
 
     // ── 같은 폴더 ──

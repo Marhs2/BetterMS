@@ -1,6 +1,7 @@
 //! 문서 하나를 보여 주는 화면. 탭마다 하나씩 있다.
 
 mod book;
+mod edit;
 mod hunt;
 mod notes;
 mod player;
@@ -25,7 +26,7 @@ use std::time::{Duration, Instant};
 
 /// 끌고 있는 것
 #[derive(Clone, Copy, PartialEq)]
-enum Drag { None, Cells, Cols, Rows, Text, Bar(usize, f64), /** 머리글의 선: 가로 0 세로 1, 번호, 지금 자리 */ Size(usize, u32, f64), /** 그림을 잡은 자리와 그때 밀려 있던 만큼 */ Pan([f64; 2], [f64; 2]), /** 옆 목록의 폭. 목록의 왼쪽 끝 */ Side(f32), /** 노트의 높이. 노트의 아래 끝 */ Notes(f32) }
+enum Drag { None, Cells, Cols, Rows, Text, Bar(usize, f64), /** 머리글의 선: 가로 0 세로 1, 번호, 지금 자리 */ Size(usize, u32, f64), /** 그림을 잡은 자리와 그때 밀려 있던 만큼 */ Pan([f64; 2], [f64; 2]), /** 옆 목록의 폭. 목록의 왼쪽 끝 */ Side(f32), /** 노트의 높이. 노트의 아래 끝 */ Notes(f32), /** 수식에 넣을 자리 */ Aim }
 
 /// 통째로 그리는 PDF 쪽의 긴 변(점)
 const BIG: f32 = 3000.0;
@@ -80,6 +81,8 @@ pub enum Say {
     Where,
     /// 이름과 값을 적은 창을 띄워 달라
     Facts(String, Vec<(&'static str, Vec<(String, String)>)>),
+    /// 제목과 까닭을 보이고 어떻게 할지 물어 달라
+    Sure(String, String, Vec<Cmd>),
     /// 이 슬라이드부터 발표해 달라. 두 번째는 발표자 보기인지.
     Show(usize, bool),
     /// 못 연 문서의 탭을 닫아 달라
@@ -147,6 +150,7 @@ pub struct View {
     area: Bounds<Pixels>,
     tally: Vec<(&'static str, String)>,
     book: book::Book,
+    edit: edit::Edit,
     read: read::Read,
     find: Option<Entity<Field>>,
     hunt: hunt::Hunt,
@@ -232,7 +236,9 @@ impl View {
     pub fn new(path: String, back: Option<Place>, dark: bool, window: &mut Window, cx: &mut Context<Self>) -> View {
         let (name, kind) = name_of(&path);
         let book = back.as_ref().map_or_else(Default::default, |b| book::Book::with(b));
-        let mut v = View { dark, tone: cx.try_global::<Prefs>().map_or(Tone::White, |p| p.tone), focus: cx.focus_handle(), path, name, kind, peek: false, lost: false, told: false, share: 1.0, went: None, meta: None, sheet: None, pages: None, player: None, text: [0; 2], shots: Default::default(), tab: 0, wait: false, fail: None, about: About::default(), pass: None, ask: Ask::default(), fit: false, leap: false, reel: None, laying: (Look::default(), Task::ready(())), back, still: false, print: None, zoom: 1.0, scroll: [0.0; 2], goal: [0.0; 2], sel: [0; 4], ring: [0.0; 4], slide: 0.0, last: Instant::now(), drag: Drag::None, area: Bounds::default(), tally: vec![], book, read: Default::default(), find: None, hunt: Default::default(), hits: Default::default(), hit: 0, job: Task::ready(()), search: Task::ready(()) };
+        let focus = cx.focus_handle();
+        let edit = edit::Edit::new(&focus, cx);
+        let mut v = View { dark, tone: cx.try_global::<Prefs>().map_or(Tone::White, |p| p.tone), focus, edit, path, name, kind, peek: false, lost: false, told: false, share: 1.0, went: None, meta: None, sheet: None, pages: None, player: None, text: [0; 2], shots: Default::default(), tab: 0, wait: false, fail: None, about: About::default(), pass: None, ask: Ask::default(), fit: false, leap: false, reel: None, laying: (Look::default(), Task::ready(())), back, still: false, print: None, zoom: 1.0, scroll: [0.0; 2], goal: [0.0; 2], sel: [0; 4], ring: [0.0; 4], slide: 0.0, last: Instant::now(), drag: Drag::None, area: Bounds::default(), tally: vec![], book, read: Default::default(), find: None, hunt: Default::default(), hits: Default::default(), hit: 0, job: Task::ready(()), search: Task::ready(()) };
         v.open(window, cx);
         v
     }
@@ -431,6 +437,7 @@ impl View {
     /// 처음 열거나, 보던 것을 둔 채 새로 읽어 바꾼다.
     pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let again = self.ready();
+        self.edit.moving = true;
         if again { self.back = self.here(); self.leave() } else { (self.wait, self.fail) = (true, None) }
         let end = again && self.plain().is_some() && self.ended();
         let (path, pass, ask, tab) = (self.path.clone(), self.pass.clone(), self.ask.clone(), self.back.as_ref().map(|b| b.tab.clone()).unwrap_or_default());
@@ -452,6 +459,7 @@ impl View {
             let _ = me.update_in(cx, |s, window, cx| {
                 match done {
                     Ok((doc, about)) => {
+                        s.forsake(cx);
                         (s.wait, s.fail, s.about, s.still) = (false, None, about, again);
                         s.rest(window);
                         let mut back = s.back.take();
@@ -492,7 +500,7 @@ impl View {
                         if std::mem::take(&mut s.told) { cx.emit(Say::Note(Note::new("reload", format!("{}: 바뀐 내용을 불러왔습니다", s.name)))) }
                         cx.emit(Say::Ready);
                     }
-                    Err(e) if again => cx.emit(Say::Note(Note::new("reload", format!("{}: {}", s.name, if e.starts_with("암호") { "암호가 걸린 문서입니다. 탭을 닫고 다시 열어 주세요." } else { &e })))),
+                    Err(e) if again => { s.edit.moving = false; cx.emit(Say::Note(Note::new("reload", format!("{}: {}", s.name, if e.starts_with("암호") { "암호가 걸린 문서입니다. 탭을 닫고 다시 열어 주세요." } else { &e })))) }
                     Err(e) => {
                         // 엔진이 암호를 물을 때 하는 두 가지 말
                         let lock = ["암호가 걸린 문서입니다.", "암호가 맞지 않습니다."].contains(&e.as_str()).then(|| cx.new(|cx| { let mut f = Field::new(cx); f.secret = true; f }));
@@ -545,16 +553,20 @@ impl View {
     fn go_tab(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(meta) = self.meta.clone().filter(|m| i < m.names.len() && i != self.tab) else { return };
         let from = if i > self.tab { 1.0 } else { -1.0 };
+        // 수식을 적는 동안에는 다른 시트의 칸을 누르러 갈 수 있다.
+        if !self.edit.pen.read(cx).text.starts_with('=') { self.commit(window, cx) }
         self.leave();
         self.tab = i;
+        self.edit.moving = true;
+        let turn = self.edit.turn;
         let (csv, maker) = (self.book.read.clone(), Maker::new(cx.text_system().clone()));
         let work = cx.background_spawn(async move { let mut s = Sheet::load(&meta, i, &csv)?; s.draw(maker); Ok::<_, String>(s) });
         self.job = cx.spawn_in(window, async move |me, cx| {
             let done = work.await;
-            let _ = me.update_in(cx, |s, window, cx| match done {
-                Ok(sheet) => { s.clear_shots(|_| false, window); s.slide = from; s.show(sheet, cx) }
+            let _ = me.update_in(cx, |s, window, cx| { s.edit.moving = false; s.edit.early.retain(|e| !e.1); match done {
+                Ok(sheet) => { s.clear_shots(|_| false, window); s.slide = from; s.show(sheet, cx); s.edit.stale = turn != s.edit.turn; if s.edit.stale { s.work(window, cx) } }
                 Err(e) => { s.sheet = None; s.fail = Some(Fail { text: e, lock: None }); cx.notify() }
-            });
+            } });
         });
         cx.notify();
     }
@@ -676,13 +688,19 @@ impl View {
             return cx.notify();
         }
         let (Some(s), f) = (self.sheet.clone(), self.frame()) else { return };
+        let on = p[0] >= 0.0 && p[1] >= 0.0;
+        if self.editing() {
+            let (r, c) = s.base(f.hit(&s, 1, p[1]), f.hit(&s, 0, p[0]));
+            if on && self.aim(r, c, e.modifiers.shift, cx) { self.drag = Drag::Aim; return }
+            self.commit(window, cx);
+        }
         if let Some((axis, i)) = self.border(p) {
             if e.click_count == 2 { self.drag = Drag::None; return self.fit_edge(axis, i, window, cx) }
             self.drag = Drag::Size(axis, i, p[axis]);
             return cx.notify();
         }
-        if let Some((t, c)) = f.button(&s, p).filter(|_| p[0] >= 0.0 && p[1] >= 0.0) { self.drag = Drag::None; return self.open_filter(t, c, window, cx) }
-        self.book.press = (p[0] >= 0.0 && p[1] >= 0.0 && !e.modifiers.shift).then_some(p);
+        if let Some((t, c)) = f.button(&s, p).filter(|_| on) { self.drag = Drag::None; return self.open_filter(t, c, window, cx) }
+        self.book.press = (on && !e.modifiers.shift && e.click_count == 1).then_some(p);
         let (c, r) = (f.hit(&s, 0, p[0]), f.hit(&s, 1, p[1]));
         let end = [s.count[0] - 1, s.count[1] - 1];
         let old = if e.modifiers.shift { [self.sel[0], self.sel[1]] } else { [r, c] };
@@ -693,6 +711,7 @@ impl View {
             _ => ([old[0], old[1], r, c], Drag::Cells),
         };
         self.picked(false, cx);
+        if on && e.click_count == 2 { self.drag = Drag::None; self.cell_click(cx) }
     }
 
     fn moved(&mut self, p: [f64; 2], cx: &mut Context<Self>) {
@@ -725,6 +744,7 @@ impl View {
         // 끝까지 끌면 따라 민다.
         let push = [0, 1].map(|i| self.goal[i] + if self.drag == Drag::Cols && i == 1 || self.drag == Drag::Rows && i == 0 { 0.0 } else { p[i] - q[i] });
         self.scroll_to(push);
+        if self.drag == Drag::Aim { let r = s.file(r); if self.edit_aimed() != Some([r, c]) { self.aim(r, c, true, cx); } return cx.notify() }
         if to != [self.sel[2], self.sel[3]] {
             (self.sel[2], self.sel[3]) = (to[0], to[1]);
             self.picked(false, cx);
@@ -752,9 +772,9 @@ impl View {
     fn pinch(&mut self, e: &PinchEvent, _: &mut Window, cx: &mut Context<Self>) { self.set_zoom(self.zoom * (e.delta as f64).exp(), self.local(e.position), cx) }
 
     /// 격자에 있을 때의 키
-    fn grid_key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn grid_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(d) = self.pages.clone() { return self.page_key(&d, e, cx) }
-        if e.keystroke.modifiers.alt { return }
+        if self.pen_key(e, window, cx) || self.edit_key(e, window, cx) || e.keystroke.modifiers.alt { return }
         if self.book_key(e, cx) { return cx.stop_propagation() }
         let (Some(s), k) = (self.sheet.clone(), &e.keystroke) else { return };
         let (m, [_, _, r, c]) = (k.modifiers, self.sel);
@@ -939,7 +959,8 @@ impl View {
     }
 
     /// 문서를 오른쪽으로 누르면 뜨는 것
-    fn menu(&mut self, e: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn menu(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit(window, cx);
         let (me, p) = (cx.entity(), self.local(e.position));
         let mut l = vec![];
         let mut picked = String::new();
@@ -1190,7 +1211,8 @@ impl View {
                 grid::paint(&sheet, f, &hits, &shots.borrow(), b, window, cx);
             });
         });
-        self.stage(draw, cx).bg(rgba(self.theme().tone.paper()))
+        let pen = self.pen_box(s, window, cx);
+        self.stage(draw, cx).bg(rgba(self.theme().tone.paper())).children(pen)
     }
 
     /// 그린 것을 놓고 스크롤 막대와 찾기 칸을 얹는다.

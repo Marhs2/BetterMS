@@ -96,8 +96,7 @@ impl Shell {
         // 닫을 때 창과 문서마다 보던 자리를 적어 둔다.
         let me = cx.weak_entity();
         window.on_window_should_close(cx, move |w, cx| {
-            let _ = me.update(cx, |s, cx| s.leave(w, cx));
-            true
+            me.update(cx, |s, cx| s.may_leave(w, cx)).unwrap_or(true)
         });
         Shell::watch(window, cx);
         let home = cx.new(|cx| Home::new(dark, cx));
@@ -138,13 +137,14 @@ impl Shell {
         let back = self.home.read(cx).place(&path);
         let v = cx.new(|cx| View::new(path, back, self.dark, window, cx));
         cx.subscribe_in(&v, window, |s, v, e: &Say, w, cx| match e {
-            Say::Ready => { let v = v.read(cx); let (p, peek) = (v.path.clone(), v.peek); if !peek { s.home.update(cx, |h, _| h.remember(&p)) } s.replay(w, cx); cx.notify() }
+            Say::Ready => { let v = v.read(cx); let (p, peek) = (v.path.clone(), v.peek); if !peek { s.home.update(cx, |h, _| h.remember(&p)); s.keep(cx) } s.replay(w, cx); cx.notify() }
             Say::Menu(at, l) => s.doc_menu(l.clone(), *at, w, cx),
             Say::List(at, l) => s.menu(l.clone(), *at, w, cx),
             Say::Near(by) => s.flip(v, *by, w, cx),
             Say::Note(n) => s.say(Note { key: n.key.clone(), text: n.text.clone(), act: n.act.clone() }, cx),
             Say::Where => s.ask_page(w, cx),
             Say::Facts(name, l) => { s.panel(over::Kind::Info(l.clone(), vec![]), name, "", w, cx); }
+            Say::Sure(name, why, l) => { s.panel(over::Kind::Sure(why.clone(), l.clone()), name, "", w, cx); }
             Say::Show(at, aside) => s.play(v, *at, *aside, w, cx),
             Say::Close => if let Some(i) = s.tabs.iter().position(|x| x == v) { s.close(i, w, cx) },
         }).detach();
@@ -197,8 +197,10 @@ impl Shell {
         cx.notify();
     }
 
-    fn close(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if i >= self.tabs.len() { return }
+    fn close(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) { if let Some(v) = self.tabs.get(i).cloned() { self.close_all(vec![v], window, cx) } }
+    /// 묻지 않고 닫는다.
+    fn shut(&mut self, v: &Entity<View>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(i) = self.tabs.iter().position(|x| x == v) else { return };
         // 나란히 보던 것을 닫으면 남은 쪽이 창을 다 쓴다.
         let mate = self.pair.take_if(|p| self.at == Some(i) || p.other == self.tabs[i]).map(|p| p.other);
         let v = self.tabs.remove(i);
@@ -251,15 +253,18 @@ impl Shell {
     fn tab(&self, i: usize, w: f32, t: Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let v = self.tabs[i].read(cx);
         let (on, id, name, path) = (self.at == Some(i), self.tabs[i].entity_id(), SharedString::from(v.name.clone()), SharedString::from(v.path.clone()));
-        let (peek, lost) = (v.peek, v.lost);
+        let (peek, lost, new) = (v.peek, v.lost, v.unsaved(cx));
+        let said = if new { SharedString::from(format!("{name}, 저장 안 됨")) } else { name.clone() };
         let line = i > 0 && !on && self.at != Some(i - 1);
-        div().id(("tab", id)).group("tab").relative().flex().flex_none().items_center().gap(px(8.0)).w(px(w)).h(px(38.0)).pl(px(13.0)).pr(px(8.0)).pb(px(6.0)).text_color(rgba(if on { t.ink } else { t.ink2 })).when(on, |d| d.font_weight(FontWeight::SEMIBOLD)).when(!on, |d| d.hover(|s| s.text_color(rgba(t.ink)))).role(gpui::Role::Tab).aria_label(name.clone())
+        div().id(("tab", id)).group("tab").relative().flex().flex_none().items_center().gap(px(8.0)).w(px(w)).h(px(38.0)).pl(px(13.0)).pr(px(8.0)).pb(px(6.0)).text_color(rgba(if on { t.ink } else { t.ink2 })).when(on, |d| d.font_weight(FontWeight::SEMIBOLD)).when(!on, |d| d.hover(|s| s.text_color(rgba(t.ink)))).role(gpui::Role::Tab).aria_label(said)
             .children((!on).then(|| div().absolute().left(px(3.0)).right(px(3.0)).top_0().bottom(px(5.0)).rounded(px(7.0)).group_hover("tab", |s| s.bg(rgba(t.ink & !0xff | 0x17)))))
             .children(line.then(|| div().absolute().left_0().top(px(9.0)).w(px(1.0)).h(px(15.0)).bg(rgba(t.ink & !0xff | 0x38))))
             .children(self.pair.as_ref().is_some_and(|p| p.other == self.tabs[i]).then(|| div().absolute().left(px(10.0)).right(px(10.0)).top_0().h(px(2.0)).rounded_b(px(2.0)).bg(rgba(t.mark & !0xff | 0x80))))
             .when(lost, |d| d.opacity(0.55)).child(icon::file(v.kind, 15.0))
-            .child(div().flex_1().min_w_0().when(on, |d| d.mr(px(22.0))).group_hover("tab", |s| s.mr(px(22.0))).whitespace_nowrap().overflow_hidden().text_ellipsis_middle().when(peek, |d| d.italic()).when(lost, |d| d.line_through()).child(name.clone()))
-            .child(div().id("x").absolute().right(px(7.0)).top(px(5.0)).flex().items_center().justify_center().size(px(22.0)).rounded(px(6.0)).when(!on, |s| s.opacity(0.0)).group_hover("tab", |s| s.opacity(0.8)).hover(|s| s.bg(rgba(t.ink & !0xff | 0x24))).role(gpui::Role::Button).aria_label("탭 닫기").child(icon::line("x", t.ink, 12.0))
+            .child(div().flex_1().min_w_0().when(on || new, |d| d.mr(px(22.0))).group_hover("tab", |s| s.mr(px(22.0))).whitespace_nowrap().overflow_hidden().text_ellipsis_middle().when(peek, |d| d.italic()).when(lost, |d| d.line_through()).child(name.clone()))
+            // 저장하지 않은 문서는 닫기 자리에 점을 찍는다.
+            .children(new.then(|| div().absolute().right(px(14.0)).top(px(12.0)).size(px(8.0)).rounded_full().bg(rgba(t.mark)).group_hover("tab", |s| s.opacity(0.0))))
+            .child(div().id("x").absolute().right(px(7.0)).top(px(5.0)).flex().items_center().justify_center().size(px(22.0)).rounded(px(6.0)).when(!on || new, |s| s.opacity(0.0)).group_hover("tab", |s| s.opacity(0.8)).hover(|s| s.bg(rgba(t.ink & !0xff | 0x24))).role(gpui::Role::Button).aria_label("탭 닫기").child(icon::line("x", t.ink, 12.0))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |s, _, w, cx| { cx.stop_propagation(); s.close(i, w, cx) })))
             .when(matches!(self.veil, Veil::None), |d| d.tooltip(move |_, cx| cx.new(|_| Tip(path.clone(), t)).into()))
@@ -331,7 +336,13 @@ fn menus(cx: &mut App) {
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
-    cx.on_action(|_: &Quit, cx| cx.quit());
+    // 저장하지 않은 것이 있으면 창이 먼저 묻는다.
+    cx.on_action(|_: &Quit, cx| cx.defer(|cx| {
+        for w in cx.windows().into_iter().filter_map(|w| w.downcast::<Shell>()) {
+            if !w.update(cx, |s, w, cx| s.may_leave(w, cx) || { w.activate_window(); false }).unwrap_or(true) { return }
+        }
+        cx.quit();
+    }));
     cx.on_action(|_: &Minimize, cx| on(cx, |w| w.minimize_window()));
     cx.on_action(|_: &Zoom, cx| on(cx, |w| w.zoom_window()));
     cx.bind_keys([KeyBinding::new("cmd-h", Hide, None), KeyBinding::new("alt-cmd-h", HideOthers, None), KeyBinding::new("cmd-q", Quit, None), KeyBinding::new("cmd-m", Minimize, None)]);

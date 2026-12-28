@@ -158,7 +158,7 @@ impl Home {
     /// 처음 쓰는 사람에게는 목록 대신 무엇을 열 수 있고 무엇을 하지 않는지 말한다.
     fn intro(&self, k: f32, t: Theme) -> Div {
         let kinds = [("docx", "Word"), ("xlsx", "Excel"), ("pptx", "PowerPoint"), ("hwp", "한글"), ("pdf", "PDF"), ("xlsx", "CSV")].map(|(k, n)| div().flex().items_center().gap(px(8.0)).font_weight(FontWeight::MEDIUM).child(icon::file(k, 17.0)).child(n));
-        let words = [("보기 전용", "원본을 고치지 않습니다"), ("파일을 잠그지 않음", "보는 동안에도 다른 프로그램에서 저장할 수 있습니다"), ("밖으로 보내지 않음", "문서는 이 PC 안에서만 읽습니다"), ("광고 없음", "로그인도 필요 없습니다")]
+        let words = [("엑셀은 고칠 수도 있음", "저장하기 전에는 원본이 그대로입니다"), ("파일을 잠그지 않음", "보는 동안에도 다른 프로그램에서 저장할 수 있습니다"), ("밖으로 보내지 않음", "문서는 이 PC 안에서만 읽습니다"), ("광고 없음", "로그인도 필요 없습니다")]
             .map(|(a, b)| div().flex_1().min_w_0().child(div().font_weight(FontWeight::SEMIBOLD).child(a)).child(div().mt(px(2.0)).text_size(px(13.0 * k)).text_color(rgba(t.ink2)).child(b)));
         div().flex().flex_col().items_center().gap(px(24.0 * k)).w(px(760.0 * k)).max_w_full()
             .child(div().flex().flex_wrap().justify_center().gap_x(px(26.0)).gap_y(px(12.0)).children(kinds))

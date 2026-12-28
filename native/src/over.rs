@@ -94,6 +94,8 @@ pub enum Kind {
     Settings,
     /// (묶음, [이름, 값])과 단추
     Info(Vec<(&'static str, Vec<(String, String)>)>, Vec<Cmd>),
+    /// 까닭과 고를 것. Enter는 첫 번째다.
+    Sure(String, Vec<Cmd>),
     /// 한 줄로 답하는 물음
     Ask(Told),
 }
@@ -154,7 +156,7 @@ impl Panel {
                 let (f, text) = (f.clone(), self.ask.read(cx).text.trim().to_string());
                 cx.emit(Done);
                 if !text.is_empty() { window.defer(cx, move |w, cx| f(text, w, cx)) }
-            } else { self.run(found.get(self.at).cloned(), window, cx) },
+            } else if let Kind::Sure(_, l) = &self.kind { self.run(l.first().cloned(), window, cx) } else { self.run(found.get(self.at).cloned(), window, cx) },
             "down" if n > 0 => self.at = (self.at + 1) % n,
             "up" if n > 0 => self.at = (self.at + n - 1) % n,
             "pagedown" if n > 0 => self.at = (self.at + 8).min(n - 1),
@@ -207,7 +209,7 @@ impl Panel {
             .child(line("시작할 때 지난번 문서 열기", "파일을 골라 시작하면 그 파일만 엽니다").child(onoff("restore", p.restore, Rc::new(|p| p.restore = !p.restore))))
             .child(line("바뀐 파일 자동으로 다시 불러오기", "끄면 바뀌었다고 알리기만 합니다").child(onoff("reload", p.reload, Rc::new(|p| p.reload = !p.reload))))
             .child(line("기억 지우기", if self.wiped { "지웠습니다" } else { "최근 문서와 문서마다 보던 자리를 지웁니다. 파일은 그대로 있습니다." }).children((!self.wiped).then(|| button(t, "wipe", "지우기").border_1().border_color(rgba(t.line)).on_click(cx.listener(|s, _, w, cx| { s.wiped = true; if let Some(f) = s.forget.clone() { w.defer(cx, move |w, cx| f(w, cx)) } cx.notify() })))))
-            .child(div().mt(px(14.0)).text_size(px(12.5)).text_color(rgba(t.ink2)).child("보기 전용입니다. 문서를 고치거나 밖으로 보내지 않습니다."))
+            .child(div().mt(px(14.0)).text_size(px(12.5)).text_color(rgba(t.ink2)).child("문서는 이 컴퓨터 안에서만 읽고 저장합니다."))
     }
 
     fn info(&self, parts: &[(&'static str, Vec<(String, String)>)], acts: &[Cmd], cx: &mut Context<Self>) -> Div {
@@ -229,13 +231,16 @@ impl Render for Panel {
             Kind::Settings => self.settings(cx),
             Kind::Info(p, a) => self.info(p, a, cx),
             Kind::Ask(_) => div().h(px(8.0)),
+            Kind::Sure(why, acts) => div().px(px(20.0)).pb(px(18.0)).child(div().text_color(rgba(t.ink2)).child(why.clone())).child(div().flex().justify_end().gap(px(8.0)).mt(px(20.0))
+                .child(button(t, "none", "취소").border_1().border_color(rgba(t.line)).on_click(cx.listener(|_, _, _, cx| cx.emit(Done))))
+                .children(acts.iter().enumerate().rev().map(|(i, c)| { let c = c.clone(); button(t, ("sure", i), c.name.clone()).border_1().border_color(rgba(t.line)).when(i == 0, |d| d.bg(rgba(t.accent)).text_color(rgba(0xffffffff)).font_weight(FontWeight::SEMIBOLD)).on_click(cx.listener(move |s, _, w, cx| s.run(Some(c.clone()), w, cx))) }))),
         };
         let h = f32::from(window.viewport_size().height);
         let head = div().flex().flex_none().items_center().justify_between().pl(px(20.0)).pr(px(12.0)).pt(px(13.0)).pb(px(7.0)).child(div().text_size(px(16.0)).font_weight(FontWeight::BOLD).child(self.title.clone()))
             .child(button(t, "shut", "").aria_label("닫기").child(icon::line("x", t.ink2, 14.0)).on_click(cx.listener(|_, _, _, cx| cx.emit(Done))));
         let ask = div().relative().flex().flex_none().items_center().gap(px(9.0)).mx(px(14.0)).mb(px(9.0)).px(px(12.0)).h(px(38.0)).rounded(px(9.0)).border_1().border_color(rgba(t.mark)).child(icon::line("find", t.ink2, 15.0))
             .child(div().relative().flex_1().h(px(24.0)).py(px(1.0)).children(empty.then(|| div().absolute().left_0().top(px(1.0)).text_color(rgba(t.ink2)).child(self.hint.clone()))).child(self.ask.clone()));
-        let card = div().id("panel").occlude().flex().flex_col().w(px(match self.kind { Kind::Ask(_) => 380.0, _ => 600.0 })).max_w_full().max_h(px((h - 130.0).min(640.0))).rounded(px(16.0)).border_1().border_color(rgba(t.line)).bg(rgba(t.surface)).text_color(rgba(t.ink)).shadow_2xl()
+        let card = div().id("panel").occlude().flex().flex_col().w(px(match self.kind { Kind::Ask(_) => 380.0, Kind::Sure(..) => 460.0, _ => 600.0 })).max_w_full().max_h(px((h - 130.0).min(640.0))).rounded(px(16.0)).border_1().border_color(rgba(t.line)).bg(rgba(t.surface)).text_color(rgba(t.ink)).shadow_2xl()
             .on_key_down(cx.listener(Self::key)).role(gpui::Role::Dialog).aria_label(self.title.clone())
             .child(head).children(field.then_some(ask)).child(body)
             // 칸이 없는 창도 Esc를 받을 곳이 있어야 한다.
