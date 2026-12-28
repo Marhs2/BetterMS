@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 mod look;
 pub(super) mod page;
 mod table;
+mod track;
 
 type Pos = (usize, u32);
 
@@ -27,6 +28,8 @@ pub struct Word {
     pub past: Past,
     /// 표의 여러 칸을 골랐을 때 고칠 문단. 없으면 사이의 것을 모두 고친다.
     only: Option<HashSet<usize>>,
+    /// 넣고 지운 글을 변경 내용으로 남긴다. 고칠 때마다 문서의 설정을 따른다.
+    tracking: bool,
 }
 
 impl Word {
@@ -41,7 +44,7 @@ impl Word {
         } else {
             None
         };
-        Word { pkg, on: main.clone(), base: 0, main, paras: None, lock, past: Past::new(), only: None }
+        Word { pkg, on: main.clone(), base: 0, main, paras: None, lock, past: Past::new(), only: None, tracking: false }
     }
 
     pub fn edit(&mut self, ask: &Value) -> Res<Value> {
@@ -55,6 +58,7 @@ impl Word {
         let was = self.pkg.parts.clone();
         let base = self.base;
         self.only = ask["only"].as_array().map(|l| l.iter().filter_map(|i| (i.as_u64()? as usize).checked_sub(base)).chain([at[0].0, at[1].0]).collect());
+        self.tracking = self.tracks();
         let done = self.act(ask, at).and_then(|after| {
             // 고친 뒤에도 자리를 셀 수 있어야 한다.
             self.paras = Some(places(self.text(), "p")?);
@@ -85,13 +89,23 @@ impl Word {
                 let (was, old) = (*self.paras().get(p).ok_or(ODD)?, self.text().len());
                 self.replace([(p, a), (p, b)], &text, &Value::Null)?;
                 let by = self.text().len() as isize - old as isize;
-                stretch(self.paras.as_mut().ok_or(ODD)?, was, by);
+                // 기록할 때는 문단 자리를 이미 다시 셌다.
+                if !self.tracking { stretch(self.paras.as_mut().ok_or(ODD)?, was, by) }
             }
             return Ok([at[0]; 2]);
         }
         if let Some(t) = ask["text"].as_str() {
-            let p = self.replace(at, &clean(t), &ask["as"])?;
+            let (n, ahead) = (self.text().len(), ask["ahead"] == true && t.is_empty());
+            let p = if self.tracking { let [a, b] = self.revise(at, &clean(t), &ask["as"])?; if t.is_empty() && !ahead { a } else { b } } else { self.replace(at, &clean(t), &ask["as"])? };
+            // 이미 지운 글처럼 지울 것이 없으면 그 뒤로 지나간다.
+            let p = if ahead && self.text().len() == n { at[1] } else { p };
             return Ok([p, p]);
+        }
+        if let Some(on) = ask["track"].as_bool() {
+            return self.track(on).map(|()| at);
+        }
+        if let Some(yes) = ask["settle"].as_bool() {
+            return self.settle(at, yes, ask);
         }
         if ask["look"].is_object() {
             return self.look(at, &ask["look"]);
@@ -202,6 +216,9 @@ impl Word {
 
     /// 고른 곳을 `text`로 바꾸고 새 커서 자리를 돌려준다.
     fn replace(&mut self, at: [Pos; 2], text: &str, like: &Value) -> Res<Pos> {
+        if self.tracking {
+            return self.revise(at, text, like).map(|p| p[1]);
+        }
         let [(p1, o1), (p2, o2)] = at;
         let lines: Vec<&str> = text.split('\n').collect();
         let first = lines[0].chars().count() as u32;
@@ -340,6 +357,7 @@ impl Word {
         let mut p = self.para(no)?;
         let pre = p.pre();
         put_text(&mut p, off, "\u{fffc}", false, &json!({}));
+        if self.tracking { track::inserted(&mut p, off, off + 1, &mut self.pen()) }
         let b = p.bits().into_iter().find(|b| b.from == off && b.to > off && b.run).ok_or(ODD)?;
         *p.at_mut(&b.path).kids.iter_mut().find(|k| k.name() == "t").ok_or(ODD)? = node(&format!(
             "<{pre}drawing><wp:inline xmlns:wp=\"{DRAW}/wordprocessingDrawing\" distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\"><wp:extent {size}/><wp:docPr id=\"{id}\" name=\"그림 {id}\"/><wp:cNvGraphicFramePr><a:graphicFrameLocks xmlns:a=\"{DRAW}/main\" noChangeAspect=\"1\"/></wp:cNvGraphicFramePr><a:graphic xmlns:a=\"{DRAW}/main\"><a:graphicData uri=\"{DRAW}/picture\"><pic:pic xmlns:pic=\"{DRAW}/picture\"><pic:nvPicPr><pic:cNvPr id=\"{id}\" name=\"그림 {id}\"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip xmlns:r=\"{REL}\" r:embed=\"{r}\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext {size}/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></{pre}drawing>"));
@@ -573,6 +591,18 @@ fn split(p: &mut Node, off: u32) {
     }
 }
 
+/// 자리 `off`가 지운 글의 가운데면 그것을 둘로 나눈다.
+fn open_out(p: &mut Node, off: u32) {
+    let l = p.bits();
+    let (Some(x), Some(y)) = (l.iter().rfind(|k| k.to <= off && k.to > k.from), l.iter().find(|k| k.from >= off && k.to > k.from)) else { return };
+    let same = x.path.iter().zip(&y.path).take_while(|(a, b)| a == b).count();
+    let Some(n) = (1..=same).find(|n| matches!(p.at(&y.path[..*n]).name(), "del" | "moveFrom")).filter(|n| y.path.len() == n + 1) else { return };
+    let (i, up) = (y.path[n - 1], p.at_mut(&y.path[..n - 1]));
+    let one = &mut up.kids[i];
+    let rest = Node { open: one.open.clone(), end: one.end.clone(), kids: one.kids.split_off(y.path[n]) };
+    up.kids.insert(i + 1, rest);
+}
+
 /// 조각 안 자리 `at`에 글을 넣는다.
 fn into_run(r: &mut Node, at: u32, text: &str, pre: &str) {
     let mut n = 0;
@@ -637,13 +667,16 @@ fn put_text(p: &mut Node, off: u32, text: &str, right: bool, like: &Value) {
     }
     r.kids.extend(pieces(&pre, text));
     split(p, off);
+    if home.is_none() { open_out(p, off) }
     let bits = p.bits();
     // 닿아 있는 조각에서 링크나 지운 글의 바깥까지 올라간다.
     let near = bits.iter().rfind(|b| b.to <= off && b.to > b.from).map(|b| (b, 1)).or_else(|| bits.iter().find(|b| b.from >= off).map(|b| (b, 0)));
     let near = if right { bits.iter().find(|b| b.from >= off && b.to > b.from).map(|b| (b, 0)).or(near) } else { near };
     let (mut path, side) = near.map_or((vec![], 1), |(b, s)| (b.path.clone(), s));
-    let bad = (1..path.len()).find(|n| matches!(p.at(&path[..*n]).name(), "hyperlink" | "del" | "moveFrom"));
-    // 지운 글의 가운데라면 그 앞에 둔다.
+    // 링크의 가운데면 그 안에 그대로 둔다.
+    let both = [bits.iter().rfind(|b| b.to <= off && b.to > b.from), bits.iter().find(|b| b.from >= off && b.to > b.from)];
+    let shared = if let [Some(x), Some(y)] = both { x.path.iter().zip(&y.path).take_while(|(a, b)| a == b).count() } else { 0 };
+    let bad = (shared + 1..path.len()).find(|n| matches!(p.at(&path[..*n]).name(), "hyperlink" | "del" | "moveFrom"));
     if let Some(n) = bad.filter(|_| home.is_none()) {
         path.truncate(n);
     }
@@ -757,17 +790,22 @@ fn tie(p: &mut Node, a: u32, b: u32, id: &str) -> Res<()> {
     Ok(())
 }
 
+/// `a..b`를 지울 때 통째로 사라질 필드: (시작, 끝)
+fn gone(p: &Node, bits: &[Bit], a: u32, b: u32) -> Vec<(u32, u32)> {
+    fields(p, bits).into_iter().filter(|(from, mid, n, code)| match *mid {
+        _ if field_kind(code).is_some() => { let s = mid.unwrap_or(*n); a <= s && s < b }
+        Some(m) if *n > m + 1 => a <= m + 1 && *n <= b,
+        _ => a <= *from && *n < b,
+    }).map(|f| (f.0, f.2)).collect()
+}
+
 /// 자리 `a..b`를 지운다. 필드는 보이는 결과가 다 지워질 때만 통째로 지우고, 아니면 뼈대를 남긴다. `a`보다 앞에서 지운 자리 수를 돌려준다.
 fn cut(p: &mut Node, a: u32, b: u32) -> u32 {
     if a >= b {
         return 0;
     }
     let bits = p.bits();
-    let gone: Vec<(u32, u32)> = fields(p, &bits).into_iter().filter(|(from, mid, n, code)| match *mid {
-        _ if field_kind(code).is_some() => { let s = mid.unwrap_or(*n); a <= s && s < b }
-        Some(m) if *n > m + 1 => a <= m + 1 && *n <= b,
-        _ => a <= *from && *n < b,
-    }).map(|f| (f.0, f.2)).collect();
+    let gone = gone(p, &bits, a, b);
     let kill = |n: u32, bone: bool| gone.iter().any(|g| g.0 <= n && n <= g.1) || (!bone && a <= n && n < b);
     let lost = (0..a.min(bits.last().map_or(0, |b| b.to))).filter(|n| kill(*n, false) && !bits.iter().any(|r| r.out && r.from <= *n && *n < r.to)).count() as u32;
     let mut memos = vec![];
@@ -805,13 +843,8 @@ fn cut(p: &mut Node, a: u32, b: u32) -> u32 {
         } else {
             kill(r.from, false)
         };
-        let mut path = r.path.clone();
-        let mut empty = empty;
-        while empty {
-            let Some(i) = path.pop() else { break };
-            let up = p.at_mut(&path);
-            up.kids.remove(i);
-            empty = !path.is_empty() && matches!(up.name(), "hyperlink" | "ins" | "moveTo" | "smartTag" | "dir" | "bdo" | "fldSimple") && up.kids.iter().all(|k| k.name().is_empty());
+        if empty {
+            pluck(p, &r.path);
         }
     }
     // 메모 표시를 지웠으면 메모가 걸린 범위도 없앤다.
@@ -823,6 +856,18 @@ fn cut(p: &mut Node, a: u32, b: u32) -> u32 {
         drop(p, &memos);
     }
     lost
+}
+
+/// 조각을 빼고, 비게 된 묶음도 함께 뺀다.
+fn pluck(p: &mut Node, path: &[usize]) {
+    let mut path = path.to_vec();
+    while let Some(i) = path.pop() {
+        let up = p.at_mut(&path);
+        up.kids.remove(i);
+        if path.is_empty() || !matches!(up.name(), "hyperlink" | "ins" | "moveTo" | "smartTag" | "dir" | "bdo" | "fldSimple") || !up.kids.iter().all(|k| k.name().is_empty()) {
+            break;
+        }
+    }
 }
 
 /// 자리 `off` 뒤의 것을 떼어 낸다. 걸쳐 있는 링크는 양쪽에 남기고, 내용 컨트롤은 앞쪽에만 남긴다.
@@ -1159,5 +1204,129 @@ mod tests {
         while w.past.state(Value::Null)["undo"].as_u64().unwrap() > 0 { w.turn(false).unwrap(); }
         assert!(body(&w) == P && !w.past.dirty() && w.pkg.text("w/header1.xml").is_none());
         w.edit(&json!({ "at": at, "text": "x" })).unwrap();
+    }
+
+    fn tracked(before: &str) -> Word {
+        let mut w = word(before);
+        w.edit(&json!({ "at": [[0, 0], [0, 0]], "track": true })).unwrap();
+        assert!(w.tracks() && super::super::open(&w.pkg.snap(), true).unwrap()["track"] == true);
+        w
+    }
+    /// 번호와 때를 뺀 본문
+    fn bare(w: &Word) -> String {
+        let mut o = String::new();
+        let t = body(w);
+        let mut rest = t.as_str();
+        while let Some(i) = rest.find(" w:id=\"") {
+            o += &rest[..i];
+            rest = &rest[i + 7..];
+            rest = &rest[rest.find('"').unwrap() + 1..];
+            if let Some(r) = rest.strip_prefix(" w:author=\"BetterMS\" w:date=\"") { rest = &r[r.find('"').unwrap() + 1..] }
+        }
+        o + rest
+    }
+
+    #[test]
+    fn tracked_edits_say_what_changed() {
+        let put = |w: &mut Word, at: Value, t: &str| w.edit(&json!({ "at": at, "text": t })).unwrap()["at"][0].clone();
+        let mut w = tracked("<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>가나다</w:t></w:r></w:p><w:p><w:r><w:t>라</w:t></w:r></w:p>");
+        // 넣은 글은 이어서 쳐도 한 덩이고, 지운 글은 남는다. 내가 넣은 글은 지우면 사라진다.
+        let p = put(&mut w, json!([[0, 1], [0, 1]]), "x");
+        assert_eq!(put(&mut w, json!([p, p]), "yz"), json!([0, 4]));
+        let b = "<w:r><w:rPr><w:b/></w:rPr>";
+        assert_eq!(bare(&w), format!("<w:p>{b}<w:t>가</w:t></w:r><w:ins>{b}<w:t>xyz</w:t></w:r></w:ins>{b}<w:t>나다</w:t></w:r></w:p><w:p><w:r><w:t>라</w:t></w:r></w:p>"));
+        assert_eq!(put(&mut w, json!([[0, 3], [0, 5]]), ""), json!([0, 3]));
+        assert_eq!(bare(&w), format!("<w:p>{b}<w:t>가</w:t></w:r><w:ins>{b}<w:t>xy</w:t></w:r></w:ins><w:del>{b}<w:delText>나</w:delText></w:r></w:del>{b}<w:t>다</w:t></w:r></w:p><w:p><w:r><w:t>라</w:t></w:r></w:p>"));
+        // Delete는 지운 글의 뒤로 간다. 이미 지운 글도 지나간다.
+        let ahead = |w: &mut Word, a: u32| w.edit(&json!({ "at": [[0, a], [0, a + 1]], "text": "", "ahead": true })).unwrap()["at"][0].clone();
+        assert_eq!((ahead(&mut w, 3), ahead(&mut w, 4)), (json!([0, 4]), json!([0, 5])));
+        // 고른 글을 바꾸면 지운 글 뒤에 넣는다. 줄도 표시한다.
+        assert_eq!(put(&mut w, json!([[0, 5], [1, 1]]), "바\n사"), json!([2, 1]));
+        assert!(bare(&w).ends_with("<w:p><w:pPr><w:rPr><w:ins/></w:rPr></w:pPr><w:del><w:r><w:delText>라</w:delText></w:r></w:del><w:ins><w:r><w:t>바</w:t></w:r></w:ins></w:p><w:p><w:ins><w:r><w:t>사</w:t></w:r></w:ins></w:p>"), "{}", bare(&w));
+        assert!(bare(&w).starts_with("<w:p><w:pPr><w:rPr><w:del/></w:rPr></w:pPr>"));
+        // 넣은 줄을 지우면 정말로 이어진다.
+        assert_eq!(put(&mut w, json!([[1, 2], [2, 0]]), ""), json!([1, 2]));
+        assert_eq!(body(&w).matches("<w:p>").count(), 2);
+        let mut no = word("");
+        no.pkg = w.pkg.snap();
+        w.edit(&json!({ "at": [[0, 0], [0, 0]], "settle": true, "all": true })).unwrap();
+        assert_eq!(bare(&w), format!("<w:p>{b}<w:t>가</w:t></w:r>{b}<w:t>xy</w:t></w:r><w:r><w:t>바</w:t></w:r><w:r><w:t>사</w:t></w:r></w:p>"));
+        no.edit(&json!({ "at": [[0, 0], [0, 0]], "settle": false, "all": true })).unwrap();
+        assert_eq!(bare(&no), format!("<w:p>{b}<w:t>가</w:t></w:r>{b}<w:t>나</w:t></w:r>{b}<w:t>다</w:t></w:r></w:p><w:p><w:r><w:t>라</w:t></w:r></w:p>"));
+    }
+
+    #[test]
+    fn one_change_is_settled_at_a_time() {
+        let of = |k: &str, who: &str, t: &str| format!("<w:{k} w:id=\"0\" w:author=\"{who}\" w:date=\"d\"><w:r><w:{0}>{t}</w:{0}></w:r></w:{k}>", if k == "del" { "delText" } else { "t" });
+        let all = format!("<w:p>{}{}{}</w:p><w:p><w:r><w:rPr><w:b/><w:rPrChange w:id=\"0\" w:author=\"갑\"><w:rPr><w:i/></w:rPr></w:rPrChange></w:rPr><w:t>라</w:t></w:r></w:p>", of("ins", "갑", "가"), of("del", "갑", "나"), of("ins", "을", "다"));
+        let ask = |at: Value, yes: bool, only: Value| did(&all, json!({ "at": at, "settle": yes, "only": only })).0;
+        let r = |t: &str| format!("<w:r><w:t>{t}</w:t></w:r>");
+        let line = json!([[0, 0], [0, 3]]);
+        assert_eq!(ask(line.clone(), true, json!(["ins", "갑", "d"])), all.replace(&of("ins", "갑", "가"), &r("가")));
+        assert_eq!(ask(line.clone(), false, json!(["ins", "을", "d"])), all.replace(&of("ins", "을", "다"), ""));
+        assert_eq!(ask(line.clone(), false, json!(["del", "갑", "d"])), all.replace(&of("del", "갑", "나"), &r("나")));
+        assert!(ask(line, true, Value::Null).starts_with(&format!("<w:p>{}{}</w:p>", r("가"), r("다"))));
+        assert!(ask(json!([[1, 0], [1, 1]]), true, json!(["fmt", "갑", ""])).ends_with("<w:rPr><w:b/></w:rPr><w:t>라</w:t></w:r></w:p>"));
+        assert!(ask(json!([[1, 0], [1, 0]]), false, Value::Null).ends_with("<w:rPr><w:i/></w:rPr><w:t>라</w:t></w:r></w:p>"));
+        assert!(word(P).edit(&json!({ "at": [[0, 0], [0, 1]], "settle": true })).is_err());
+        // 다른 사람이 넣은 글의 가운데에 쓰거나 지운다.
+        let mut w = tracked(&format!("<w:p>{}</w:p>", of("ins", "갑", "가나다")));
+        w.edit(&json!({ "at": [[0, 1], [0, 2]], "text": "x" })).unwrap();
+        let t = bare(&w);
+        assert!(t.contains("<w:del><w:r><w:delText>나</w:delText></w:r></w:del></w:ins><w:ins><w:r><w:t>x</w:t></w:r></w:ins><w:ins w:author=\"갑\" w:date=\"d\"><w:r><w:t>다</w:t></w:r></w:ins></w:p>"), "{t}");
+        // 줄째 지운 표의 줄
+        let row = |c: &str, m: &str| format!("<w:tr>{m}<w:tc><w:p><w:r><w:t>{c}</w:t></w:r></w:p></w:tc></w:tr>");
+        let t = format!("<w:tbl>{}{}</w:tbl><w:p/>", row("가", "<w:trPr><w:del w:id=\"0\" w:author=\"갑\"/></w:trPr>"), row("나", ""));
+        assert_eq!(did(&t, json!({ "at": [[0, 0], [0, 1]], "settle": true, "only": ["del", "갑", ""] })).0, format!("<w:tbl>{}</w:tbl><w:p/>", row("나", "")));
+        assert_eq!(did(&t, json!({ "at": [[0, 0], [0, 1]], "settle": false })).0, t.replace("<w:trPr><w:del w:id=\"0\" w:author=\"갑\"/></w:trPr>", ""));
+    }
+
+    /// 아무렇게나 고쳐도 모두 되돌리면 처음 글이고, 모두 반영하면 기록하지 않고 고친 글과 같다.
+    #[test]
+    fn random_tracked_edits_settle_both_ways() {
+        let mut seed = std::env::var("SEED").map_or(5u64, |s| s.parse().unwrap());
+        let mut roll = |n: usize| { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (seed >> 33) as usize % n };
+        let show = |w: &Word| (0..w.paras().len()).map(|i| w.para(i).unwrap()).map(|p| { fn t(n: &Node, o: &mut String) { if n.open.starts_with('<') { if n.name() == "tab" { o.push('\t') } n.kids.iter().for_each(|k| t(k, o)) } else { *o += &plain(&n.open) } } let mut o = String::new(); t(&p, &mut o); o }).collect::<Vec<_>>();
+        for round in 0..std::env::var("FUZZ").map_or(60, |n| n.parse().unwrap()) {
+            // 글자마다 (글자, 새것인지, 지웠는지). 문단의 끝은 `\n`이다.
+            let mut model: Vec<(char, bool, bool)> = vec![];
+            let mut src = String::new();
+            for i in 0..1 + roll(4) {
+                src += "<w:p>";
+                for _ in 0..roll(4) {
+                    let t: String = (0..1 + roll(4)).map(|_| char::from(b'a' + roll(26) as u8)).collect();
+                    let run = format!("<w:r>{}<w:t>{t}</w:t></w:r>", ["", "<w:rPr><w:b/></w:rPr>"][roll(2)]);
+                    src += &if roll(4) == 0 { format!("<w:hyperlink w:anchor=\"x{i}\">{run}</w:hyperlink>") } else { run };
+                    model.extend(t.chars().map(|c| (c, false, false)));
+                }
+                src += "</w:p>";
+                model.push(('\n', false, false));
+            }
+            let lines = |m: &[(char, bool, bool)], f: &dyn Fn(&(char, bool, bool)) -> bool| m.iter().filter(|c| f(c)).map(|c| c.0).collect::<String>().strip_suffix('\n').unwrap().split('\n').map(String::from).collect::<Vec<_>>();
+            let before = lines(&model, &|_| true);
+            let mut w = tracked(&src);
+            let spot = |m: &[(char, bool, bool)], i: usize| { let p = m[..i].iter().filter(|c| c.0 == '\n').count(); json!([p, i - m[..i].iter().rposition(|c| c.0 == '\n').map_or(0, |k| k + 1)]) };
+            for _ in 0..12 {
+                let (a, b) = (roll(model.len()), roll(model.len()));
+                let (a, b) = if roll(3) == 0 { (a, a) } else { (a.min(b), a.max(b).min(a.min(b) + 6)) };
+                let t = ["", "x", "yz", "\n", "p\nq", "\t"][roll(6)];
+                let was = bare(&w);
+                w.edit(&json!({ "at": [spot(&model, a), spot(&model, b)], "text": t })).unwrap();
+                model.splice(b..b, t.chars().map(|c| (c, true, false)));
+                for i in (a..b).rev() { if model[i].1 { model.remove(i); } else { model[i].2 = true } }
+                w.ready().unwrap();
+                assert_eq!(show(&w), lines(&model, &|_| true), "{round} {} {} {t:?}\n{was}\n{}", spot(&model, a), spot(&model, b), bare(&w));
+            }
+            let all = w.pkg.snap();
+            for (yes, want) in [(false, before), (true, lines(&model, &|c| !c.2))] {
+                w.pkg.parts = all.parts.clone();
+                w.paras = None;
+                w.edit(&json!({ "at": [[0, 0], [0, 0]], "settle": yes, "all": true })).unwrap();
+                w.paras = None;
+                w.ready().unwrap();
+                assert_eq!(show(&w), want, "{round} {yes} {src}");
+                assert!(!["<w:ins", "<w:del", "bm-pick"].iter().any(|k| body(&w).contains(k)));
+            }
+        }
     }
 }

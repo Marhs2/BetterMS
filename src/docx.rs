@@ -202,6 +202,9 @@ pub fn open(pkg: &Package, seats: bool) -> Res<Value> {
     if !r.changes.is_empty() || !memos.is_empty() {
         o["review"] = json!({ "people": r.people, "changes": r.changes, "memos": memos });
     }
+    if settings.c("trackRevisions").is_some_and(El::on) {
+        o["track"] = json!(true);
+    }
     Ok(o)
 }
 

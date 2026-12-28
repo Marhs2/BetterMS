@@ -47,7 +47,7 @@ pub struct Read {
     keep: Option<(Anchor, bool)>,
     /// 다시 놓은 뒤 갈 바뀐 곳: 다음 1, 이전 -1
     then: i64,
-    edit: Option<u32>,
+    pub(super) edit: Option<u32>,
     memo: Option<u32>,
     /// 메모 목록을 닫았다.
     shut: bool,
@@ -297,12 +297,13 @@ impl View {
 
     /// 문서 위의 줄에 적을 말
     pub(super) fn reviewed(&self, cx: &mut Context<Self>) -> Option<(String, Option<(&'static str, crate::cmd::Act)>)> {
-        let v = self.leaf()?.review.as_ref()?;
+        let rec = self.tracking();
+        let Some(v) = self.leaf()?.review.as_ref() else { return rec.then(|| ("변경 내용을 기록하고 있습니다.".into(), None)) };
         let fmt = v.changes.iter().filter(|c| c.0 == "fmt").count();
         let l: Vec<String> = [("바뀐 곳", v.changes.len() - fmt), ("서식만 바뀐 곳", fmt), ("메모", v.memos.len())].iter().filter(|n| n.1 > 0).map(|(k, n)| format!("{k} {}개", number(*n as f64))).collect();
-        if l.is_empty() { return None }
+        if l.is_empty() { return rec.then(|| ("변경 내용을 기록하고 있습니다.".into(), None)) }
         let on = self.read.way.marks;
-        Some((format!("{}{}", l.join(", "), if on { ". 지운 글까지 모두 보입니다. F8로 하나씩 볼 수 있습니다." } else if v.changes.len() > 0 { ". 모두 반영한 글입니다." } else { "가 있습니다." }), Some((if on { "표시 끄기" } else { "표시하기" }, act(&cx.entity(), Self::mark)))))
+        Some((format!("{}{}{}", if rec { "변경 내용을 기록하고 있습니다. " } else { "" }, l.join(", "), if on { ". 지운 글까지 모두 보입니다. F8로 하나씩 볼 수 있습니다." } else if v.changes.len() > 0 { ". 모두 반영한 글입니다." } else { "가 있습니다." }), Some((if on { "표시 끄기" } else { "표시하기" }, act(&cx.entity(), Self::mark)))))
     }
 
     /// 글 뒤에 칠할 것

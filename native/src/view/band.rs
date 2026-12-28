@@ -13,7 +13,7 @@ fn numbers(t: &str) -> Vec<f64> { t.split(|c: char| !c.is_ascii_digit() && c != 
 const PAPERS: [(&str, f64, f64); 6] = [("A4", 210.0, 297.0), ("A3", 297.0, 420.0), ("A5", 148.0, 210.0), ("B4", 257.0, 364.0), ("B5", 182.0, 257.0), ("레터", 215.9, 279.4)];
 
 impl View {
-    fn hangul(&self) -> bool { std::path::Path::new(&*self.path).extension().is_some_and(|e| e.to_string_lossy().to_lowercase().starts_with("hwp")) }
+    pub(super) fn hangul(&self) -> bool { std::path::Path::new(&*self.path).extension().is_some_and(|e| e.to_string_lossy().to_lowercase().starts_with("hwp")) }
     /// 머리글과 바닥글을 부르는 이름
     fn band_name(&self, foot: bool) -> &'static str { match (self.hangul(), foot) { (true, false) => "머리말", (true, _) => "꼬리말", (_, false) => "머리글", _ => "바닥글" } }
     fn page_now(&self) -> usize { self.pages.as_ref().map_or(0, |d| d.at(Sight { scroll: self.goal, ..self.sight() }).min(d.pages.len().saturating_sub(1))) }
@@ -28,7 +28,7 @@ impl View {
         own.or_else(|| self.body_near(self.page_now()).map(|p| [p; 2]))
     }
     /// 문서의 구역을 고친다. 커서는 그대로 둔다.
-    fn set_page(&mut self, mut body: Value, cx: &mut Context<Self>) {
+    pub(super) fn set_page(&mut self, mut body: Value, cx: &mut Context<Self>) {
         if self.edit.stale { return cx.emit(note("잠시 뒤에 다시 해 주세요")) }
         let Some(at) = self.body_at() else { return };
         body["at"] = json!(at);

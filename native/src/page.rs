@@ -178,6 +178,8 @@ pub struct Doc {
     /// PDF에서 링크가 놓인 자리: 쪽, 쪽 안의 [왼쪽, 위, 오른쪽, 아래]
     pub areas: Vec<(u32, [f32; 4], Goal)>,
     pub review: Option<Review>,
+    /// 고치는 것을 변경 내용으로 기록하는 문서
+    pub track: bool,
     /// 슬라이드마다 하나씩
     pub talk: Vec<talk::Talk>,
     /// 슬라이드를 묶은 이름과 그 첫 슬라이드
@@ -1587,7 +1589,7 @@ struct Section {
 }
 
 #[derive(Deserialize)]
-struct Reply { id: u64, #[serde(default)] kind: String, sections: Vec<Section>, #[serde(default)] review: Option<Review>, #[serde(default)] styles: Vec<String> }
+struct Reply { id: u64, #[serde(default)] kind: String, sections: Vec<Section>, #[serde(default)] review: Option<Review>, #[serde(default)] track: bool, #[serde(default)] styles: Vec<String> }
 
 impl Maker {
     /// 띠를 쪽의 (x, y)에 놓고, 떠 있는 그림도 종이에 맞춰 놓는다.
@@ -1703,6 +1705,7 @@ impl Maker {
             for c in said.chain(0..v.memos.len() as u32) { if (c as usize) < v.memos.len() && !self.doc.order.contains(&c) { self.doc.order.push(c) } }
         }
         self.doc.review = r.review;
+        self.doc.track = r.track;
         self.doc.styles = r.styles;
         let mut nth = 0;
         if self.way.read {

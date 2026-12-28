@@ -13,6 +13,7 @@ mod slide;
 pub mod show;
 mod tabs;
 mod tools;
+mod track;
 mod word;
 
 use crate::cmd::{act, ctrl, keys, Cmd, Note, MAC};

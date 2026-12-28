@@ -218,14 +218,14 @@ impl View {
                 let to = if !r.is_empty() { Some([at[0], if ahead { r.end } else { r.start }]) } else if self.edit.stale { self.hold(Held::Key(e.clone()), cx); return true } else { self.next_para(at[0], ahead) };
                 if let Some(to) = to { self.go(to, false, m.shift, cx) } else if !m.shift { self.go(at, false, false, cx) }
             }
-            "backspace" | "delete" if !none => { self.erase(pick, false, cx); }
+            "backspace" | "delete" if !none => { self.erase(pick, false, k == "delete", cx); }
             "backspace" if !word && self.at_start(at) && self.para_at().is_some_and(|s| !s.list.is_empty()) => { if self.edit.stale { self.hold(Held::Key(e.clone()), cx) } else { self.shape(json!({ "list": false }), cx) } }
             "backspace" | "delete" => {
                 let ahead = k == "delete";
                 let Some(r) = self.near(at, ahead, word) else { self.hold(Held::Key(e.clone()), cx); return true };
-                if !r.is_empty() { self.erase([[at[0], r.start], [at[0], r.end]], true, cx) }
+                if !r.is_empty() { self.erase([[at[0], r.start], [at[0], r.end]], true, ahead, cx) }
                 else if self.edit.stale { self.hold(Held::Key(e.clone()), cx) }
-                else if let Some(to) = self.next_para(at[0], ahead) { self.erase(sorted([at, to]), true, cx) }
+                else if let Some(to) = self.next_para(at[0], ahead) { self.erase(sorted([at, to]), true, ahead, cx) }
             }
             "enter" => {
                 let empty = none && self.para_at().is_some_and(|s| !s.list.is_empty()) && self.units(at[0]).is_some_and(|u| u.is_empty());
@@ -342,7 +342,7 @@ impl View {
         let Some(id) = self.pages.as_ref().map(|d| d.id).filter(|_| self.can_write()) else { return false };
         body["id"] = json!(id);
         let boxed = self.boxed(&mut body);
-        let kept = (boxed || self.edit.caret.is_none()) && (body["look"].is_object() || body["para"].is_object()) || (self.edit.caret.is_none() || self.read.way.band.is_some()) && ["paper", "first", "number"].iter().any(|k| !body[*k].is_null()) || matches!(body["table"]["do"].as_str(), Some("fill" | "edge"));
+        let kept = (boxed || self.edit.caret.is_none()) && (body["look"].is_object() || body["para"].is_object()) || (self.edit.caret.is_none() || self.read.way.band.is_some()) && ["paper", "first", "number", "track", "settle"].iter().any(|k| !body[*k].is_null()) || matches!(body["table"]["do"].as_str(), Some("fill" | "edge"));
         let v: Value = match sheet::ask(path, body).and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string())) { Ok(v) => v, Err(e) => { cx.emit(note(e)); return false } };
         self.pin_tab(cx);
         self.edit.real = v["dirty"] == true;
@@ -374,9 +374,10 @@ impl View {
         true
     }
     /// 고른 것을 `text`로 바꾼다.
-    fn replace(&mut self, at: [Pos; 2], text: &str, join: bool, cx: &mut Context<Self>) -> bool {
+    fn replace(&mut self, at: [Pos; 2], text: &str, join: bool, ahead: bool, cx: &mut Context<Self>) -> bool {
         // 문단 안의 일은 쪽을 다시 놓기 전에도 이어서 할 수 있게 글을 따라 고쳐 둔다.
-        let units = (at[0][0] == at[1][0] && !text.contains(['\u{b}', '\u{c}'])).then(|| self.units(at[0][0])).flatten().and_then(|mut u| {
+        // 기록할 때는 지운 글이 남으므로 다시 놓을 때까지 기다린다.
+        let units = (!self.tracking() && at[0][0] == at[1][0] && !text.contains(['\u{b}', '\u{c}'])).then(|| self.units(at[0][0])).flatten().and_then(|mut u| {
             let (a, b) = (at[0][1], at[1][1]);
             let (i, k) = (u.partition_point(|u| u.0.start < a), u.partition_point(|u| u.0.start < b));
             if u[i..k].iter().map(|u| u.0.len() as u32).sum::<u32>() != b - a { return None }
@@ -384,7 +385,7 @@ impl View {
             Some((u, i, b))
         });
         let wear = self.edit.caret.as_ref().map_or(Value::Null, |c| c.wear.clone());
-        if !self.write("/api/edit", json!({ "at": at, "text": text, "as": wear, "join": join }), cx) { return false }
+        if !self.write("/api/edit", json!({ "at": at, "text": text, "as": wear, "join": join, "ahead": ahead }), cx) { return false }
         let Some(c) = &mut self.edit.caret else { return true };
         c.units = units.and_then(|(mut u, i, b)| {
             let [p, end] = c.pick[1];
@@ -400,11 +401,11 @@ impl View {
     }
     fn insert_text(&mut self, text: &str, cx: &mut Context<Self>) {
         let Some(at) = self.edit.caret.as_ref().map(|c| sorted(c.pick)) else { return };
-        self.replace(at, text, false, cx);
+        self.replace(at, text, false, false, cx);
     }
-    fn erase(&mut self, at: [Pos; 2], more: bool, cx: &mut Context<Self>) {
+    fn erase(&mut self, at: [Pos; 2], more: bool, ahead: bool, cx: &mut Context<Self>) {
         let join = more && self.edit.caret.as_ref().is_some_and(|c| c.last == Some((Did::Erase, c.pick[1])));
-        if self.replace(at, "", join, cx) && more { if let Some(c) = &mut self.edit.caret { c.last = Some((Did::Erase, c.pick[1])) } }
+        if self.replace(at, "", join, ahead, cx) && more { if let Some(c) = &mut self.edit.caret { c.last = Some((Did::Erase, c.pick[1])) } }
     }
     /// 입력기가 적은 글을 문서에 옮긴다. 조합하는 동안에는 넣은 글을 계속 바꾼다.
     pub(super) fn typed(&mut self, cx: &mut Context<Self>) {
@@ -423,7 +424,7 @@ impl View {
         let join = typed.is_some() || at[0] == at[1] && c.last == Some((Did::Type, at[0])) && !text.starts_with(char::is_whitespace);
         // 조합을 끝낸 글이 이미 넣은 것과 같으면 다시 넣지 않는다.
         let same = typed.is_some_and(|_| self.edit.sent == text);
-        if !same && !self.replace(at, &text, join, cx) { self.edit.pen.update(cx, |p, cx| { p.take(); cx.notify() }); return }
+        if !same && !self.replace(at, &text, join, false, cx) { self.edit.pen.update(cx, |p, cx| { p.take(); cx.notify() }); return }
         self.edit.sent = text.clone();
         let Some(c) = &mut self.edit.caret else { return };
         let end = c.pick[1];
@@ -442,7 +443,7 @@ impl View {
         if self.edit.caret.is_none() && !self.edit.picked.l.is_empty() { self.copy_shapes(cx); self.shapes(json!({ "do": "del" }), cx); return }
         let Some(at) = self.edit.caret.as_ref().map(|c| sorted(c.pick)).filter(|p| p[0] < p[1]) else { return };
         self.copy_text(cx);
-        self.erase(at, false, cx);
+        self.erase(at, false, false, cx);
     }
     fn paste_text(&mut self, cx: &mut Context<Self>) {
         if self.is_deck() && self.paste_shapes(cx) { return }
@@ -532,7 +533,7 @@ impl View {
             para("글머리 기호", "Ctrl+Shift+L", if p.list == "bullet" { json!({ "list": false }) } else { json!({ "list": "bullet" }) }).on(p.list == "bullet"), para("번호 매기기", "", if p.list == "number" { json!({ "list": false }) } else { json!({ "list": "number" }) }).on(p.list == "number"),
             para("들여쓰기", "", json!({ "indent": 1 })), para("내어쓰기", "", json!({ "indent": -1 })),
         ];
-        if deck { l.retain(|c| !["쪽 나누기", "그림 넣기"].contains(&&*c.name)); l.extend(self.slide_commands(me)) } else { l.extend(self.styles(me)); l.extend(self.page_commands(me)) }
+        if deck { l.retain(|c| !["쪽 나누기", "그림 넣기"].contains(&&*c.name)); l.extend(self.slide_commands(me)) } else { l.extend(self.styles(me)); l.extend(self.page_commands(me)); l.extend(self.track_commands(me)) }
         if p.cell > 0 && self.writing() { l.extend(self.table_commands(me)); if !deck { l.extend(self.cell_commands(me)) } }
         l.push(Cmd::new("서식 도구 줄", "", Rc::new(|_, cx| crate::prefs::change(cx, |p| p.tools = !p.tools))).of("서식").on(self.tools));
         l.extend(self.link_commands(me).map(|c| { let off = c.off || !on; c.off(off) }));
@@ -574,6 +575,7 @@ impl View {
         l.insert(1, Cmd::new("복사", "Ctrl+C", act(&me, |s, _, cx| s.copy_text(cx))).off(self.text[0] == self.text[1]));
         l.push(Cmd::line());
         l.extend(self.link_menu(&all));
+        l.extend(self.track_menu(&d, &all));
         if self.writing() && self.shaped().cell > 0 { l.push(Cmd::line()); l.extend(self.table_commands(&me)); l.push(Cmd::line()); l.extend(self.cell_commands(&me)) }
         if self.read.way.band.is_some() || self.band_zone(&d, p).is_some() { l.push(Cmd::line()); l.extend(self.page_commands(&me)) }
         l
