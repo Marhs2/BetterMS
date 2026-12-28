@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
 mod look;
+mod memo;
 mod table;
 use look::Head;
 
@@ -85,6 +86,9 @@ impl Hwpx {
         }
         if ask["table"].is_object() {
             return self.table(at, &ask["table"]);
+        }
+        if ask["memo"].is_object() {
+            return self.memo(at, &ask["memo"]);
         }
         if let Some(l) = ask.get("link") {
             return self.link(at, l.as_str());
@@ -686,10 +690,14 @@ impl Para {
 
     /// 짝이 맞는 필드: (시작, 끝, 메모인지)
     fn fields(&self) -> Vec<(usize, usize, bool)> {
-        let (mut open, mut o): (Vec<(usize, bool)>, _) = (vec![], vec![]);
+        let (mut open, mut o): (Vec<(usize, bool, Option<String>)>, _) = (vec![], vec![]);
         for (i, b) in self.bits.iter().enumerate() {
-            if let Some(f) = b.ctrl("fieldBegin") { open.push((i, f.a("type").as_deref() == Some("MEMO"))) }
-            if b.ctrl("fieldEnd").is_some() { if let Some((a, memo)) = open.pop() { o.push((a, i, memo)) } }
+            if let Some(f) = b.ctrl("fieldBegin") { open.push((i, f.a("type").as_deref() == Some("MEMO"), f.a("id"))) }
+            let Some(f) = b.ctrl("fieldEnd") else { continue };
+            // 메모는 여러 문단에 걸치므로 앞 문단에서 시작한 것의 끝일 수 있다.
+            let of = f.a("beginIDRef");
+            let k = match &of { Some(id) => open.iter().rposition(|k| k.2.as_ref() == Some(id)), None => open.len().checked_sub(1) };
+            if let Some(k) = k { let (a, memo, _) = open.remove(k); o.push((a, i, memo)) }
         }
         o
     }
@@ -714,7 +722,7 @@ impl Para {
         lost
     }
 
-    /// 자리 `off` 뒤의 것을 새 문단으로 떼어 낸다. 구역 설정처럼 자리가 없는 것은 앞에 남는다. 걸쳐 있는 필드와 형광펜은 양쪽에 남긴다.
+    /// 자리 `off` 뒤의 것을 새 문단으로 떼어 낸다. 구역 설정처럼 자리가 없는 것은 앞에 남는다. 걸쳐 있는 필드와 형광펜은 양쪽에 남기고, 메모는 두 문단에 걸친다.
     fn sever(&mut self, off: u32) -> Para {
         let mut n = 0;
         let mut cut = self.bits.iter().position(|b| { n += b.size; b.size > 0 && n > off }).unwrap_or(self.bits.len());
@@ -725,7 +733,7 @@ impl Para {
         let mut b = Para { open: self.open.clone(), end: self.end.clone(), runs: self.runs.clone(), ts: self.ts.clone(), bits: self.bits.split_off(cut), rest: vec![] };
         b.fresh();
         // 안쪽 필드부터 닫고 바깥쪽부터 다시 연다.
-        for (k, (x, y, _)) in whole.into_iter().filter(|f| f.0 < cut && cut <= f.1).enumerate() {
+        for (k, (x, y, _)) in whole.into_iter().filter(|f| !f.2 && f.0 < cut && cut <= f.1).enumerate() {
             let (mut again, id, i) = (self.bits[x].clone(), some_id().to_string(), y - cut + k);
             self.bits.push(b.bits[i].clone());
             if let Some(f) = again.node.c_mut("fieldBegin") { f.open = with_attr(&f.open, "id", &id) }

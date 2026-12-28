@@ -1,7 +1,7 @@
 //! 파일 안의 파트를 더하고 잇고 복사하기. 발표와 통합 문서가 함께 쓴다.
 
 use crate::ooxml::*;
-use crate::raw::{append, tree, with_attr, Node, ODD};
+use crate::raw::{append, clean, tree, with_attr, Node, ODD};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
@@ -119,6 +119,14 @@ pub fn address(raw: &str) -> Res<String> {
     Ok(if s.contains('@') && !s.contains('/') { format!("mailto:{s}") } else { format!("https://{s}") })
 }
 /// 링크를 걸 글이 없을 때 대신 적을 글
+/// 메모에 적을 글
+pub fn said(v: &Value) -> Res<String> {
+    let t = clean(v.as_str().unwrap_or("")).replace('\u{c}', " ");
+    if t.trim().is_empty() { return Err("메모에 적을 글이 없습니다.".into()) }
+    if t.chars().count() > 30_000 { return Err("메모가 너무 깁니다.".into()) }
+    Ok(t)
+}
+
 /// 1970년부터 센 지금의 초
 pub fn now() -> i64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.as_secs() as i64) }
 /// 1970년부터 센 초 → `2026-01-02T03:04:05Z`

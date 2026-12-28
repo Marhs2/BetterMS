@@ -1,21 +1,13 @@
 //! Word 메모: 넣기, 고치기, 답글, 해결, 지우기. 답글과 해결 여부는 commentsExtended에 메모 마지막 문단의 번호로 적는다.
 
 use super::*;
-use crate::parts::{names, now, utc};
+use crate::parts::{names, now, said, utc};
 
 const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const W14: &str = "http://schemas.microsoft.com/office/word/2010/wordml";
 const W15: &str = "http://schemas.microsoft.com/office/word/2012/wordml";
 const MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
 const LOST: &str = "메모를 찾지 못했습니다.";
-
-/// 메모에 적을 글
-pub(crate) fn said(v: &Value) -> Res<String> {
-    let t = clean(v.as_str().unwrap_or("")).replace('\u{c}', " ");
-    if t.trim().is_empty() { return Err("메모에 적을 글이 없습니다.".into()) }
-    if t.chars().count() > 30_000 { return Err("메모가 너무 깁니다.".into()) }
-    Ok(t)
-}
 
 /// 메모 표시 하나: (이름, 번호, 적힌 곳)
 fn marks(t: &str) -> Vec<(&str, String, usize, usize)> {

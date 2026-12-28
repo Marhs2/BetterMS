@@ -10,7 +10,7 @@ use crate::raw::{attr, clean, hits, letters, linked, node, places, plain, stretc
 use serde_json::{json, Value};
 
 mod look;
-pub(crate) mod memo;
+mod memo;
 mod table;
 
 type Pos = (usize, u32);
