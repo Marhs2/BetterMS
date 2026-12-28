@@ -264,7 +264,7 @@ impl Job {
     fn pic(&self, src: u32, size: [f32; 2], scale: f32) -> Option<([usize; 2], Arc<gpui::RenderImage>)> {
         let d = match &self.what { What::Pages(d) => d, What::Book(s) => s.art.as_ref()? };
         let n = size.map(|n| (n * scale).round().clamp(1.0, 16000.0) as i32);
-        let image = if let Some(p) = &d.pdf { pdf::paint(p, src as usize, [0.0, 0.0, size[0], size[1]], n.map(|n| n as u16), Default::default()).map(Arc::new)? } else if let Some(p) = d.photo.as_ref().filter(|p| !p.svg) {
+        let image = if let Some(p) = &d.pdf { pdf::paint(p, &d.marks, src as usize, [0.0, 0.0, size[0], size[1]], n.map(|n| n as u16), Default::default()).map(Arc::new)? } else if let Some(p) = d.photo.as_ref().filter(|p| !p.svg) {
             let [w, h] = p.size();
             Arc::new(p.draw([0.0, 0.0, w, h], n.map(|n| n as u32), false)?)
         } else {

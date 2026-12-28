@@ -439,6 +439,13 @@ impl View {
         self.store(self.path.clone(), false, false, then, window, cx);
     }
     fn store(&mut self, path: String, force: bool, utf8: bool, then: Option<Act>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.edit.real && !self.read.ink.warned && self.pages.as_ref().is_some_and(|d| d.signed) {
+            let (me, a, b) = (cx.entity(), then.clone(), then);
+            return cx.emit(Say::Sure("전자 서명이 있는 PDF입니다".into(), "메모와 표시를 넣어 저장하면, 서명한 뒤에 바뀐 문서라고 나오거나 서명이 맞지 않는다고 나올 수 있습니다. 서명한 원본은 따로 남겨 두는 것이 좋습니다.".into(), vec![
+                Cmd::new("다른 이름으로 저장", "", act(&me, move |s, w, cx| { s.read.ink.warned = true; s.save_as(a.clone(), w, cx) })),
+                Cmd::new("그대로 저장", "", act(&me, move |s, w, cx| { s.read.ink.warned = true; s.store(path.clone(), force, utf8, b.clone(), w, cx) })),
+            ]));
+        }
         self.edit.jobs.push_back(Job::Save { path, force, utf8, then });
         self.work(window, cx);
     }
@@ -468,7 +475,7 @@ impl View {
 
     /// 밀린 일을 뒤에서 차례로 하고, 다 하면 시트를 다시 읽는다.
     pub(super) fn work(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.edit.busy || self.meta.is_none() && !self.is_word() { return }
+        if self.edit.busy || self.meta.is_none() && !self.is_word() && !self.is_pdf() { return }
         self.edit.busy = true;
         self.edit.task = cx.spawn_in(window, async move |me, cx| {
             loop {
