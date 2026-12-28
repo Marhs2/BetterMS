@@ -207,7 +207,8 @@ impl Tail {
         let runs = at.chunk_by(|a, b| a.0 + 1 == b.0);
         let size = at.last().map_or(0, |a| a.0 + 1).max(self.size);
         if self.table {
-            o.extend(b"xref\n");
+            // 0번부터 적지 않으면 번호를 잘못 짚는 프로그램이 있다.
+            o.extend(b"xref\n0 1\n0000000000 65535 f\r\n");
             for r in runs {
                 o.extend(format!("{} {}\n", r[0].0, r.len()).bytes());
                 for (_, gen, at) in r { o.extend(format!("{at:010} {gen:05} n\r\n").bytes()) }
@@ -362,7 +363,7 @@ mod tests {
             assert!(text.contains(&format!("{b} 0 obj\n<</Type/XObject /Length 12>>\nstream\n0 0 1 1 re f\nendstream")));
             assert!(text.contains(&format!("/Prev {}", Tail::read(&src, "").unwrap().prev)));
             if table {
-                let at: usize = text.split("xref\n3 3\n").nth(1).unwrap()[..10].parse().unwrap();
+                let at: usize = text.split(" f\r\n3 3\n").nth(1).unwrap()[..10].parse().unwrap();
                 assert!(now[at..].starts_with(b"3 0 obj"));
             }
             // 넣은 것만 빼면 파일에도 남지 않는다.
