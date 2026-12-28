@@ -1,6 +1,7 @@
 """설치 프로그램으로 설치하고, 연결된 명령으로 문서를 열고, 지운 뒤 남은 것이 없는지 본다. Windows CI에서만 돌린다: python setup.py 설치프로그램.exe
 준비: pip install psutil pillow pypdf"""
 import os, subprocess, sys, time, winreg
+import psutil
 from bench import OUT, SAMPLES, run
 
 NAME = "BetterMS Native"
@@ -39,6 +40,24 @@ if __name__ == "__main__":
         print(f"설치: 열려 있을 때 끝값 {subprocess.run([setup, '/S'], timeout=60).returncode}", flush=True)
 
     run(EXE, os.path.join(SAMPLES, "매출.xlsx"), "setup", busy)
+
+    def mine():
+        return [p for p in psutil.process_iter(["exe"]) if (p.info["exe"] or "").lower() == EXE.lower()]
+
+    # 앱이 스스로 바꿀 때처럼: 켜진 채로 부르면 끝나기를 기다렸다가 설치하고 다시 켠다.
+    old = subprocess.Popen([EXE])
+    time.sleep(4)
+    again = subprocess.Popen([setup, "/S", "/RUN"])
+    time.sleep(3)
+    waited = again.poll() is None
+    old.kill()
+    code = again.wait(60)
+    time.sleep(3)
+    new = [p for p in mine() if p.pid != old.pid]
+    print(f"설치: 바꾸기 끝값 {code}, 기다림 {waited}, 다시 켜짐 {len(new)}", flush=True)
+    for p in mine(): p.kill()
+    time.sleep(1)
+    assert code == 0 and waited and new
     subprocess.run([os.path.join(HOME, "uninstall.exe"), "/S"], timeout=60)
     # 지우는 프로그램은 자기를 임시 폴더로 옮겨 다시 실행하고 바로 끝난다.
     until = time.time() + 30

@@ -108,6 +108,7 @@ jobs:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
+      UPDATE_KEY: ${{ secrets.UPDATE_KEY }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -120,4 +121,16 @@ jobs:
           grep -qx "version = \"$v\"" native/Cargo.toml
           zip=BetterMS-native_${v}_x64-portable.zip
           zip -j "$zip" "$(find out -name betterms-native.exe)" THIRD_PARTY.md
-          gh release upload "$GITHUB_REF_NAME" "$zip" "$(find out -name "BetterMS-native_${v}_x64-setup.exe")" --clobber
+          # 비밀 키가 있으면 서명을 붙인다. 앱은 서명이 맞는 것만 스스로 설치한다. 서명이 앱에 넣은 공개 키와 맞지 않으면 올리지 않는다.
+          sign() {
+            [ -n "$UPDATE_KEY" ] || { echo "::warning::UPDATE_KEY가 없어 자동 업데이트에 쓸 서명을 만들지 않습니다."; return 0; }
+            (umask 077; printf '%s\n' "$UPDATE_KEY" > "$RUNNER_TEMP/key.pem")
+            (cd "$(dirname "$1")"; sha256sum "$(basename "$1")") > "$RUNNER_TEMP/line"
+            openssl dgst -sha256 -sign "$RUNNER_TEMP/key.pem" -out "$1.sig" "$RUNNER_TEMP/line"
+            openssl dgst -sha256 -verify native/update.pem -signature "$1.sig" "$RUNNER_TEMP/line"
+            rm "$RUNNER_TEMP/key.pem"
+            gh release upload "$GITHUB_REF_NAME" "$1.sig" --clobber
+          }
+          setup=$(find out -name "BetterMS-native_${v}_x64-setup.exe")
+          sign "$setup"
+          gh release upload "$GITHUB_REF_NAME" "$zip" "$setup" --clobber

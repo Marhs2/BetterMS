@@ -28,6 +28,7 @@ mod recent;
 mod seek;
 mod sheet;
 mod solo;
+mod update;
 mod view;
 
 use gpui::{div, prelude::*, px, rgba, size, Animation, AnimationExt, App, Bounds, Context, Div, DragMoveEvent, Entity, EntityId, ExternalPaths, FontWeight, MouseButton, MouseDownEvent, PathPromptOptions, ScrollHandle, SharedString, Task, TitlebarOptions, Window, WindowBounds, WindowControlArea, WindowOptions};
@@ -59,6 +60,8 @@ struct Shell {
     over: bool,
     veil: Veil,
     note: Option<(Note, Task<()>)>,
+    /// 찾은 새 버전
+    new: Option<update::New>,
     /// 알림이 뜰 때마다 움직임을 새로 한다.
     turn: usize,
     /// 같은 폴더의 파일 목록
@@ -103,9 +106,10 @@ impl Shell {
         Shell::watch(window, cx);
         let home = cx.new(|cx| Home::new(dark, cx));
         cx.subscribe_in(&home, window, |s, _, e, w, cx| match e { Go::Open(p) => s.open(p.clone(), w, cx), Go::Pick => s.pick(w, cx), Go::New(ext) => s.make(ext, w, cx) }).detach();
-        let mut s = Shell { dark, tabs: vec![], at: None, closed: vec![], home, bar: ScrollHandle::new(), glide: 0.0, last: Instant::now(), over: false, veil: Veil::None, note: None, turn: 0, side: None, watch: HashMap::new(), going: Task::ready(()), play: None, pair: None, cut: 0.5, together: false, prior: None };
-        let paths = if paths.is_empty() && cx.global::<Prefs>().restore { s.home.read(cx).again().to_vec() } else { paths };
+        let mut s = Shell { dark, tabs: vec![], at: None, closed: vec![], home, bar: ScrollHandle::new(), glide: 0.0, last: Instant::now(), over: false, veil: Veil::None, note: None, new: None, turn: 0, side: None, watch: HashMap::new(), going: Task::ready(()), play: None, pair: None, cut: 0.5, together: false, prior: None };
+        let paths = if paths.is_empty() && (cx.global::<Prefs>().restore || cx.global::<Prefs>().back) { s.home.read(cx).again().to_vec() } else { paths };
         if paths.is_empty() { s.show(None, window, cx) } else { s.open(paths, window, cx) }
+        if cx.global::<Prefs>().back { prefs::change(cx, |p| p.back = false) }
         if cx.global::<Prefs>().folder && s.at.is_some() { s.folder(window, cx) }
         s.offer(window, cx);
         s
@@ -439,6 +443,14 @@ fn main() {
                 // 묻지 못하고 끝나는 길이라 저장하지 않은 것을 적어 둔다.
                 for v in &s.tabs { if let Some(work) = v.update(cx, |v, cx| v.keep_draft(cx)) { work() } }
             }); async {} }).detach());
+            // 고치는 중인 프로그램은 스스로 찾지 않는다. 켜 둔 채 며칠을 써도 찾게 가끔 다시 본다.
+            if !cfg!(debug_assertions) {
+                cx.spawn(async move |cx| loop {
+                    cx.background_executor().timer(Duration::from_secs(5)).await;
+                    if window.update(cx, |s: &mut Shell, _, cx| s.seek_new(false, cx)).is_err() { return }
+                    cx.background_executor().timer(Duration::from_secs(6 * 3600)).await;
+                }).detach();
+            }
             // 다른 스레드가 받은 문서를 이쪽으로 옮긴다.
             let later = std::sync::Arc::new(std::sync::Mutex::new(later));
             loop {

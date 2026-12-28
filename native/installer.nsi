@@ -52,6 +52,10 @@ LangString BUSY ${LANG_ENGLISH} "${NAME} is open. Close its window, then choose 
 LangString OLD ${LANG_KOREAN} "${NAME}는 64비트 Windows 10 이상에서 쓸 수 있습니다."
 LangString OLD ${LANG_ENGLISH} "${NAME} needs 64-bit Windows 10 or later."
 
+; 앱이 스스로 새 버전으로 바꿀 때 `/S /RUN`으로 부른다. 앱이 끝나기를 30초까지 기다리고, 설치한 뒤 다시 켠다.
+Var Wait
+Var Again
+
 ; 실행 중인 파일은 쓰기로 열리지 않는다.
 !macro WaitClosed
   ${If} ${FileExists} "$INSTDIR\${EXE}"
@@ -61,6 +65,11 @@ LangString OLD ${LANG_ENGLISH} "${NAME} needs 64-bit Windows 10 or later."
       ${IfNot} ${Errors}
         FileClose $0
         ${Break}
+      ${EndIf}
+      ${If} $Wait > 0
+        IntOp $Wait $Wait - 1
+        Sleep 500
+        ${Continue}
       ${EndIf}
       ${If} ${Cmd} `MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(BUSY)" /SD IDCANCEL IDCANCEL`
         SetErrorLevel 2
@@ -87,6 +96,13 @@ Function .onInit
     MessageBox MB_OK|MB_ICONSTOP "$(OLD)" /SD IDOK
     SetErrorLevel 2
     Quit
+  ${EndIf}
+  ${GetParameters} $0
+  ClearErrors
+  ${GetOptions} $0 "/RUN" $1
+  ${IfNot} ${Errors}
+    StrCpy $Again 1
+    StrCpy $Wait 60
   ${EndIf}
 FunctionEnd
 
@@ -120,6 +136,9 @@ Section
   WriteRegDWORD HKCU "${UNINST}" "NoRepair" 1
   ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
   WriteRegDWORD HKCU "${UNINST}" "EstimatedSize" $0
+  ${If} $Again = 1
+    Exec '"$INSTDIR\${EXE}"'
+  ${EndIf}
 SectionEnd
 
 ; 넣은 파일만 지운다. 최근 문서와 설정은 지금 앱과 같은 폴더에 있어 남긴다.

@@ -211,6 +211,7 @@ impl Panel {
             .child(line("종이 색", "문서의 바탕색만 바꿉니다. 파일은 그대로입니다.").child(seg("tone", tones)))
             .child(line("시작할 때 지난번 문서 열기", "파일을 골라 시작하면 그 파일만 엽니다").child(onoff("restore", p.restore, Rc::new(|p| p.restore = !p.restore))))
             .child(line("바뀐 파일 자동으로 다시 불러오기", "끄면 바뀌었다고 알리기만 합니다").child(onoff("reload", p.reload, Rc::new(|p| p.reload = !p.reload))))
+            .child(line("새 버전 자동으로 받기", "하루에 한 번 GitHub에서 찾습니다. 문서는 보내지 않습니다.").child(onoff("update", p.update, Rc::new(|p| p.update = !p.update))))
             .child(line("기억 지우기", if self.wiped { "지웠습니다" } else { "최근 문서와 문서마다 보던 자리를 지웁니다. 파일은 그대로 있습니다." }).children((!self.wiped).then(|| button(t, "wipe", "지우기").border_1().border_color(rgba(t.line)).on_click(cx.listener(|s, _, w, cx| { s.wiped = true; if let Some(f) = s.forget.clone() { w.defer(cx, move |w, cx| f(w, cx)) } cx.notify() })))))
             .child(div().mt(px(14.0)).text_size(px(12.5)).text_color(rgba(t.ink2)).child("문서는 이 컴퓨터 안에서만 읽고 저장합니다."))
     }

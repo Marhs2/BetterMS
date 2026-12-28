@@ -59,9 +59,25 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
+      UPDATE_KEY: ${{ secrets.UPDATE_KEY }}
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: BetterMS-mac
       # 태그와 native/Cargo.toml의 버전이 다르면 파일 이름이 달라 여기서 멈춘다.
-      - run: gh release upload "$GITHUB_REF_NAME" "BetterMS-native_${GITHUB_REF_NAME#native-v}_mac.dmg" --clobber
+      - run: |
+          dmg=BetterMS-native_${GITHUB_REF_NAME#native-v}_mac.dmg
+          test -f "$dmg"
+          # 비밀 키가 있으면 서명을 붙인다. 앱은 서명이 맞는 것만 스스로 설치한다. 서명이 앱에 넣은 공개 키와 맞지 않으면 올리지 않는다.
+          sign() {
+            [ -n "$UPDATE_KEY" ] || { echo "::warning::UPDATE_KEY가 없어 자동 업데이트에 쓸 서명을 만들지 않습니다."; return 0; }
+            (umask 077; printf '%s\n' "$UPDATE_KEY" > "$RUNNER_TEMP/key.pem")
+            (cd "$(dirname "$1")"; sha256sum "$(basename "$1")") > "$RUNNER_TEMP/line"
+            openssl dgst -sha256 -sign "$RUNNER_TEMP/key.pem" -out "$1.sig" "$RUNNER_TEMP/line"
+            openssl dgst -sha256 -verify native/update.pem -signature "$1.sig" "$RUNNER_TEMP/line"
+            rm "$RUNNER_TEMP/key.pem"
+            gh release upload "$GITHUB_REF_NAME" "$1.sig" --clobber
+          }
+          sign "$dmg"
+          gh release upload "$GITHUB_REF_NAME" "$dmg" --clobber
