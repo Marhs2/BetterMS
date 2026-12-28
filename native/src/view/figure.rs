@@ -92,7 +92,7 @@ impl View {
         self.fig_put(&s, was, to, json!({ "n": f.n, "id": f.id, "join": join }), window, cx);
     }
     /// 상자 `was`를 `to`에 놓게 한다. `ask`는 무엇을 놓을지다.
-    fn fig_put(&mut self, s: &Sheet, was: [f64; 4], to: [f64; 4], mut ask: Value, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn fig_put(&mut self, s: &Sheet, was: [f64; 4], to: [f64; 4], mut ask: Value, window: &mut Window, cx: &mut Context<Self>) {
         // 아직 적지 않은 열 너비와 행 높이가 있으면 자리가 어긋난다.
         self.flush(window, cx);
         let [x, y, w, h] = to;

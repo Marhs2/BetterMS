@@ -153,6 +153,8 @@ impl Panel {
         let n = found.len();
         match e.keystroke.key.as_str() {
             "escape" => cx.emit(Done),
+            // 여러 줄로 적을 때. 칸에는 ↵로 보인다.
+            "enter" if e.keystroke.modifiers.shift && matches!(self.kind, Kind::Ask(_)) => self.ask.update(cx, |f, cx| { f.insert("\n"); cx.notify() }),
             "enter" => if let Kind::Ask(f) = &self.kind {
                 let (f, text) = (f.clone(), self.ask.read(cx).text.trim().to_string());
                 cx.emit(Done);

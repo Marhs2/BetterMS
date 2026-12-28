@@ -154,7 +154,19 @@ pub(super) fn set_piece(text: &mut String, name: &str, new: &str) -> Res<()> {
     Ok(())
 }
 
-fn range(g: [u32; 4]) -> String { if g[0] == g[2] && g[1] == g[3] { name(g[0], g[1]) } else { format!("{}:{}", name(g[0], g[1]), name(g[2], g[3])) } }
+/// 자리 g에서 a와 겹치지 않는 곳: 위, 아래, 왼쪽, 오른쪽
+pub(super) fn minus(g: [u32; 4], a: [u32; 4]) -> Vec<[u32; 4]> {
+    let (r0, c0, r1, c1) = (g[0].max(a[0]), g[1].max(a[1]), g[2].min(a[2]), g[3].min(a[3]));
+    if r0 > r1 || c0 > c1 { return vec![g] }
+    let mut rest = vec![];
+    if g[0] < r0 { rest.push([g[0], g[1], r0 - 1, g[3]]) }
+    if g[2] > r1 { rest.push([r1 + 1, g[1], g[2], g[3]]) }
+    if g[1] < c0 { rest.push([r0, g[1], r1, c0 - 1]) }
+    if g[3] > c1 { rest.push([r0, c1 + 1, r1, g[3]]) }
+    rest
+}
+
+pub(super) fn range(g: [u32; 4]) -> String { if g[0] == g[2] && g[1] == g[3] { name(g[0], g[1]) } else { format!("{}:{}", name(g[0], g[1]), name(g[2], g[3])) } }
 
 pub(super) fn merges(text: &str) -> Vec<[u32; 4]> {
     piece(text, "mergeCells").map_or(vec![], |(a, b)| kids(&text[a..b]).iter().filter_map(|k| parse_range(attr(tag(k.1, 0)?.attrs, "ref")?)).collect())
@@ -415,13 +427,7 @@ impl Book {
                     let (r0, c0, r1, c1) = (g[0].max(a[0]), g[1].max(a[1]), g[2].min(a[2]), g[3].min(a[3]));
                     if r0 > r1 || c0 > c1 { return vec![raw] }
                     bare.push([r0, c0, r1, c1]);
-                    // 위, 아래, 왼쪽, 오른쪽에 남는 것
-                    let mut rest = vec![];
-                    if g[0] < r0 { rest.push([g[0], g[1], r0 - 1, g[3]]) }
-                    if g[2] > r1 { rest.push([r1 + 1, g[1], g[2], g[3]]) }
-                    if g[1] < c0 { rest.push([r0, g[1], r1, c0 - 1]) }
-                    if g[3] > c1 { rest.push([r0, c1 + 1, r1, g[3]]) }
-                    rest.into_iter().map(|g| with_attr(&raw, "ref", &range(g))).collect()
+                    minus(g, *a).into_iter().map(|g| with_attr(&raw, "ref", &range(g))).collect()
                 }).collect();
             }
             if let Some(to) = &to {

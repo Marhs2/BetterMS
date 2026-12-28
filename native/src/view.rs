@@ -2,6 +2,7 @@
 
 mod book;
 mod edit;
+mod extra;
 mod figure;
 mod hunt;
 mod notes;

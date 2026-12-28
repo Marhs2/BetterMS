@@ -419,6 +419,13 @@ impl Model {
         })
     }
 
+    /// 수식이 내놓는 값들. 범위면 칸마다 하나씩이다.
+    pub fn list(&self, f: &str, at: At) -> Result<Vec<V>, String> {
+        let x = self.parse(f, at)?;
+        let c = Ctx { m: self, at, arr: true };
+        c.val(&x).and_then(|v| c.spread(v)).map(|m| m.v).map_err(|e| match e { Stop::Cannot(w) => w, _ => "목록이 가리키는 자리를 읽을 수 없습니다.".into() })
+    }
+
     /// 사용자가 적은 수식(`=` 없이)을 파일에 적을 글로 바꾼다. 두 번째 값은 배열 수식으로 적어야 하는지다.
     pub fn accept(&self, f: &str, at: At) -> Result<(String, bool), String> {
         let text = f.trim();
@@ -977,7 +984,7 @@ impl V {
             V::E(e) => er(e),
         }
     }
-    fn text(&self) -> Res<CompactString> {
+    pub fn text(&self) -> Res<CompactString> {
         Ok(match self {
             V::None => "".into(),
             V::N(n) => numfmt::plain(*n).into(),

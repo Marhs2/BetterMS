@@ -6,12 +6,14 @@ use crate::raw::{attr, linked, plain, tag, with_attr, Tag, ODD};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write as _};
 
+mod extra;
 mod figure;
 mod lines;
 mod look;
 mod table;
 mod tabs;
 mod view;
+pub(super) use extra::lists;
 pub(super) use figure::{anchor_id, anchors};
 pub use table::Table;
 
@@ -386,7 +388,7 @@ impl Book {
         let now = ask["now"].as_f64().unwrap_or(0.0);
         self.unsealed()?;
         // 행과 열, 시트를 옮기는 데는 값이 필요 없다.
-        if !ask["lines"].is_object() && !ask["tab"].is_object() && !ask["fig"].is_object() && ask.get("link").is_none() && !ask["view"].is_object() {
+        if !ask["lines"].is_object() && !ask["tab"].is_object() && (!ask["fig"].is_object() || ask["fig"]["chart"].is_object()) && !ask["note"].is_object() && ask.get("link").is_none() && !ask["view"].is_object() {
             self.wake(now)?;
         }
         let looks = self.styles.css.len();
@@ -402,6 +404,12 @@ impl Book {
             self.tab(i, &ask["tab"], now)
         } else if ask["sort"].is_object() {
             self.sort(i, &ask["sort"])
+        } else if ask["note"].is_object() {
+            self.remark(i, &ask["note"])
+        } else if ask.get("pick").is_some() {
+            self.listed_in(i, ask)
+        } else if ask.get("rule").is_some() {
+            self.ruled(i, ask)
         } else if ask["view"].is_object() {
             self.sight(i, &ask["view"])
         } else if ask.get("link").is_some() {
@@ -487,6 +495,7 @@ impl Book {
         if self.edit.sealed { Err("암호가 걸린 파일은 아직 고칠 수 없습니다.".into()) } else { Ok(()) }
     }
 
+    pub(super) fn edited(&self) -> bool { !self.edit.undo.is_empty() }
     pub fn dirty(&self) -> bool {
         self.edit.saved != Some(self.edit.undo.len())
     }

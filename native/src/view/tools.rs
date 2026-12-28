@@ -146,7 +146,7 @@ impl View {
         o.into_iter().map(|c| if c.key.is_empty() { c } else { c.own() }).map(|c| c.of("서식")).collect()
     }
 
-    fn drop_list(&self, at: Point<Pixels>, l: Vec<Cmd>, cx: &mut Context<Self>) { cx.emit(Say::List(at, l)) }
+    pub(super) fn drop_list(&self, at: Point<Pixels>, l: Vec<Cmd>, cx: &mut Context<Self>) { cx.emit(Say::List(at, l)) }
 
     fn pick_size(&self, at: Point<Pixels>, now: f32, cx: &mut Context<Self>) {
         let me = cx.entity();
@@ -186,6 +186,9 @@ impl View {
             .child(b.tool("소수 자릿수 줄이기", "소수 자릿수 줄이기", b.word(false).text_size(px(12.0)).child("−.0").into_any_element()))
             .child(b.bar())
             .child(b.tool("그림 넣기", "그림 넣기", b.pic("photo"))).child(b.link(cx))
+            .child(b.one("chart", "차트 넣기").child(b.pic("chart")).on_click(cx.listener(|s, e: &gpui::ClickEvent, _, cx| s.drop_list(e.position(), s.chart_list(&cx.entity()), cx))))
+            .child(b.one("rule", "조건부 서식").child(b.pic("rule")).on_click(cx.listener(|s, e: &gpui::ClickEvent, _, cx| s.drop_list(e.position(), s.rule_list(e.position(), &cx.entity()), cx))))
+            .child(b.tool("드롭다운 목록", "드롭다운 목록", b.pic("choice"))).child(b.one("note", "메모 (Shift+F2)").child(b.pic("note")).on_click(cx.listener(|s, _, w, cx| s.ask_remark(w, cx))))
             .child(b.tool("서식 지우기", "서식 지우기", b.pic("rub")))
     }
     fn word_bar(&self, root: Stateful<Div>, b: Bar, cx: &mut Context<Self>) -> Stateful<Div> {

@@ -64,7 +64,7 @@ impl Book {
         if shut { return Err("보호된 시트입니다. Excel에서 보호를 풀어야 고칠 수 있습니다.".into()) }
         let [r, c] = [0, 2].map(|k| ask["at"][k].as_u64().unwrap_or(0) as u32);
         let at = [r, c, r, c];
-        if ask["add"].is_string() || ask["paste"].is_object() {
+        if ask["add"].is_string() || ask["paste"].is_object() || ask["chart"].is_object() {
             self.pkg.size.reset();
             let mut new = Value::Null;
             let mut o = self.whole(i, at, |b| { new = b.placed(i, sheet, ask)?; Ok(()) })?;
@@ -128,9 +128,16 @@ impl Book {
         let mut had = vec![];
         ids(root, &mut had);
         let id = had.iter().max().unwrap_or(&1) + 1;
-        let new = if let Some(file) = ask["add"].as_str() {
+        let n = |k: &str, i: usize| ask[k][i].as_f64().filter(|n| n.is_finite() && *n >= 0.0).ok_or("그림의 자리가 잘못되었습니다.");
+        let new = if ask["chart"].is_object() {
+            let (xml, p) = (self.chart_of(i, &ask["chart"])?, self.pkg.fresh("xl/charts/chart", "xml"));
+            self.pkg.born(&p, xml, "application/vnd.openxmlformats-officedocument.drawingml.chart+xml")?;
+            let r = self.pkg.link(&path, &p, &format!("{REL}/chart"), false)?;
+            vec![crate::raw::node(&format!(
+                "<xdr:oneCellAnchor {NS}><xdr:from><xdr:col>{}</xdr:col><xdr:colOff>{}</xdr:colOff><xdr:row>{}</xdr:row><xdr:rowOff>{}</xdr:rowOff></xdr:from><xdr:ext cx=\"{}\" cy=\"{}\"/><xdr:graphicFrame macro=\"\"><xdr:nvGraphicFramePr><xdr:cNvPr id=\"{id}\" name=\"차트 {id}\"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"0\" cy=\"0\"/></xdr:xfrm><a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/chart\"><c:chart xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" xmlns:r=\"{REL}\" r:id=\"{r}\"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:oneCellAnchor>",
+                n("at", 2)? as u32, emu(n("at", 3)?), n("at", 0)? as u32, emu(n("at", 1)?), emu(n("size", 0)?.max(1.0)), emu(n("size", 1)?.max(1.0))))]
+        } else if let Some(file) = ask["add"].as_str() {
             let r = self.pkg.picture(&path, "xl/media/image", file)?;
-            let n = |k: &str, i: usize| ask[k][i].as_f64().filter(|n| n.is_finite() && *n >= 0.0).ok_or("그림의 자리가 잘못되었습니다.");
             let size = format!("cx=\"{}\" cy=\"{}\"", emu(n("size", 0)?.max(1.0)), emu(n("size", 1)?.max(1.0)));
             // 칸이 커져도 그림의 크기는 그대로다.
             vec![crate::raw::node(&format!(

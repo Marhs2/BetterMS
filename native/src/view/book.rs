@@ -264,6 +264,7 @@ impl View {
     // ── 필터 상자 ──
 
     pub(super) fn filter_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.has_choices() && self.can_edit() { return self.choose(window, cx) }
         let mut at = None;
         self.on_table(cx, |_, i, c| { at = Some((i, c)); Ok(String::new()) });
         if let Some((i, c)) = at { self.open_filter(i, c, window, cx) }
@@ -550,7 +551,7 @@ impl View {
 
     // ── 목록과 창 ──
 
-    fn middle_top(&self) -> Point<Pixels> { self.area.origin + gpui::point(self.area.size.width / 2.0 - px(120.0), px(40.0)) }
+    pub(super) fn middle_top(&self) -> Point<Pixels> { self.area.origin + gpui::point(self.area.size.width / 2.0 - px(120.0), px(40.0)) }
     fn sheet_list(&mut self, cx: &mut Context<Self>) {
         let (Some(m), me) = (&self.meta, cx.entity()) else { return };
         let l = m.names.iter().enumerate().map(|(i, n)| Cmd::new(if m.hide.get(i) == Some(&true) { format!("{n} (숨은 시트)") } else { n.clone() }, "", act(&me, move |s, w, cx| s.go_tab(i, w, cx))).on(i == self.tab)).collect();
@@ -609,7 +610,7 @@ impl View {
     pub(super) fn thread(&self, l: &[Said]) -> Vec<Div> {
         let t = self.theme();
         l.iter().map(|Said(who, when, text)| div().flex().flex_col().pt(px(4.0))
-            .child(div().flex().items_baseline().gap(px(7.0)).child(div().font_weight(FontWeight::SEMIBOLD).child(who.clone().filter(|w| !w.is_empty()).unwrap_or("이름 없음".into()))).children(when.clone().map(|w| div().text_size(px(12.0)).text_color(rgba(t.ink2)).child(w))))
+            .child(div().flex().items_baseline().gap(px(7.0)).children(who.clone().filter(|w| !w.is_empty()).map(|w| div().font_weight(FontWeight::SEMIBOLD).child(w))).children(when.clone().map(|w| div().text_size(px(12.0)).text_color(rgba(t.ink2)).child(w))))
             .child(div().child(text.clone()))).collect()
     }
     pub(super) fn beside(&self, cx: &mut Context<Self>) -> Option<Div> {
@@ -753,7 +754,7 @@ impl View {
     pub(super) fn cell_menu(&self, me: &Entity<View>) -> Vec<Cmd> {
         let all = self.book_commands(me);
         let mut l = vec![Cmd::new("복사", "Ctrl+C", act(me, |s, _, cx| s.copy_cells(false, cx)))];
-        for n in ["잘라내기", "붙여넣기", "내용 지우기", "칸 고치기", "", "위에 행 넣기", "왼쪽에 열 넣기", "행 삭제", "열 삭제", "", "링크 열기", "링크 넣기", "링크 고치기", "링크 빼기", "머리글과 함께 복사", "", "오름차순 정렬", "내림차순 정렬", "이 열 정렬과 필터", "이 값만 보기", "필터와 정렬 모두 지우기", "", "열 너비 맞춤", "열 숨기기", "열 통계", "행을 목록으로 보기", "", "여기서 틀 고정", "첫 행 고정", "틀 고정 해제"] {
+        for n in ["잘라내기", "붙여넣기", "내용 지우기", "칸 고치기", "", "위에 행 넣기", "왼쪽에 열 넣기", "행 삭제", "열 삭제", "", "링크 열기", "링크 넣기", "링크 고치기", "링크 빼기", "메모 넣기", "메모 고치기", "메모 지우기", "드롭다운 목록", "조건부 서식", "차트 넣기", "머리글과 함께 복사", "", "오름차순 정렬", "내림차순 정렬", "이 열 정렬과 필터", "이 값만 보기", "필터와 정렬 모두 지우기", "", "열 너비 맞춤", "열 숨기기", "열 통계", "행을 목록으로 보기", "", "여기서 틀 고정", "첫 행 고정", "틀 고정 해제"] {
             if n.is_empty() { l.push(Cmd::line()) } else { l.extend(all.iter().find(|c| *c.name == *n && !c.off).cloned().map(|c| Cmd { on: None, key: if n == "행을 목록으로 보기" { "Space" } else { c.key }, ..c })) }
         }
         l

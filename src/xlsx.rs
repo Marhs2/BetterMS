@@ -340,6 +340,7 @@ impl Book {
             "grid": view.is_none_or(|v| !matches!(v.a("showGridLines"), Some("0" | "false"))) && x.name != "chartsheet",
             "maxR": max_r, "maxC": max_c,
             "hidden": hidden.iter().map(|h| (h.0, h.1.unwrap_or(def_h))).collect::<Vec<_>>(), "tables": tables,
+            "picks": edit::lists(&x).into_iter().flat_map(|l| l.0).collect::<Vec<_>>(),
             "page": {
                 "wide": setup.and_then(|p| p.a("orientation")) == Some("landscape"),
                 "paper": setup.and_then(|p| p.num("paperSize")).unwrap_or(9.0),
@@ -803,12 +804,15 @@ impl Book {
         if !matches!(x.name.as_str(), "numRef" | "strRef") {
             return x.kids.iter_mut().for_each(|k| self.fill_refs(k, sheets));
         }
-        if x.kids.iter().any(|k| k.name.ends_with("Cache")) || self.pkg.size.full(0) {
+        // 고친 문서에서는 적혀 있던 값이 낡았을 수 있다.
+        let old = x.kids.iter().any(|k| k.name.ends_with("Cache"));
+        if old && !self.edited() || self.pkg.size.full(0) {
             return;
         }
         let Some((name, range)) = x.c("f").and_then(|f| f.text.rsplit_once('!')) else { return };
         let name = name.trim_matches('\'').replace("''", "'");
         let (Some(i), Some([r1, c1, r2, c2])) = (self.sheets.iter().position(|s| s.name == name), parse_range(range)) else { return };
+        x.kids.retain(|k| !k.name.ends_with("Cache"));
         let cells = sheets.entry(i).or_insert_with(|| {
             let mut m = HashMap::new();
             let text = self.pkg.text(&self.sheets[i].path).unwrap_or_default();

@@ -120,7 +120,7 @@ impl Ctx<'_> {
         })?;
         Ok(m)
     }
-    fn spread(&self, v: Val) -> Res<Mat> {
+    pub fn spread(&self, v: Val) -> Res<Mat> {
         match v {
             Val::One(v) => Ok(Mat { h: 1, w: 1, v: vec![v] }),
             Val::Arr(m) => Ok(m),

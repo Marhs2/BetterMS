@@ -27,7 +27,7 @@ struct At {
 
 /// 한 칸에 적은 글: 시트, 파일의 행, 열
 #[derive(Clone, PartialEq)]
-pub(super) struct One(usize, u32, u32, String);
+pub(super) struct One(pub(super) usize, pub(super) u32, pub(super) u32, pub(super) String);
 
 /// 엔진에 차례로 시킬 일
 enum Job {
@@ -118,7 +118,7 @@ pub(super) fn note(text: impl Into<String>) -> Say { Say::Note(Note::new("edit",
 fn mark(text: &str) -> u64 { BuildHasherDefault::<DefaultHasher>::default().hash_one(text.trim_end_matches('\n')) }
 
 /// 오늘을 엑셀이 세는 날수로
-fn now() -> f64 {
+pub(super) fn now() -> f64 {
     let z = jiff::Zoned::now();
     let days = z.date().since(jiff::civil::date(1899, 12, 30)).map_or(0, |s| s.get_days());
     days as f64 + (z.hour() as f64 * 3600.0 + z.minute() as f64 * 60.0 + z.second() as f64) / 86400.0
@@ -668,6 +668,17 @@ impl View {
             pen.update(cx, |p, _| p.quiet = true);
             let [x, y, x2, y2] = cell(s.file(self.sel[0]), self.sel[1]).unwrap_or([0.0, 0.0, 1.0, 1.0]);
             out.push(place([x, y, x2.max(x + 1.0), y2.max(y + 1.0)]).child(pen.clone()).into_any_element());
+            // 고른 칸에 드롭다운 목록이 있으면 오른쪽에 화살표를 둔다.
+            if y2 > y && self.has_choices() {
+                let (r, c) = s.base(self.sel[0], self.sel[1]);
+                let m = s.joint(r, c).copied().unwrap_or([r, c, r, c]);
+                let n = (20.0 * self.zoom).clamp(14.0, 30.0);
+                if let Some([_, _, x, y]) = s.shown(m[2]).map(|i| f.cell(s, [i, m[1], i, m[3]])).filter(|b| b[2] < room[0]) {
+                    let x = (x + 1.0).min(room[0] - n);
+                    out.push(place([x, y - n, x + n, y]).id("choices").occlude().cursor_pointer().flex().items_center().justify_center().bg(rgba(t.surface)).border_1().border_color(rgba(t.line)).rounded(px(3.0)).role(gpui::Role::Button).aria_label("목록에서 고르기")
+                        .child(crate::icon::line("down", t.ink, (n * 0.6) as f32)).on_click(cx.listener(|s, _, w, cx| s.choose(w, cx))).into_any_element());
+                }
+            }
         }
         out
     }
@@ -707,7 +718,7 @@ impl View {
             Cmd::new("행 삭제", "", act(me, |s, w, cx| s.remove(0, w, cx))).off(all[0]),
             Cmd::new("열 삭제", "", act(me, |s, w, cx| s.remove(1, w, cx))).off(all[1]),
         ].into_iter().chain(self.tab_commands(me)).map(|c| c.of("고치기").own()).collect();
-        if self.is_sheets() { l.extend(self.look_commands(me)); l.push(Cmd::new("그림 넣기", "", act(me, |s, w, cx| s.ask_fig(w, cx))).of("고치기")); l.extend(self.link_commands(me)) }
+        if self.is_sheets() { l.extend(self.look_commands(me)); l.push(Cmd::new("그림 넣기", "", act(me, |s, w, cx| s.ask_fig(w, cx))).of("고치기")); l.extend(self.link_commands(me)); l.extend(self.extra_commands(me)) }
         l.extend(self.save_commands(me));
         l
     }
@@ -750,6 +761,49 @@ mod tests {
     fn keys(cx: &mut VisualTestContext, k: &str) { cx.simulate_keystrokes(&if crate::cmd::MAC { k.replace("ctrl", "cmd") } else { k.into() }) }
     fn at(v: &Entity<View>, cx: &mut VisualTestContext, r: u32, c: u32) { v.update(cx, |v, cx| v.select(r, c, false, cx)); cx.run_until_parked() }
     fn text(v: &Entity<View>, cx: &mut VisualTestContext, r: u32, c: u32) -> String { cx.run_until_parked(); v.read_with(cx, |v, _| v.sheet.as_ref().unwrap().entry(r, c)) }
+
+    #[gpui::test]
+    fn cells_get_notes_lists_rules_and_charts(cx: &mut TestAppContext) {
+        let (v, path, cx) = open("extra", cx);
+        v.update_in(cx, |v, w, cx| v.go_tab(0, w, cx));
+        cx.run_until_parked();
+        type Said = Rc<std::cell::RefCell<(Option<crate::over::Told>, Vec<Cmd>)>>;
+        let said: Said = Rc::default();
+        let a = said.clone();
+        cx.update(|_, cx| cx.subscribe(&v, move |_, e, _| match e { Say::Ask(.., go) => a.borrow_mut().0 = Some(go.clone()), Say::List(_, l) => a.borrow_mut().1 = l.clone(), Say::Note(n) if !n.text.starts_with("저장") => panic!("{}", n.text), _ => {} }).detach());
+        let tell = |cx: &mut VisualTestContext, t: &str| { let go = said.borrow_mut().0.take().unwrap(); cx.update(|w, cx| go(t.into(), w, cx)); cx.run_until_parked() };
+        let pick = |cx: &mut VisualTestContext, n: &str| { let f = said.borrow().1.iter().find(|c| *c.name == *n).unwrap().run.clone().unwrap(); cx.update(|w, cx| f(w, cx)); cx.run_until_parked() };
+        let sheet = |cx: &mut VisualTestContext| v.read_with(cx, |v, _| v.sheet.clone().unwrap());
+        let free = sheet(cx).used[1] + 2;
+        at(&v, cx, 4, free);
+        keys(cx, "shift-f2");
+        tell(cx, "첫 줄\n둘째");
+        assert_eq!(sheet(cx).notes[&(4, free)][0].2, "첫 줄\n둘째");
+        run(&v, cx, "드롭다운 목록");
+        tell(cx, "대기, 진행, 42");
+        v.update_in(cx, |v, w, cx| v.filter_here(w, cx));
+        cx.run_until_parked();
+        assert_eq!(said.borrow().1.iter().map(|c| c.name.to_string()).collect::<Vec<_>>(), ["대기", "진행", "42"]);
+        pick(cx, "진행");
+        assert_eq!(text(&v, cx, 4, free), "진행");
+        run(&v, cx, "조건부 서식");
+        pick(cx, "같음…");
+        pick(cx, "초록으로 칠하기");
+        tell(cx, "진행");
+        assert_eq!(v.read_with(cx, |v, _| { let s = v.sheet.as_ref().unwrap(); s.look(s.at(4, free).unwrap().s).bg }), Some(0xc6efceff));
+        at(&v, cx, 3, 1);
+        let old = sheet(cx).figs.len();
+        run(&v, cx, "차트 넣기");
+        pick(cx, "세로 막대");
+        assert_eq!(sheet(cx).figs.len(), old + 1);
+        v.update_in(cx, |v, w, cx| v.save(None, w, cx));
+        cx.run_until_parked();
+        assert!(v.read_with(cx, |v, cx| !v.unsaved(cx)));
+        let (v, cx) = cx.add_window_view(|w, cx| View::new(path, None, false, w, cx));
+        cx.run_until_parked();
+        let s = v.read_with(cx, |v, _| v.sheet.clone().unwrap());
+        assert!(s.notes.contains_key(&(4, free)) && s.figs.len() == old + 1 && *s.picks == [[4, free, 4, free]]);
+    }
 
     #[gpui::test]
     fn unsaved_work_survives_a_crash(cx: &mut TestAppContext) {
