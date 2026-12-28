@@ -159,27 +159,54 @@ fn rows_and_columns() {
     assert_eq!((at, w.list(0).iter().filter(|p| p.inside.is_none()).count()), (json!([[1, 0], [1, 0]]), 2));
 }
 
+/// 구역마다 문단의 글. 글자가 아닌 자리는 0이다.
+pub(crate) fn spell(w: &mut Hwpx) -> Vec<Vec<String>> {
+    (0..w.parts.len()).map(|s| {
+        if w.count(s).is_err() { return vec![] }
+        (0..w.list(s as u32).len() as u32).map(|i| w.para((s as u32) << SEC | i).unwrap().bits.iter().filter(|b| b.size > 0).map(|b| if b.node.name().is_empty() { plain(&b.node.open).chars().next().unwrap() } else { '\0' }).collect()).collect()
+    }).collect()
+}
 /// 화면이 말하는 자리의 글이 파일의 그 자리의 글과 같은지 보고, 자리들을 돌려준다.
-fn agree(w: &mut Hwpx) -> Vec<Pos> {
-    let v = super::super::open(&w.pkg.snap(), true).unwrap();
-    for s in 0..w.parts.len() { w.count(s).unwrap() }
+pub(crate) fn agree(v: &Value, all: &[Vec<String>]) -> Vec<Pos> {
     let mut o = vec![];
     for s in v["sections"].as_array().unwrap() {
         for bit in s["html"].as_str().unwrap().split(" data-o=\"").skip(1) {
             let (seat, rest) = bit.split_once('"').unwrap();
             let n: Vec<u32> = seat.split(',').map(|n| n.parse().unwrap()).collect();
-            let p = w.para(n[0]).unwrap();
+            let p = &all[(n[0] >> SEC) as usize][(n[0] & ((1 << SEC) - 1)) as usize];
             o.push((n[0], n[1]));
-            if n.len() == 3 { o.push((n[0], n[1] + n[2])); assert!(n[1] + n[2] <= p.size()); continue }
+            if n.len() == 3 { o.push((n[0], n[1] + n[2])); assert!((n[1] + n[2]) as usize <= p.chars().count()); continue }
             let shown = plain(rest.split_once('>').unwrap().1.split('<').next().unwrap());
-            let all: String = p.bits.iter().filter(|b| b.size > 0).map(|b| if b.node.name().is_empty() { plain(&b.node.open).chars().next().unwrap() } else { '\0' }).collect();
-            let want: String = all.chars().skip(n[1] as usize).take(shown.chars().count()).collect();
+            let want: String = p.chars().skip(n[1] as usize).take(shown.chars().count()).collect();
             let same = want.chars().zip(shown.chars()).all(|(a, b)| a == b || a == '\0' || !a.is_alphanumeric());
             assert!(same && want.chars().count() == shown.chars().count(), "{n:?} {want:?} {shown:?}");
             o.push((n[0], n[1] + shown.chars().count() as u32));
         }
     }
     o
+}
+fn seats(w: &mut Hwpx) -> Vec<Pos> { agree(&super::super::open(&w.pkg.snap(), true).unwrap(), &spell(w)) }
+
+pub(crate) fn dice(seed: u64) -> impl FnMut(usize) -> usize {
+    let mut x = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    move |n: usize| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; (x % n.max(1) as u64) as usize }
+}
+/// 아무 자리에 아무 고치기
+pub(crate) fn wild(seats: &[Pos], roll: &mut dyn FnMut(usize) -> usize) -> Value {
+    let i = roll(seats.len());
+    let j = match roll(12) { 0 => roll(seats.len()), 1..=3 => (i + roll(12)).min(seats.len() - 1), _ => i };
+    let at = json!([seats[i], seats[j]]);
+    match roll(16) {
+        14 => json!({ "at": at, "table": { "do": (["merge", "split"][roll(2)]) } }),
+        15 => json!({ "at": at, "table": ([json!({ "do": "fill", "color": "FFEE00" }), json!({ "do": "fill" }), json!({ "do": "edge", "kind": (["all", "box", "none"][roll(3)]) })][roll(3)]) }),
+        12 | 13 => json!({ "at": at, "link": ([json!("a.kr"), json!("http://b.kr/;x"), Value::Null][roll(3)]) }),
+        0..=4 => json!({ "at": at, "text": (["", "글", "a\tb", "가\n나", "\n", "x\u{b}y", "끝\u{c}새 쪽"][roll(7)]) }),
+        5 => json!({ "at": at, "text": "입힌 글", "as": { "b": true, "mark": (["", "yellow"][roll(2)]) } }),
+        6 | 7 => json!({ "at": at, "look": ([json!({ "b": true }), json!({ "size": 14, "mark": "green" }), json!({ "font": "돋움", "up": "super" }), json!({ "clear": true })][roll(4)]) }),
+        8 | 9 => json!({ "at": at, "para": ([json!({ "list": "bullet" }), json!({ "list": "number", "indent": 1 }), json!({ "align": "right", "line": 1.5 }), json!({ "style": "" }), json!({ "list": false })][roll(5)]) }),
+        10 => json!({ "at": at, "table": { "do": "new", "rows": 2, "cols": 2 } }),
+        _ => json!({ "at": at, "table": { "do": (["row-above", "row-below", "row-del", "col-left", "col-right", "col-del", "del"][roll(7)]) } }),
+    }
 }
 
 /// 아무렇게나 고쳐도 자리가 맞고, 다 되돌리면 처음과 같다.
@@ -189,36 +216,22 @@ fn random_edits_keep_seats_and_undo() {
     let runs = std::env::var("FUZZ").ok().and_then(|n| n.parse().ok()).unwrap_or(2);
     for seed in 1..=runs {
         let mut w = Hwpx::new(Package::open(1, std::fs::read(&path).unwrap()).unwrap());
-        let mut x = (seed as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
-        let mut roll = move |n: usize| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; (x % n.max(1) as u64) as usize };
-        let mut seats = agree(&mut w);
-        assert!(seats.len() > 50);
+        let mut roll = dice(seed as u64);
+        let mut at = seats(&mut w);
+        assert!(at.len() > 50);
         let first = w.pkg.parts.clone();
         let mut n = 0;
         for _ in 0..40 {
-            let i = roll(seats.len());
-            let j = match roll(12) { 0 => roll(seats.len()), 1..=3 => (i + roll(12)).min(seats.len() - 1), _ => i };
-            let at = json!([seats[i], seats[j]]);
-            let ask = match roll(16) {
-                14 => json!({ "at": at, "table": { "do": (["merge", "split"][roll(2)]) } }),
-                15 => json!({ "at": at, "table": ([json!({ "do": "fill", "color": "FFEE00" }), json!({ "do": "fill" }), json!({ "do": "edge", "kind": (["all", "box", "none"][roll(3)]) })][roll(3)]) }),
-                12 | 13 => json!({ "at": at, "link": ([json!("a.kr"), json!("http://b.kr/;x"), Value::Null][roll(3)]) }),
-                0..=4 => json!({ "at": at, "text": (["", "글", "a\tb", "가\n나", "\n", "x\u{b}y", "끝\u{c}새 쪽"][roll(7)]) }),
-                5 => json!({ "at": at, "text": "입힌 글", "as": { "b": true, "mark": (["", "yellow"][roll(2)]) } }),
-                6 | 7 => json!({ "at": at, "look": ([json!({ "b": true }), json!({ "size": 14, "mark": "green" }), json!({ "font": "돋움", "up": "super" }), json!({ "clear": true })][roll(4)]) }),
-                8 | 9 => json!({ "at": at, "para": ([json!({ "list": "bullet" }), json!({ "list": "number", "indent": 1 }), json!({ "align": "right", "line": 1.5 }), json!({ "style": "" }), json!({ "list": false })][roll(5)]) }),
-                10 => json!({ "at": at, "table": { "do": "new", "rows": 2, "cols": 2 } }),
-                _ => json!({ "at": at, "table": { "do": (["row-above", "row-below", "row-del", "col-left", "col-right", "col-del", "del"][roll(7)]) } }),
-            };
+            let ask = wild(&at, &mut roll);
             match w.edit(&ask) {
                 Ok(o) => {
                     n += 1;
                     let a = (o["at"][1][0].as_u64().unwrap() as u32, o["at"][1][1].as_u64().unwrap() as u32);
-                    let new = agree(&mut w);
+                    let new = seats(&mut w);
                     assert!(a.1 <= w.para(a.0).unwrap().size().max(o["at"][0][1].as_u64().unwrap() as u32), "{ask} → {o}");
                     let t: String = w.pkg.parts.iter().filter(|p| p.0.contains("section")).map(|p| p.1.as_str()).collect();
                     assert_eq!(t.matches("<hp:fieldBegin").count(), t.matches("<hp:fieldEnd").count(), "{ask}");
-                    seats = new;
+                    at = new;
                 }
                 Err(e) => assert!(e.contains("표") || e.contains("링크"), "{ask}: {e}"),
             }

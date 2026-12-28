@@ -32,7 +32,9 @@ impl Hwpx {
         Hwpx { secs: parts.iter().map(|_| None).collect(), parts, pkg, head: None, past: Past::new(), only: None }
     }
 
-    pub fn edit(&mut self, ask: &Value) -> Res<Value> {
+    pub fn edit(&mut self, ask: &Value) -> Res<Value> { self.check(ask, &mut |_| Ok(())) }
+    /// 고친 것을 `sure`가 받아들일 때만 남긴다.
+    pub fn check(&mut self, ask: &Value, sure: &mut dyn FnMut(&Package) -> Res<()>) -> Res<Value> {
         // 읽은 크기는 여는 동안만 센다.
         self.pkg.size.reset();
         let at = self.span(&ask["at"])?;
@@ -44,6 +46,7 @@ impl Hwpx {
             if let Some(t) = self.head.as_ref().and_then(Head::text) {
                 self.pkg.parts.insert(HEADER.into(), t);
             }
+            sure(&self.pkg)?;
             Ok(after)
         });
         self.head = None;
@@ -780,4 +783,4 @@ impl Para {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

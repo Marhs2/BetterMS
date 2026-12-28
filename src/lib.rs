@@ -46,7 +46,7 @@ enum Doc {
     Hwpx(Box<RwLock<hwpx::Hwpx>>),
     Deck(Box<RwLock<pptx::Deck>>),
     Book(Box<RwLock<xlsx::Book>>),
-    Hwp(hwp5::Media),
+    Hwp(Box<RwLock<hwp5::Hwp>>),
     /// CSV. 화면이 시트를 달라고 할 때 디스크에서 읽어 JSON으로 바꾼다.
     Table(Mutex<xlsx::Table>),
     /// 브라우저가 직접 그리는 파일 (PDF·이미지). 달라고 할 때마다 디스크에서 읽고 메모리에는 남기지 않는다.
@@ -130,8 +130,8 @@ pub fn handle(path: &str, body: &[u8]) -> Reply {
     match path {
         "/api/open" => api(body, |v| open(&v).map(|v| v.to_string())),
         "/api/sheet" => api(body, sheet),
-        "/api/edit" => api(body, |v| on_doc(&v, |b| if v["take"]["pick"].is_array() { b.choices(&v) } else if v["take"].is_object() { b.take(&v) } else { b.edit(&v) }, |t| t.edit(&v), |w| w.edit(&v), |d| if v["take"].is_object() { d.take(&v["take"]) } else { d.edit(&v) }, |h| h.edit(&v))),
-        "/api/undo" => api(body, |v| on_doc(&v, |b| b.turn(v["again"] == true), |t| t.turn(v["again"] == true), |w| w.turn(v["again"] == true), |d| d.turn(v["again"] == true), |h| h.turn(v["again"] == true))),
+        "/api/edit" => api(body, |v| on_doc(&v, |b| if v["take"]["pick"].is_array() { b.choices(&v) } else if v["take"].is_object() { b.take(&v) } else { b.edit(&v) }, |t| t.edit(&v), |w| w.edit(&v), |d| if v["take"].is_object() { d.take(&v["take"]) } else { d.edit(&v) }, |h| h.edit(&v), |h| h.edit(&v))),
+        "/api/undo" => api(body, |v| on_doc(&v, |b| b.turn(v["again"] == true), |t| t.turn(v["again"] == true), |w| w.turn(v["again"] == true), |d| d.turn(v["again"] == true), |h| h.turn(v["again"] == true), |h| h.turn(v["again"] == true))),
         "/api/pages" => api(body, pages),
         "/api/save" => api(body, |v| {
             // 따로 적어 두는 것은 저장한 것으로 치지 않는다.
@@ -141,7 +141,8 @@ pub fn handle(path: &str, body: &[u8]) -> Reply {
             let word = |w: &mut docx::Word| { let o = save(&v, || w.bytes().map(Ok))?; if kept(&o) { w.saved() } Ok(o) };
             let deck = |d: &mut pptx::Deck| { let o = save(&v, || d.bytes().map(Ok))?; if kept(&o) { d.saved() } Ok(o) };
             let hwpx = |h: &mut hwpx::Hwpx| { let o = save(&v, || h.bytes().map(Ok))?; if kept(&o) { h.saved() } Ok(o) };
-            on_doc(&v, book, table, word, deck, hwpx)
+            let hwp = |h: &mut hwp5::Hwp| { let o = save(&v, || h.bytes().map(Ok))?; if kept(&o) { h.saved() } Ok(o) };
+            on_doc(&v, book, table, word, deck, hwpx, hwp)
         }),
         "/api/more" => api(body, |v| match store().docs.get(&(v["id"].as_u64().unwrap_or(0) as u32)).cloned().as_deref() {
             Some(Doc::Text(t)) => t.more().map(|s| json!(s).to_string()),
@@ -218,7 +219,7 @@ fn media(path: &str) -> Option<Reply> {
         Doc::Deck(d) => part_of(part, |f| read(d).pkg.read(f)),
         Doc::Book(b) => part_of(part, |f| read(b).pkg.read(f)),
         Doc::Hwpx(h) => part_of(part, |f| read(h).pkg.read(f)),
-        Doc::Hwp(m) => part_of(part, |f| m.read(f)),
+        Doc::Hwp(h) => part_of(part, |f| read(h).read(f)),
         Doc::Table(_) => None,
     }
 }
@@ -275,7 +276,7 @@ fn read<T>(b: &RwLock<T>) -> RwLockReadGuard<'_, T> {
 }
 
 /// 고칠 수 있는 문서에 일을 시킨다.
-fn on_doc(v: &Value, book: impl FnOnce(&mut xlsx::Book) -> Res<Value>, table: impl FnOnce(&mut xlsx::Table) -> Res<Value>, word: impl FnOnce(&mut docx::Word) -> Res<Value>, deck: impl FnOnce(&mut pptx::Deck) -> Res<Value>, hwpx: impl FnOnce(&mut hwpx::Hwpx) -> Res<Value>) -> Res<String> {
+fn on_doc(v: &Value, book: impl FnOnce(&mut xlsx::Book) -> Res<Value>, table: impl FnOnce(&mut xlsx::Table) -> Res<Value>, word: impl FnOnce(&mut docx::Word) -> Res<Value>, deck: impl FnOnce(&mut pptx::Deck) -> Res<Value>, hwpx: impl FnOnce(&mut hwpx::Hwpx) -> Res<Value>, hwp: impl FnOnce(&mut hwp5::Hwp) -> Res<Value>) -> Res<String> {
     let doc = store().docs.get(&(v["id"].as_u64().unwrap_or(0) as u32)).cloned().ok_or("이미 닫힌 문서입니다.")?;
     match &*doc {
         Doc::Book(b) => book(&mut b.write().unwrap_or_else(|e| e.into_inner())),
@@ -283,7 +284,7 @@ fn on_doc(v: &Value, book: impl FnOnce(&mut xlsx::Book) -> Res<Value>, table: im
         Doc::Word(w) => word(&mut w.write().unwrap_or_else(|e| e.into_inner())),
         Doc::Deck(d) => deck(&mut d.write().unwrap_or_else(|e| e.into_inner())),
         Doc::Hwpx(h) => hwpx(&mut h.write().unwrap_or_else(|e| e.into_inner())),
-        Doc::Hwp(_) => Err("옛 형식(.hwp)은 읽기만 할 수 있습니다. 한글에서 .hwpx로 저장하면 고칠 수 있습니다.".into()),
+        Doc::Hwp(h) => hwp(&mut h.write().unwrap_or_else(|e| e.into_inner())),
         _ => Err("아직 고칠 수 없는 형식입니다.".into()),
     }
     .map(|v| v.to_string())
@@ -341,6 +342,7 @@ fn pages(v: Value) -> Res<String> {
     let (mut o, kind) = match &*doc {
         Doc::Word(w) => { let now = read(w).pkg.snap(); (docx::open(&now, true)?, "docx") }
         Doc::Hwpx(h) => { let now = read(h).pkg.snap(); (hwpx::open(&now, true)?, "hwp") }
+        Doc::Hwp(h) => { let now = read(h).view(); (now()?, "hwp") }
         Doc::Deck(d) => {
             let now = read(d).pkg.snap();
             let mut o = pptx::open(&now, true)?;
@@ -410,6 +412,7 @@ fn open(v: &Value) -> Res<Value> {
             Doc::Word(w) => w.write().unwrap_or_else(|e| e.into_inner()).past.lose(),
             Doc::Deck(d) => d.write().unwrap_or_else(|e| e.into_inner()).past.lose(),
             Doc::Hwpx(h) => h.write().unwrap_or_else(|e| e.into_inner()).past.lose(),
+            Doc::Hwp(h) => h.write().unwrap_or_else(|e| e.into_inner()).inner.past.lose(),
             _ => {}
         }
     }
@@ -506,8 +509,8 @@ fn load(id: u32, bytes: Vec<u8>, ext: &str, ask: &Value) -> Res<(Doc, Value)> {
         // 확장자를 바꿔 저장한 파일이 흔하므로 내용으로 가른다.
         "hwp" | "hwpx" => {
             if bytes.starts_with(ole::MAGIC) {
-                let (m, v) = hwp5::open(id, ole::Ole::open(bytes).ok_or("파일이 손상되어 열 수 없습니다.")?)?;
-                return Ok((Doc::Hwp(m), v));
+                let (h, v) = hwp5::open(id, ole::Ole::open(bytes).ok_or("파일이 손상되어 열 수 없습니다.")?, ask["seats"] == true)?;
+                return Ok((Doc::Hwp(Box::new(RwLock::new(h))), v));
             }
             if bytes.starts_with(b"HWP Document File V") {
                 return Err("한글 97 이전 형식으로 저장된 문서입니다. 한글에서 새 형식으로 다시 저장해 주세요.".into());

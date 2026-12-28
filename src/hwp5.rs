@@ -4,10 +4,17 @@
 use crate::hwp::{self, *};
 use crate::hwpdraw::{arc, crop, curve, drawable, filter, group, settle, Fill, Geo, Grad, Pic, Shape, Text};
 use crate::ole::Ole;
+use crate::hwpx;
 use crate::ooxml::Res;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::Read;
+use std::sync::Arc;
+
+mod body;
+mod edit;
+mod head;
+pub use edit::Hwp;
 
 const SIGN: &[u8] = b"HWP Document File";
 const MAX_PART: u64 = 1 << 30;
@@ -55,22 +62,36 @@ const FORM: u16 = 91;
 const MEMO: u16 = 93;
 const VIDEO: u16 = 98;
 
-/// 열린 문서에서 그림을 꺼내 준다.
-pub struct Media {
-    ole: Ole,
+/// 문서의 흐름과 그림
+#[derive(Clone)]
+struct Media {
+    ole: Arc<Ole>,
     /// 소문자로 쓴 경로 → 압축되었는지
     files: HashMap<String, bool>,
+    /// 고친 흐름: 압축하지 않은 내용
+    new: HashMap<String, Arc<[u8]>>,
 }
 
 impl Media {
-    pub fn read(&self, path: &str) -> Option<Vec<u8>> {
+    fn read(&self, path: &str) -> Option<Vec<u8>> {
+        if let Some(b) = self.new.get(path) { return Some(b.to_vec()) }
         let packed = *self.files.get(&path.to_lowercase())?;
         let raw = self.ole.read(path)?;
         Some(if packed { inflate(&raw, MAX_PART).0 } else { raw })
     }
+    fn has(&self, path: &str) -> bool { self.new.contains_key(path) || self.ole.has(path) }
 }
 
-pub fn open(id: u32, ole: Ole) -> Res<(Media, Value)> {
+/// `seats`이면 글자마다 문서의 어디인지 적는다. 꼴은 `hwpx::open`과 같다.
+pub fn open(id: u32, ole: Ole, seats: bool) -> Res<(Hwp, Value)> {
+    let media = Media { ole: Arc::new(ole), files: HashMap::new(), new: HashMap::new() };
+    let (media, v, whole) = show(id, media, seats)?;
+    Ok((Hwp::new(id, media, whole), v))
+}
+
+/// 화면에 보일 것과, 손상된 데 없이 다 읽었는지
+fn show(id: u32, media: Media, seats: bool) -> Res<(Media, Value, bool)> {
+    let ole = &media.ole;
     let head = ole.read("FileHeader").filter(|h| h.starts_with(SIGN)).ok_or("한글 문서가 아니거나 파일이 손상되었습니다.")?;
     let flags = Cur(head.get(36..).unwrap_or(&[])).u32();
     if flags & 2 != 0 {
@@ -80,20 +101,26 @@ pub fn open(id: u32, ole: Ole) -> Res<(Media, Value)> {
         return Err("DRM이나 공인 인증서로 보호된 문서라 열 수 없습니다. 문서를 만든 곳에서 보호를 풀어 저장한 파일을 받아 주세요.".into());
     }
     let (packed, locked) = (flags & 1 != 0, flags & 4 != 0);
-    let info = ole.read("DocInfo").map(|b| if packed { inflate(&b, MAX_TEXT).0 } else { b }).ok_or("문서의 글자·문단 모양을 읽을 수 없습니다. 파일이 손상되었을 수 있습니다.")?;
-    let mut r = Reader { media: Media { ole, files: HashMap::new() }, pics: vec![], doc: Doc { id, ..Doc::default() }, sec: Section::default(), packed };
+    let info = media.new.get("DocInfo").map(|b| b.to_vec()).or_else(|| ole.read("DocInfo").map(|b| if packed { inflate(&b, MAX_TEXT).0 } else { b })).ok_or("문서의 글자·문단 모양을 읽을 수 없습니다. 파일이 손상되었을 수 있습니다.")?;
+    let mut r = Reader { media, pics: vec![], doc: Doc { id, ..Doc::default() }, sec: Section::default(), packed, seat: None, named: vec![] };
     let start = r.info(&records(&info).0);
 
     let folder = if locked { "ViewText" } else { "BodyText" };
-    let mut room = MAX_TEXT;
+    let (mut room, mut whole) = (MAX_TEXT, true);
     for i in 0..1 << 16 {
-        let Some(raw) = r.media.ole.read(&format!("{folder}/Section{i}")) else { break };
-        let raw = if locked { unlock(&raw).ok_or("배포용 문서의 잠금을 풀 수 없습니다. 파일이 손상되었을 수 있습니다.")? } else { raw };
-        let (body, cut) = if packed { inflate(&raw, room) } else { (raw, false) };
+        let path = format!("{folder}/Section{i}");
+        let (body, cut) = if let Some(b) = r.media.new.get(&path) { (b.to_vec(), false) } else {
+            let Some(raw) = r.media.ole.read(&path) else { break };
+            let raw = if locked { unlock(&raw).ok_or("배포용 문서의 잠금을 풀 수 없습니다. 파일이 손상되었을 수 있습니다.")? } else { raw };
+            if packed { inflate(&raw, room) } else { (raw, false) }
+        };
+        // 배포용 문서는 고칠 수 없으므로 자리도 알리지 않는다.
+        r.seat = Some(i << hwpx::SEC).filter(|_| seats && !locked);
         room = room.saturating_sub(body.len() as u64);
         let (list, short) = records(&body);
         r.sec = Section::default();
         let mut paras = r.paras(&list);
+        whole &= !(cut || short);
         if cut || short {
             // 남은 데까지는 보여 주되, 뒤가 없다는 것을 숨기지 않는다.
             let lost = Obj { inline: true, w: 36000.0, h: 3600.0, what: What::Lost("파일이 손상되어 이 뒤의 내용은 읽을 수 없음".into()), ..Obj::default() };
@@ -109,8 +136,9 @@ pub fn open(id: u32, ole: Ole) -> Res<(Media, Value)> {
         s.start = Some(start).filter(|n| *n > 1);
     }
     let mut v = hwp::view(&r.doc)?;
+    if seats && !locked { v["styles"] = json!(r.named) }
     v["info"] = json!(r.media.ole.read("\u{5}HwpSummaryInformation").map(|b| summary(&b)).unwrap_or_default());
-    Ok((r.media, v))
+    Ok((r.media, v, whole))
 }
 
 /// 압축을 푼 것과, 끝까지 풀지 못했는지.
@@ -209,6 +237,8 @@ struct Rec<'a> {
     tag: u16,
     level: u16,
     data: &'a [u8],
+    /// 문단이면 구역에서 몇 번째인지
+    no: u32,
 }
 
 fn next(b: &[u8]) -> Option<(Rec<'_>, &[u8])> {
@@ -219,13 +249,14 @@ fn next(b: &[u8]) -> Option<(Rec<'_>, &[u8])> {
     let h = c.u32();
     let size = if h >> 20 == 0xfff { c.u32() } else { h >> 20 } as usize;
     let data = c.0.get(..size)?;
-    Some((Rec { tag: (h & 0x3ff) as u16, level: (h >> 10 & 0x3ff) as u16, data }, &c.0[size..]))
+    Some((Rec { tag: (h & 0x3ff) as u16, level: (h >> 10 & 0x3ff) as u16, data, no: 0 }, &c.0[size..]))
 }
 
 /// 레코드의 목록과, 도중에 끊겼는지. 끝의 0은 채움이다.
 fn records(mut b: &[u8]) -> (Vec<Rec<'_>>, bool) {
-    let mut v = vec![];
-    while let Some((r, rest)) = next(b).filter(|_| v.len() < MAX_RECS) {
+    let (mut v, mut no) = (vec![], 0);
+    while let Some((mut r, rest)) = next(b).filter(|_| v.len() < MAX_RECS) {
+        if r.tag == PARA { r.no = no; no += 1 }
         v.push(r);
         b = rest;
     }
@@ -333,6 +364,10 @@ struct Reader {
     doc: Doc,
     sec: Section,
     packed: bool,
+    /// 읽고 있는 구역의 첫 문단 번호
+    seat: Option<u32>,
+    /// 문단 스타일의 이름
+    named: Vec<String>,
 }
 
 // ───────────────────────── 모양 ─────────────────────────
@@ -402,8 +437,8 @@ impl Reader {
                 STYLE => {
                     let name = c.string();
                     c.string();
-                    c.u32();
-                    c.u16();
+                    if c.u8() & 7 != 1 { self.named.push(name.clone()) }
+                    c.get::<5>();
                     self.doc.styles.insert(next(self.doc.styles.len()), (name, c.u16() as u32));
                 }
                 COMPAT => self.doc.word = c.u32() == 2,
@@ -459,7 +494,7 @@ impl Reader {
 
     /// 그림 번호 → (주소, 경로). 그릴 수 없으면 까닭을 준다.
     fn pic(&self, n: u16) -> Result<(String, &str), String> {
-        let (path, ext) = (n as usize).checked_sub(1).and_then(|i| self.pics.get(i)).filter(|p| self.media.ole.has(&p.0)).ok_or("그림 파일을 찾을 수 없음")?;
+        let (path, ext) = (n as usize).checked_sub(1).and_then(|i| self.pics.get(i)).filter(|p| self.media.has(&p.0)).ok_or("그림 파일을 찾을 수 없음")?;
         if !drawable(ext) {
             return Err(format!("{} 그림은 표시할 수 없음", ext.to_uppercase()));
         }
@@ -492,7 +527,7 @@ impl Reader {
     fn para(&mut self, r: &Rec, kids: &[Rec]) -> Para {
         let mut c = Cur(r.data);
         c.get::<8>();
-        let mut p = Para { shape: c.u16() as u32, style: c.u8() as u32, brk: c.u8(), ..Para::default() };
+        let mut p = Para { shape: c.u16() as u32, style: c.u8() as u32, brk: c.u8(), seat: self.seat.map(|s| s | r.no), ..Para::default() };
         let find = |t: u16| kids.iter().find(|k| k.tag == t && k.level == r.level + 1).map_or(&[][..], |k| k.data);
         let text: Vec<u16> = units(find(TEXT)).collect();
         let shapes: Vec<(usize, u32)> = find(RUNS).chunks_exact(8).map(|b| (Cur(b).u32() as usize, Cur(&b[4..]).u32())).collect();
@@ -505,16 +540,17 @@ impl Reader {
         let (mut chr, mut pen) = (shapes.first().map_or(0, |s| s.1), None);
         let mut turns = shapes.iter().skip(1).peekable();
         let mut buf: Vec<u16> = vec![];
-        let mut i = 0;
+        let (mut i, mut off) = (0, 0);
         while i < text.len() {
             let now = pens.iter().find(|p| p.0 <= i && i < p.1).map(|p| p.2);
             if now != pen || turns.peek().is_some_and(|t| t.0 <= i) {
-                flush(&mut buf, chr, &mut p.runs);
+                flush(&mut buf, chr, &mut p, &mut off);
                 while let Some(t) = turns.next_if(|t| t.0 <= i) {
                     chr = t.1;
                 }
                 if now != pen {
                     p.runs.push((chr, Item::Pen(now)));
+                    p.at.push([off, 0]);
                     pen = now;
                 }
             }
@@ -528,7 +564,8 @@ impl Reader {
                 31 => buf.push(0x2002),
                 32.. => buf.push(u),
                 _ => {
-                    flush(&mut buf, chr, &mut p.runs);
+                    flush(&mut buf, chr, &mut p, &mut off);
+                    let mut n = matches!(u, 4 | 9 | 10) as u32;
                     match u {
                         9 => p.runs.push((chr, Item::Tab)),
                         10 => p.runs.push((chr, Item::Br)),
@@ -536,14 +573,21 @@ impl Reader {
                         1..=3 | 11 | 12 | 14..=18 | 21..=23 => {
                             if let Some((c, kids)) = ctrls.next() {
                                 self.ctrl(c, kids, chr, &mut p.runs);
+                                let mut id = Cur(c.data).get::<4>();
+                                id.reverse();
+                                n = body::takes(&id) as u32;
                             }
                         }
                         _ => {}
                     }
+                    // 여럿으로 보이는 것은 첫째가 자리를 맡는다.
+                    if p.at.len() < p.runs.len() { p.at.push([off, n]) }
+                    off += n;
+                    p.at.resize(p.runs.len(), [off, 0]);
                 }
             }
         }
-        flush(&mut buf, chr, &mut p.runs);
+        flush(&mut buf, chr, &mut p, &mut off);
         // 글에 자리가 없는 개체도 잃지 않는다.
         for (c, kids) in ctrls {
             self.ctrl(c, kids, p.end, &mut p.runs);
@@ -553,6 +597,7 @@ impl Reader {
             let paras = self.lists(&kids[i + 1..]).into_iter().next().map(|l| l.1).unwrap_or_default();
             p.runs.push((p.end, Item::Note(Box::new(Note { kind: 2, num: Num::default(), paras }))));
         }
+        p.at.resize(p.runs.len(), [off, 0]);
         p.link();
         p
     }
@@ -928,9 +973,13 @@ fn form(b: &[u8]) -> String {
     }
 }
 
-fn flush(buf: &mut Vec<u16>, chr: u32, out: &mut Vec<(u32, Item)>) {
+fn flush(buf: &mut Vec<u16>, chr: u32, p: &mut Para, off: &mut u32) {
     if !buf.is_empty() {
-        out.push((chr, Item::Text(String::from_utf16_lossy(buf))));
+        let t = String::from_utf16_lossy(buf);
+        let n = t.chars().count() as u32;
+        p.at.push([*off, n]);
+        *off += n;
+        p.runs.push((chr, Item::Text(t)));
         buf.clear();
     }
 }
@@ -992,7 +1041,7 @@ mod tests {
         head[36..40].copy_from_slice(&flags.to_le_bytes());
         let info = if flags & 1 != 0 { deflate(&info()) } else { info() };
         let file = crate::ole::tests::build(&[("FileHeader", head), ("DocInfo", info), (part, body)]);
-        open(5, Ole::open(file).unwrap()).map(|(_, v)| v["sections"][0]["html"].as_str().unwrap().to_string())
+        open(5, Ole::open(file).unwrap(), false).map(|(_, v)| v["sections"][0]["html"].as_str().unwrap().to_string())
     }
 
     #[test]

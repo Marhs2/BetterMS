@@ -10,6 +10,8 @@ use std::collections::HashMap;
 
 mod edit;
 pub use edit::Hwpx;
+#[cfg(test)]
+pub(crate) use edit::tests as shake;
 
 const DEPTH: usize = 400;
 const LANGS: [&str; 7] = ["hangul", "latin", "hanja", "japanese", "other", "symbol", "user"];
@@ -19,7 +21,7 @@ const NUMBERS: &str = "DIGIT CIRCLED_DIGIT ROMAN_CAPITAL ROMAN_SMALL LATIN_CAPIT
     HANGUL_SYLLABLE CIRCLED_HANGUL_SYLLABLE HANGUL_JAMO CIRCLED_HANGUL_JAMO HANGUL_PHONETIC IDEOGRAPH CIRCLED_IDEOGRAPH DECAGON_CIRCLE DECAGON_CIRCLE_HANJA";
 
 /// 고칠 때 쓰는 문단 번호에서 구역이 시작하는 자리
-const SEC: u32 = 20;
+pub const SEC: u32 = 20;
 
 /// 글(`t`) 안의 것이 차지하는 자리 수. 글자는 하나씩이다.
 fn wide(name: &str) -> bool {
@@ -82,7 +84,7 @@ pub fn open(pkg: &Package, seats: bool) -> Res<Value> {
     Ok(v)
 }
 
-const HEADER: &str = "Contents/header.xml";
+pub const HEADER: &str = "Contents/header.xml";
 
 /// 옛 판의 여백 값은 두 배로 적혀 있다.
 fn doubled(pkg: &Package) -> bool {

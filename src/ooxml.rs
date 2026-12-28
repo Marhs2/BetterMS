@@ -239,6 +239,12 @@ impl Package {
         Ok(Package { id, size: Size::default(), zip: Mutex::new(zip), parts: HashMap::new(), blobs: HashMap::new() })
     }
 
+    /// 파일 없이 파트만 담는 묶음
+    pub fn empty(id: u32) -> Package {
+        let zip = [b"PK\x05\x06".as_slice(), &[0; 18]].concat();
+        Package::open(id, zip).expect("빈 묶음")
+    }
+
     pub fn read(&self, path: &str) -> Option<Vec<u8>> {
         if let Some(t) = self.parts.get(path) {
             return (!t.is_empty()).then(|| t.clone().into_bytes());
