@@ -1,13 +1,26 @@
 # BetterMS
 
-Word, Excel, PowerPoint, 한글, PDF를 한 창에서 탭으로 여는 Windows 뷰어입니다. Office나 한글이 없어도 열립니다. 보기 전용이라 원본을 고치지 않습니다.
+Word, Excel, PowerPoint, 한글, PDF를 한 창에서 탭으로 열고 고치는 Windows·Mac 프로그램입니다. Office나 한글이 없어도 됩니다.
 
 ## 설치
 
-[Releases](https://github.com/Marhs2/BetterMS/releases/latest)에서 받습니다.
+[Releases](https://github.com/Marhs2/BetterMS/releases)에서 이름이 `BetterMS-native`로 시작하는 최신 파일을 받습니다.
 
-- `x64-setup.exe`: 설치해서 쓰기
-- `x64-portable.zip`: 압축을 풀고 `betterms.exe` 실행
+- Windows `x64-setup.exe`: 설치해서 쓰기
+- Windows `x64-portable.zip`: 압축을 풀고 `betterms-native.exe` 실행
+- Mac `mac.dmg`: 열어서 응용 프로그램 폴더로 옮기기
+
+Mac에서 처음 열 때 막히면 시스템 설정 → 개인정보 보호 및 보안에서 "그래도 열기"를 누릅니다.
+
+## 고칠 수 있는 것
+
+| 종류 | 기능 |
+|---|---|
+| Word | 글, 글자·문단 서식, 스타일, 표, 쪽 나누기 |
+| Excel | 값, 수식, 서식, 행·열·시트 추가와 삭제, 정렬, csv |
+| PowerPoint | 글, 도형, 표, 그림, 슬라이드 추가·복제·삭제·순서 |
+
+한글, PDF와 나머지 파일은 보기만 됩니다. 중요한 파일은 복사본으로 고치세요.
 
 ## 열 수 있는 파일
 
@@ -26,6 +39,8 @@ doc, xls, ppt, 한글 97 같은 옛 형식은 열지 못합니다.
 | 키 | 동작 |
 |---|---|
 | Ctrl+O | 파일 열기 |
+| Ctrl+S | 저장 |
+| Ctrl+Z | 되돌리기 |
 | Ctrl+K | 기능, 탭, 최근 문서 찾기 |
 | Ctrl+F | 문서에서 찾기 |
 | Ctrl+`\` | 나란히 보기 |
@@ -33,11 +48,23 @@ doc, xls, ppt, 한글 97 같은 옛 형식은 열지 못합니다.
 | F5 | 발표 |
 | F1 | 모든 단축키 |
 
+Mac에서는 Ctrl 대신 ⌘를 누릅니다.
+
 ## 빌드
 
-Windows에서 [Rust](https://rustup.rs)(MSVC)와 [Bun](https://bun.sh)을 설치한 뒤 실행합니다.
+[Rust](https://rustup.rs)가 필요합니다.
+
+Mac에서는 앱과 dmg가 `native/target/mac/`에 생깁니다.
 
 ```
-cargo test
-bunx --bun @tauri-apps/cli@2 build
+bash native/mac.sh
 ```
+
+Windows에서는 `native/target/release/betterms-native.exe`가 생깁니다.
+
+```
+cd native
+cargo build --release
+```
+
+보기 전용인 이전 Windows 버전(WebView2)은 [Bun](https://bun.sh)도 설치하고 `bunx --bun @tauri-apps/cli@2 build`로 빌드합니다.
