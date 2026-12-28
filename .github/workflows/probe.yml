@@ -12,20 +12,20 @@ jobs:
     timeout-minutes: 8
     steps:
       - run: |
-          try() { # 이름 폴더 이미지이름
-            d="$2"; mkdir -p "$d/src/BetterMS.app/Contents/MacOS" "$d/got/disk"; echo new > "$d/src/BetterMS.app/Contents/MacOS/x"
-            hdiutil create -quiet -volname BetterMS -srcfolder "$d/src" "$d/got/a.dmg"; echo "[$1] create $?"
-            hdiutil attach -nobrowse -readonly -mountpoint "$d/got/disk" "$d/got/a.dmg" < /dev/null; echo "[$1] attach $?"
-            ls "$d/got/disk"; hdiutil detach -force "$d/got/disk"; echo "[$1] detach $?"
-          }
-          T=$(python3 -c 'import tempfile; print(tempfile.gettempdir())'); echo "$T"
-          try ascii "$T/probe-a"
-          try space "$T/probe b"
-          try hangul "$T/probe-받은 것"
-          try private "/private$T/probe-c"
-          try support "$HOME/Library/Application Support/probe"
-          d="$T/probe-a/got"; echo x > "$d/b.dmg"
-          hdiutil attach -nobrowse -readonly -mountpoint "$d/disk" "$d/b.dmg" < /dev/null; echo "[bad] attach $?"
-          hdiutil attach -nobrowse -readonly -mountpoint "$d/disk" "$d/a.dmg" < /dev/null; echo "[after bad] attach $?"
-          hdiutil detach -force "$d/disk"
-          hdiutil attach -quiet -nobrowse -readonly -mountpoint "$d/disk" "$d/a.dmg" < /dev/null; echo "[quiet] attach $?"
+          set +e
+          d=$(python3 -c 'import tempfile; print(tempfile.gettempdir())')/swap; g="$d/got"; mkdir -p "$g/disk" "$d/inst"
+          mk() { mkdir -p "$1/Contents/MacOS"; echo '<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>a.b</string><key>CFBundleExecutable</key><string>x</string></dict></plist>' > "$1/Contents/Info.plist"; printf new > "$1/Contents/MacOS/x"; codesign --force --sign - "$1"; echo "sign $?"; }
+          mk "$d/src/BetterMS.app"
+          hdiutil create -quiet -volname BetterMS -srcfolder "$d/src" "$g/a.dmg"; echo "create $?"
+          printf x > "$g/b.dmg"
+          for f in b a a; do
+            hdiutil attach -quiet -nobrowse -readonly -mountpoint "$g/disk" "$g/$f.dmg" < /dev/null; echo "$f quiet attach $?"
+            ls "$g/disk"
+            rm -rf "$d/inst/.BetterMS-new.app"
+            ditto "$g/disk/BetterMS.app" "$d/inst/.BetterMS-new.app"; echo "ditto $?"
+            codesign --verify --strict "$d/inst/.BetterMS-new.app"; echo "verify $?"
+            codesign --verify --strict -vvv "$d/inst/.BetterMS-new.app"
+            hdiutil detach -quiet -force "$g/disk"; echo "detach $?"
+          done
+          hdiutil attach -nobrowse -readonly -mountpoint "$g/disk" "$g/a.dmg" < /dev/null; echo "loud attach $?"
+          true
