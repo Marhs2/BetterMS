@@ -670,6 +670,27 @@ pub(in crate::view) mod tests {
 
     /// 찾은 글을 바로 고치고, 치자마자 저장해도 빠지지 않는다. 표시를 켜도 고친 것이 남는다.
     #[gpui::test]
+    fn hangul_documents_are_edited(cx: &mut TestAppContext) {
+        let (v, path, cx) = open("hangul", "공문.hwpx", cx);
+        let p = long(&v, cx);
+        let was = line(&v, p, cx);
+        put(&v, [p, 0], cx);
+        cx.simulate_input("가나");
+        keys(cx, "enter");
+        assert_eq!((line(&v, p, cx), line(&v, p + 1, cx)), ("가나".into(), was.clone()));
+        keys(cx, "shift-end ctrl-b ctrl-e");
+        assert!(v.read_with(cx, |v, _| v.wears().bold && v.shaped().align == "center" && v.pages.as_ref().unwrap().styles == ["바탕글"]));
+        v.update_in(cx, |v, w, cx| v.save(None, w, cx));
+        cx.run_until_parked();
+        assert!(v.read_with(cx, |v, cx| !v.unsaved(cx)));
+        for _ in 0..4 { keys(cx, "ctrl-z") }
+        assert_eq!(line(&v, p, cx), was);
+        let (again, cx) = cx.add_window_view(|w, cx| View::new(path, None, false, w, cx));
+        cx.run_until_parked();
+        assert_eq!((line(&again, p, cx), line(&again, p + 1, cx)), ("가나".into(), was.clone()));
+    }
+
+    #[gpui::test]
     fn find_save_marks(cx: &mut TestAppContext) {
         let (v, path, cx) = open("find", "검토.docx", cx);
         let p = long(&v, cx);

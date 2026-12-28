@@ -86,7 +86,7 @@ impl Deck {
             return Err(l.into());
         }
         self.pkg.size.reset();
-        let (new, drop) = slides::orphans(&self.pkg)?;
+        let (new, drop) = crate::parts::orphans(&self.pkg)?;
         self.pkg.sure(&new, &drop)
     }
 

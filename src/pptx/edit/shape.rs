@@ -1,6 +1,7 @@
 //! 도형: 넣고 빼고 옮기고 칠하기, 복사와 붙여 넣기
 
 use super::*;
+use crate::parts::{ids, names};
 
 pub const KINDS: [&str; 7] = ["sp", "pic", "cxnSp", "graphicFrame", "grpSp", "AlternateContent", "contentPart"];
 const SPPR: [&str; 15] = ["xfrm", "custGeom", "prstGeom", "noFill", "solidFill", "gradFill", "blipFill", "pattFill", "grpFill", "ln", "effectLst", "effectDag", "scene3d", "sp3d", "extLst"];
@@ -56,21 +57,6 @@ impl Sheet {
     }
 }
 
-/// 여는 태그에 적힌 이름 공간: (앞에 붙는 것, 주소)
-fn names(open: &str) -> Vec<(String, String)> {
-    let mut o = vec![];
-    let mut rest = open;
-    while let Some(i) = rest.find("xmlns") {
-        rest = &rest[i + 5..];
-        let Some((k, v)) = rest.split_once('=') else { break };
-        let v = v.trim_start();
-        let Some((val, next)) = v.chars().next().and_then(|q| v[1..].split_once(q)) else { break };
-        o.push((k.trim().trim_start_matches(':').to_string(), val.to_string()));
-        rest = next;
-    }
-    o
-}
-
 /// 도형이 놓인 자리들 (`spTree`의 아래 것 가운데)
 fn spots(floor: &Node) -> Vec<usize> {
     floor.kids.iter().enumerate().filter(|k| KINDS.contains(&k.1.name())).map(|k| k.0).collect()
@@ -82,15 +68,6 @@ fn each(n: &mut Node, f: &mut dyn FnMut(&mut Node)) {
         c.kids.iter_mut().filter(|k| KINDS.contains(&k.name())).for_each(&mut *f);
     }
 }
-fn visit(n: &mut Node, f: &mut dyn FnMut(&mut Node)) {
-    f(n);
-    n.kids.iter_mut().for_each(|k| visit(k, f));
-}
-fn ids(n: &Node, o: &mut Vec<u64>) {
-    if n.name() == "cNvPr" { o.extend(n.a("id").and_then(|v| v.parse::<u64>().ok())) }
-    n.kids.iter().for_each(|k| ids(k, o));
-}
-
 /// 도형을 상자 `[x, y, w, h]`(EMU)에 놓는다.
 fn place(n: &mut Node, to: [i64; 4], a: &str) {
     let holder = match n.name() { "graphicFrame" => None, "grpSp" => Some("grpSpPr"), _ => Some("spPr") };
@@ -264,7 +241,7 @@ impl Deck {
                 let mut had = vec![];
                 ids(floor, &mut had);
                 let id = had.iter().max().unwrap_or(&1) + 1;
-                let new = if kind == "pic" { let r = self.picture(&path, ask["path"].as_str().unwrap_or(""))?; photo(id, &r, b) } else { draw(kind, id, b, ask)? };
+                let new = if kind == "pic" { let r = self.pkg.picture(&path, "ppt/media/image", ask["path"].as_str().unwrap_or(""))?; photo(id, &r, b) } else { draw(kind, id, b, ask)? };
                 let new = s.say(&new);
                 after = vec![all.len()];
                 let floor = s.floor()?;
@@ -274,43 +251,12 @@ impl Deck {
             "paste" => {
                 let shift = |k: usize| ask["by"][k].as_f64().unwrap_or(0.0) * EMU;
                 let by = [shift(0) as i64, shift(1) as i64];
-                let from = ask["clip"]["root"].as_str().unwrap_or("").to_string();
-                let mut new = tree(ask["clip"]["xml"].as_str().ok_or(ODD)?)?;
-                let mut map = std::collections::HashMap::new();
-                for r in ask["clip"]["rels"].as_array().into_iter().flatten() {
-                    let (id, target, kind) = (r["id"].as_str().ok_or(ODD)?, r["target"].as_str().ok_or(ODD)?, r["type"].as_str().ok_or(ODD)?);
-                    let outer = r["out"] == true;
-                    let target = if outer || !self.pkg.list().iter().any(|p| p == target) { target.to_string() } else { self.copied(target)? };
-                    map.insert(id.to_string(), self.link(&path, &target, kind, outer)?);
-                }
                 let mut had = vec![];
                 ids(floor, &mut had);
-                let mut next = had.iter().max().unwrap_or(&1) + 1;
-                let here = names(&s.root()?.open);
-                let theirs = names(&from);
-                let mut swapped = std::collections::HashMap::new();
-                for n in &mut new {
-                    visit(n, &mut |k| {
-                        if k.name() == "cNvPr" {
-                            if let Some(i) = k.a("id") { swapped.insert(i, next); }
-                            k.open = with_attr(&k.open, "id", &next.to_string());
-                            next += 1;
-                        }
-                        // 새 그림이 같은 고유 번호를 갖지 않게 한다.
-                        if k.name() == "extLst" { k.kids.retain(|e| !e.kids.iter().any(|c| c.name() == "creationId")) }
-                        rename(k, &theirs, &map);
-                    });
-                    visit(n, &mut |k| if matches!(k.name(), "stCxn" | "endCxn") {
-                        if let Some(i) = k.a("id").and_then(|i| swapped.get(&i)) { k.open = with_attr(&k.open, "id", &i.to_string()) }
-                    });
-                    each(n, &mut |k| shove(k, by));
-                    // 이 슬라이드에 없는 이름 공간은 도형에 적어 준다.
-                    for (k, v) in theirs.iter().filter(|t| !here.contains(t)) {
-                        let mut o = String::new();
-                        n.write(&mut o);
-                        if k.is_empty() || o.contains(&format!("{k}:")) { n.open = with_attr(&n.open, &if k.is_empty() { "xmlns".into() } else { format!("xmlns:{k}") }, v) }
-                    }
-                }
+                let next = had.iter().max().unwrap_or(&1) + 1;
+                let here = s.root()?.open.clone();
+                let mut new = self.pkg.graft(&path, &ask["clip"], &here, next)?;
+                for n in &mut new { each(n, &mut |k| shove(k, by)) }
                 after = (all.len()..all.len() + new.len()).collect();
                 let floor = s.floor()?;
                 let to = spots(floor).last().map_or_else(|| floor.kids.iter().position(|k| k.name() == "extLst").unwrap_or(floor.kids.len()), |i| i + 1);
@@ -331,40 +277,13 @@ impl Deck {
         let all = spots(floor);
         let mut o = String::new();
         for i in ask["pick"].as_array().into_iter().flatten().filter_map(|v| all.get(v.as_u64()? as usize)) { floor.kids[*i].write(&mut o) }
-        let rels: Vec<Value> = self.rels_of(&path).into_iter().filter(|r| o.contains(&format!("\"{}\"", r.0))).map(|r| json!({ "id": r.0, "target": r.1, "type": r.2, "out": r.3 })).collect();
-        Ok(json!({ "clip": { "root": s.root()?.open, "xml": o, "rels": rels } }))
+        Ok(json!({ "clip": self.pkg.clip(&path, &s.root()?.open, o) }))
     }
 
-    /// 그림 파일을 넣고 관계 번호를 돌려준다.
-    fn picture(&mut self, page: &str, file: &str) -> Res<String> {
-        let b = std::fs::read(file).map_err(|_| "그림 파일을 읽지 못했습니다.")?;
-        let (ext, mime) = match &b[..] {
-            [0x89, b'P', b'N', b'G', ..] => ("png", "image/png"),
-            [0xff, 0xd8, ..] => ("jpeg", "image/jpeg"),
-            [b'G', b'I', b'F', ..] => ("gif", "image/gif"),
-            [b'B', b'M', ..] => ("bmp", "image/bmp"),
-            _ => return Err("PNG, JPG, GIF, BMP 그림만 넣을 수 있습니다.".into()),
-        };
-        let path = self.fresh("ppt/media/image", ext);
-        self.typed(ext, mime)?;
-        self.pkg.blobs.insert(path.clone(), b.into());
-        self.link(page, &path, "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image", false)
-    }
 }
 
 fn photo(id: u64, r: &str, [x, y, w, h]: [i64; 4]) -> String {
     format!("<p:pic><p:nvPicPr><p:cNvPr id=\"{id}\" name=\"그림 {id}\"/><p:cNvPicPr><a:picLocks noChangeAspect=\"1\"/></p:cNvPicPr><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed=\"{r}\"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x=\"{x}\" y=\"{y}\"/><a:ext cx=\"{w}\" cy=\"{h}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr></p:pic>")
-}
-
-/// 관계를 가리키는 속성을 새 번호로 바꾼다.
-fn rename(k: &mut Node, theirs: &[(String, String)], map: &std::collections::HashMap<String, String>) {
-    for (pre, _) in theirs.iter().filter(|t| t.1.ends_with("/relationships")) {
-        for a in ["id", "embed", "link", "pict", "dm", "lo", "qs", "cs"] {
-            let full = format!("{pre}:{a}");
-            let old = crate::raw::tag(&k.open, 0).filter(|_| k.open.starts_with('<')).and_then(|t| crate::raw::attr(t.attrs, &full).map(String::from));
-            if let Some(n) = old.and_then(|o| map.get(&o)) { k.open = with_attr(&k.open, &full, n) }
-        }
-    }
 }
 
 fn shove(n: &mut Node, by: [i64; 2]) {

@@ -111,7 +111,7 @@ impl View {
         let me = cx.entity();
         // 펼친 목록을 설명이 가리지 않게 한다.
         let calm = self.edit.dye.is_none() && self.edit.grid.is_none() && self.focus.is_focused(window);
-        let b = Bar { v: self, t: self.theme(), calm, cmds: if word { self.word_commands(&me) } else { self.look_commands(&me) } };
+        let b = Bar { v: self, t: self.theme(), calm, cmds: if word { self.word_commands(&me) } else { self.edit_commands(&me) } };
         let root = div().id("tools").flex().flex_none().items_center().gap(px(1.0)).h(px(38.0)).px(px(8.0)).bg(rgba(b.t.surface)).border_b_1().border_color(rgba(b.t.line)).overflow_x_scroll();
         Some(if word { self.word_bar(root, b, cx) } else { self.cell_bar(root, b, cx) })
     }
@@ -133,6 +133,7 @@ impl View {
             .child(b.tool("소수 자릿수 늘리기", "소수 자릿수 늘리기", b.word(false).text_size(px(12.0)).child("+.0").into_any_element()))
             .child(b.tool("소수 자릿수 줄이기", "소수 자릿수 줄이기", b.word(false).text_size(px(12.0)).child("−.0").into_any_element()))
             .child(b.bar())
+            .child(b.tool("그림 넣기", "그림 넣기", b.pic("photo")))
             .child(b.tool("서식 지우기", "서식 지우기", b.pic("rub")))
     }
     fn word_bar(&self, root: Stateful<Div>, b: Bar, cx: &mut Context<Self>) -> Stateful<Div> {

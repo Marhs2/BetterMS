@@ -366,13 +366,15 @@ fn tiles(ask: &Value, cut: bool) -> Res<([u32; 4], [u32; 4])> {
 }
 
 impl Book {
+    /// 시트의 차례는 그사이에 바뀔 수 있어 `key`로도 가리킨다.
+    fn find(&self, v: &Value) -> Res<usize> {
+        Ok(v["key"].as_str().map_or(Some(v["sheet"].as_u64().unwrap_or(0) as usize), |k| self.sheets.iter().position(|s| s.path == k)).ok_or("시트가 지워졌습니다.")?)
+    }
     /// 고친 칸을 넣고 되돌릴 준비를 한다. `cells`: [[행, 열, 글]…], `clear`: 비울 자리, `copy`: { sheet, at, to }
     pub fn edit(&mut self, ask: &Value) -> Res<Value> {
-        // 시트의 차례는 그사이에 바뀔 수 있어 `key`로도 가리킨다.
-        let find = |v: &Value| v["key"].as_str().map_or(Some(v["sheet"].as_u64().unwrap_or(0) as usize), |k| self.sheets.iter().position(|s| s.path == k)).ok_or("시트가 지워졌습니다.");
-        let i = find(ask)?;
+        let i = self.find(ask)?;
         let mut ask = ask.clone();
-        if ask["copy"].is_object() { ask["copy"]["sheet"] = json!(find(&ask["copy"])?) }
+        if ask["copy"].is_object() { ask["copy"]["sheet"] = json!(self.find(&ask["copy"])?) }
         let ask = &ask;
         let now = ask["now"].as_f64().unwrap_or(0.0);
         self.unsealed()?;
@@ -944,13 +946,14 @@ impl Book {
     /// 고친 것을 담은 새 파일의 바이트
     pub fn bytes(&self) -> Res<Vec<u8>> {
         self.unsealed()?;
-        let (mut new, mut drop) = (HashMap::new(), vec![]);
+        // 넣었다가 되돌린 그림은 빼고 저장한다.
+        let (mut new, mut drop) = if self.pkg.blobs.is_empty() { Default::default() } else { self.pkg.size.reset(); crate::parts::orphans(&self.pkg)? };
         if !self.pkg.parts.is_empty() {
             let main = self.pkg.main_part().ok_or(ODD)?;
             // 계산 차례를 적은 파트는 없으면 엑셀이 다시 만든다. 고친 수식과 어긋나면 파일이 손상되었다고 한다.
             if let Some(chain) = rel_of(&self.pkg.rels(&main), "calcChain") {
                 for (path, mark) in [(rels_path(&main), "/calcChain\""), ("[Content_Types].xml".into(), "calcChain.xml\"")] {
-                    let t = self.pkg.text(&path).ok_or(ODD)?;
+                    let t = new.remove(&path).or_else(|| self.pkg.text(&path)).ok_or(ODD)?;
                     let at = t.find(mark).ok_or(ODD)?;
                     let from = t[..at].rfind('<').ok_or(ODD)?;
                     new.insert(path, [&t[..from], &t[tag(&t, from).filter(|t| t.empty).ok_or(ODD)?.end..]].concat());

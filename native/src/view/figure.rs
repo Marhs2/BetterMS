@@ -3,8 +3,8 @@
 use super::edit::note;
 use super::slide::{shown, sized, stretch, KNOBS};
 use super::*;
-use gpui::{fill, point, CursorStyle};
-use serde_json::json;
+use gpui::{fill, point, CursorStyle, ExternalPaths, PathPromptOptions};
+use serde_json::{json, Value};
 
 const STILL: [f32; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 
@@ -86,16 +86,96 @@ impl View {
     /// 그림을 `was`에서 `to`로 옮기게 한다. 다시 읽을 때까지 테두리는 새 자리에 둔다.
     fn fig_send(&mut self, was: [f64; 4], to: [f64; 4], join: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some((s, i)) = self.sheet.clone().and_then(|s| { let i = self.fig(&s)?; Some((s, i)) }) else { self.edit.haul = None; return };
+        let f = &s.figs[i];
+        self.edit.haul = Some(Haul { from: [0.0; 2], scroll: [0.0; 2], knob: None, was: to, to, on: true });
+        self.fig_put(&s, was, to, json!({ "n": f.n, "id": f.id, "join": join }), window, cx);
+    }
+    /// 상자 `was`를 `to`에 놓게 한다. `ask`는 무엇을 놓을지다.
+    fn fig_put(&mut self, s: &Sheet, was: [f64; 4], to: [f64; 4], mut ask: Value, window: &mut Window, cx: &mut Context<Self>) {
         // 아직 적지 않은 열 너비와 행 높이가 있으면 자리가 어긋난다.
         self.flush(window, cx);
-        let ([x, y, w, h], f) = (to, &s.figs[i]);
+        let [x, y, w, h] = to;
         let col = |x: f64| { let c = s.cols.at(x, 1 << 14); (c, x - s.cols.pos(c)) };
         let (l, (c, dx), (c2, dx2)) = (s.lines.at(y, 1 << 20), col(x), col(x + w));
         let (r, dy) = (s.file(l), y - s.lines.pos(l));
         let (r2, dy2) = s.below(r, dy + h);
         let grown = |a: f64, b: f64| if a > 0.0 { b / a } else { 1.0 };
-        self.edit.haul = Some(Haul { from: [0.0; 2], scroll: [0.0; 2], knob: None, was: to, to, on: true });
-        self.put(json!({ "sheet": self.tab, "fig": { "n": f.n, "id": f.id, "at": [r, dy, c, dx], "to": [r2, dy2, c2, dx2], "pos": [x, y], "size": [w, h], "by": [x - was[0], y - was[1]], "scale": [grown(was[2], w), grown(was[3], h)], "join": join } }), None, false, window, cx);
+        for (k, v) in [("at", json!([r, dy, c, dx])), ("to", json!([r2, dy2, c2, dx2])), ("pos", json!([x, y])), ("size", json!([w, h])), ("by", json!([x - was[0], y - was[1]])), ("scale", json!([grown(was[2], w), grown(was[3], h)]))] { ask[k] = v }
+        self.put(json!({ "sheet": self.tab, "fig": ask }), None, false, window, cx);
+    }
+    /// 엔진이 새로 놓거나 차례를 바꾼 그림을 고른다. 다시 읽으면 보인다.
+    pub(super) fn fig_placed(&mut self, v: &Value) {
+        if let Some((n, id)) = serde_json::from_value(v["fig"].clone()).ok().filter(|_| v["sheet"] == self.tab) { self.edit.fig = Some((self.tab, n, id)) }
+    }
+    /// 새로 놓을 자리: 고른 그림에서 조금 비킨 곳, 없으면 고른 칸
+    fn fig_spot(&self, s: &Sheet) -> [f64; 2] {
+        if let Some((_, [x, y, ..])) = self.fig_at(s) { return [x + 16.0, y + 16.0] }
+        let n = self.norm();
+        [s.cols.pos(n[1]), s.lines.pos(n[0])]
+    }
+
+    // ── 넣기와 복사 ──
+
+    pub(super) fn ask_fig(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit(window, cx);
+        let ask = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some("넣기".into()) });
+        cx.spawn_in(window, async move |me, cx| if let Ok(Ok(Some(l))) = ask.await { let _ = me.update_in(cx, |s, w, cx| s.add_figs(&l, w, cx)); }).detach();
+    }
+    fn add_figs(&mut self, l: &[std::path::PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        let Some(s) = self.sheet.clone().filter(|_| self.can_edit()) else { return };
+        let (at, room) = (self.fig_spot(&s), self.room().map(|n| n / self.zoom * 0.8));
+        for (i, p) in l.iter().enumerate() {
+            let Some([w, h]) = super::slide::photo_size(p) else { return cx.emit(note("그림 파일을 읽지 못했습니다")) };
+            let k = (room[0] / w).min(room[1] / h).clamp(0.01, 1.0);
+            let to = [at[0] + i as f64 * 16.0, at[1] + i as f64 * 16.0, w * k, h * k];
+            self.fig_put(&s, to, to, json!({ "add": p.to_string_lossy() }), window, cx);
+        }
+    }
+    fn copy_fig(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some((s, i)) = self.sheet.clone().and_then(|s| { let i = self.fig(&s)?; Some((s, i)) }) else { return false };
+        let (Some(id), Some([l, t, r, b])) = (self.meta.as_ref().map(|m| m.id), s.place(i)) else { return false };
+        let f = &s.figs[i];
+        let mut ask = json!({ "id": id, "sheet": self.tab, "take": { "n": f.n, "id": f.id } });
+        if let Some(k) = self.meta.as_ref().and_then(|m| m.keys.get(self.tab)) { ask["key"] = json!(k) }
+        let mut body = match sheet::ask("/api/edit", ask).and_then(|b| serde_json::from_slice::<Value>(&b).map_err(|e| e.to_string())) { Ok(v) => v, Err(e) => { cx.emit(note(e)); return false } };
+        body["box"] = json!([l, t, r - l, b - t]);
+        let mark = format!("betterms-fig-{id}-{}-{}", self.edit.turn, f.id.as_deref().unwrap_or(""));
+        // shortcut: 이 문서 안에서만 붙는다. 다른 문서로 옮기려면 조각에 그림과 차트의 파일까지 담아야 한다.
+        cx.write_to_clipboard(ClipboardItem::new_string_with_metadata("그림".into(), mark.clone()));
+        self.edit.clip_at = Some(super::slide::Clip { mark, body, slide: 0, n: 0 });
+        true
+    }
+    fn cut_fig(&mut self, window: &mut Window, cx: &mut Context<Self>) { if self.can_edit() && self.copy_fig(cx) { self.fig_del(window, cx) } }
+    /// 클립보드의 그림을 붙인다. 칸에 넣을 글이면 거짓
+    pub(super) fn paste_fig(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let (Some(s), Some(c)) = (self.sheet.clone().filter(|s| s.csv.is_none()), cx.read_from_clipboard()) else { return false };
+        if let Some(k) = self.edit.clip_at.as_ref().filter(|k| c.metadata() == Some(&k.mark)) {
+            let Ok(was) = serde_json::from_value::<[f64; 4]>(k.body["box"].clone()) else { return false };
+            let ([x, y], clip) = (self.fig_spot(&s), k.body["clip"].clone());
+            self.fig_put(&s, was, [x, y, was[2], was[3]], json!({ "paste": clip }), window, cx);
+            return true;
+        }
+        // 표를 복사하면 글과 함께 그 모습의 그림도 담는 프로그램이 있다.
+        if c.text().is_some_and(|t| !t.is_empty()) { return false }
+        for e in c.entries() {
+            match e {
+                gpui::ClipboardEntry::Image(m) => {
+                    let p = std::env::temp_dir().join(format!("betterms-{}-{}", std::process::id(), m.id));
+                    if std::fs::write(&p, &m.bytes).is_err() { cx.emit(note("그림을 붙여 넣지 못했습니다")); return true }
+                    self.add_figs(std::slice::from_ref(&p), window, cx);
+                    // 엔진이 읽은 뒤에 지운다.
+                    self.later(cx, move |_, _, _| { let _ = std::fs::remove_file(&p); });
+                    return true;
+                }
+                gpui::ClipboardEntry::ExternalPaths(ExternalPaths(l)) => { self.add_figs(l, window, cx); return true }
+                _ => {}
+            }
+        }
+        false
+    }
+    fn fig_order(&mut self, to: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(s) = self.sheet.clone().filter(|_| self.can_edit()) else { return };
+        if let Some(f) = self.fig(&s).map(|i| &s.figs[i]) { self.put(json!({ "sheet": self.tab, "fig": { "n": f.n, "id": f.id, "order": to, "at": [f.at.0, 0, f.at.2, 0] } }), None, false, window, cx) }
     }
     fn fig_del(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(s) = self.sheet.clone().filter(|_| self.can_edit()) else { return };
@@ -117,8 +197,8 @@ impl View {
         let by = match k {
             "left" => [-step, 0.0], "right" => [step, 0.0], "up" => [0.0, -step], "down" => [0.0, step],
             "backspace" | "delete" => { self.fig_del(window, cx); cx.stop_propagation(); return true }
-            // 칸이 대신 복사되거나 잘리지 않게 한다.
-            "c" | "x" if ctrl(m) => { cx.emit(note("시트의 그림은 아직 복사할 수 없습니다")); cx.stop_propagation(); return true }
+            "c" if ctrl(m) => { self.copy_fig(cx); cx.stop_propagation(); return true }
+            "x" if ctrl(m) => { self.cut_fig(window, cx); cx.stop_propagation(); return true }
             _ => return false,
         };
         cx.stop_propagation();
@@ -127,7 +207,13 @@ impl View {
         self.fig_send(at, [(at[0] + by[0]).max(0.0), (at[1] + by[1]).max(0.0), at[2], at[3]], join, window, cx);
         true
     }
-    pub(super) fn fig_menu(&self, me: &Entity<View>) -> Vec<Cmd> { vec![Cmd::new("그림 지우기", "Delete", act(me, |s, w, cx| s.fig_del(w, cx)))] }
+    pub(super) fn fig_menu(&self, me: &Entity<View>) -> Vec<Cmd> {
+        vec![
+            Cmd::new("복사", "Ctrl+C", act(me, |s, _, cx| { s.copy_fig(cx); })), Cmd::new("잘라내기", "Ctrl+X", act(me, |s, w, cx| s.cut_fig(w, cx))), Cmd::new("붙여넣기", "Ctrl+V", act(me, |s, w, cx| s.paste(w, cx))), Cmd::line(),
+            Cmd::new("맨 앞으로", "", act(me, |s, w, cx| s.fig_order("front", w, cx))), Cmd::new("맨 뒤로", "", act(me, |s, w, cx| s.fig_order("back", w, cx))), Cmd::line(),
+            Cmd::new("그림 지우기", "Delete", act(me, |s, w, cx| s.fig_del(w, cx))),
+        ]
+    }
     pub(super) fn fig_cursor(&self, s: &Sheet, p: [f64; 2]) -> Option<CursorStyle> {
         if !self.can_edit() || self.editing() { return None }
         self.fig_knob(s, p).map(|k| stretch(STILL, k)).or_else(|| self.fig_under(s, p).map(|_| CursorStyle::OpenHand))
@@ -218,6 +304,29 @@ mod tests {
         let (v, cx) = cx.add_window_view(|w, cx| View::new(path, None, false, w, cx));
         cx.run_until_parked();
         v.update_in(cx, |v, w, cx| v.go_tab(tab, w, cx));
+        assert_eq!(boxes(&v, cx), left);
+        // 복사해 붙이면 조금 비켜 놓이고, 골라진 채로 맨 앞에 온다.
+        let twin = |p: [i32; 4], n: i32| p.map(|v| v + 16 * n);
+        let keys = |s: &str| if crate::cmd::MAC { s.replace("ctrl", "cmd") } else { s.into() };
+        drag(&v, [x + 120, y + 20], [0, 0], cx);
+        let one = v.read_with(cx, |v, _| { let s = v.sheet.as_ref().unwrap(); v.fig(s).unwrap() });
+        cx.simulate_keystrokes(&keys("ctrl-c ctrl-v"));
+        let more = boxes(&v, cx);
+        assert_eq!(more, [left.clone(), vec![twin(left[one], 1)]].concat());
+        v.update_in(cx, |v, w, cx| v.fig_order("back", w, cx));
+        assert_eq!(boxes(&v, cx), [vec![twin(left[one], 1)], left.clone()].concat());
+        cx.simulate_keystrokes(&keys("ctrl-x ctrl-v"));
+        let n = v.read_with(cx, |v, _| v.norm());
+        let spot = v.read_with(cx, |v, _| { let s = v.sheet.as_ref().unwrap(); [s.cols.pos(n[1]) as i32, s.lines.pos(n[0]) as i32] });
+        let now = boxes(&v, cx);
+        assert_eq!((now.len(), &now[..3], [now[3][0], now[3][1]]), (4, &left[..], spot));
+        // 그림 파일은 고른 칸에 놓인다.
+        cx.simulate_keystrokes("escape");
+        let png = dir.join("새 그림.png");
+        image::RgbaImage::from_pixel(120, 40, image::Rgba([200, 30, 30, 255])).save(&png).unwrap();
+        v.update_in(cx, |v, w, cx| v.add_figs(&[png], w, cx));
+        assert_eq!(boxes(&v, cx)[4], [spot[0], spot[1], spot[0] + 120, spot[1] + 40]);
+        cx.simulate_keystrokes(&keys("ctrl-z ctrl-z ctrl-z ctrl-z ctrl-z"));
         assert_eq!(boxes(&v, cx), left);
         // 빈 칸을 누르거나 글을 적으면 놓는다.
         drag(&v, [x + 120, y + 20], [0, 0], cx);

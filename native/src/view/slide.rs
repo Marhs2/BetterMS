@@ -15,13 +15,17 @@ pub(super) struct Picked { pub slide: usize, pub l: Vec<u32> }
 pub(super) struct Pull { from: [f64; 2], knob: Option<usize>, to: Vec<[f32; 4]>, lines: Vec<(usize, f32)>, on: bool }
 
 /// 복사한 도형: 클립보드에 적은 표시, 엔진이 준 조각, 베낀 슬라이드, 붙인 횟수
-pub(super) struct Clip { mark: String, body: Value, slide: usize, n: usize }
+pub(super) struct Clip { pub mark: String, pub body: Value, pub slide: usize, pub n: usize }
 
 /// 손잡이가 상자에서 놓이는 곳. 왼쪽 위부터 시계 방향이다.
 pub(super) const KNOBS: [[f32; 2]; 8] = [[0.0, 0.0], [0.5, 0.0], [1.0, 0.0], [1.0, 0.5], [1.0, 1.0], [0.5, 1.0], [0.0, 1.0], [0.0, 0.5]];
 const SHAPES: [(&str, &str); 7] = [("사각형", "rect"), ("둥근 사각형", "round"), ("타원", "ellipse"), ("삼각형", "triangle"), ("오른쪽 화살표", "right"), ("선", "line"), ("화살표 선", "arrow")];
 const WIDES: [f64; 6] = [0.5, 1.0, 1.5, 2.25, 3.0, 6.0];
 
+pub(super) fn photo_size(path: &std::path::Path) -> Option<[f64; 2]> {
+    let (w, h) = image::ImageReader::open(path).and_then(|r| r.with_guessed_format()).ok()?.into_dimensions().ok()?;
+    Some([w.max(1) as f64, h.max(1) as f64])
+}
 fn to([a, b, c, d, e, f]: [f32; 6], [x, y]: [f32; 2]) -> [f32; 2] { [a * x + c * y + e, b * x + d * y + f] }
 /// 쪽의 자리를 상자 안의 자리로
 fn back([a, b, c, d, e, f]: [f32; 6], [x, y]: [f32; 2]) -> [f32; 2] {
@@ -296,9 +300,8 @@ impl View {
         self.add_kind("table", [(c * 160.0).min(860.0), r * 40.0], ask, cx);
     }
     fn add_photo(&mut self, path: &std::path::Path, cx: &mut Context<Self>) -> bool {
-        let n = image::ImageReader::open(path).and_then(|r| r.with_guessed_format()).ok().and_then(|r| r.into_dimensions().ok());
-        let Some((w, h)) = n else { cx.emit(note("그림 파일을 읽지 못했습니다")); return false };
-        self.add_kind("pic", [w.max(1) as f32, h.max(1) as f32], json!({ "path": path.to_string_lossy() }), cx)
+        let Some([w, h]) = photo_size(path) else { cx.emit(note("그림 파일을 읽지 못했습니다")); return false };
+        self.add_kind("pic", [w as f32, h as f32], json!({ "path": path.to_string_lossy() }), cx)
     }
     pub(super) fn ask_photo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let ask = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some("넣기".into()) });
