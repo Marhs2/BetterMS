@@ -33,7 +33,7 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock, RwLockReadGuard};
 use std::time::UNIX_EPOCH;
 
 pub use old::modern;
-pub use xlsx::{cramped, tall};
+pub use xlsx::{cramped, tall, Item, Sink};
 
 /// 칸을 고칠 때 보일 글. 그대로 다시 넣으면 같은 값이 된다. `raw`는 시트가 준 글이고, `plain`이면 수식이나 수가 아니다.
 pub fn entry(raw: &str, plain: bool) -> Cow<'_, str> {
@@ -173,14 +173,28 @@ pub fn handle(path: &str, body: &[u8]) -> Reply {
 /// 암호를 물어야 하는 문서. 화면은 `locked`를 보고 암호 칸을 띄운다.
 const LOCKED: &str = "암호가 걸린 문서입니다.";
 
+/// 깊은 문서를 위한 넉넉한 스택에서 한다. 손상된 파일이 패닉을 내도 앱은 살아남는다.
+fn apart<T: Send>(f: impl FnOnce() -> Res<T> + Send) -> Res<T> {
+    std::thread::scope(|s| {
+        let t = std::thread::Builder::new().stack_size(64 << 20).spawn_scoped(s, f);
+        t.map_err(|e| e.to_string())?.join().map_err(|_| "문서를 해석하는 중 문제가 생겼습니다.".to_string())?
+    })
+}
+
+/// 시트의 칸을 `to`에 바로 넘기고 나머지(너비, 합친 칸 등)를 돌려준다. `/api/sheet`와 달리 칸을 JSON으로 옮겨 적지 않는다.
+/// `read`: CSV를 읽는 인코딩과 구분자. 비었으면 알아낸다.
+pub fn cells(id: u64, sheet: usize, read: &[String; 2], to: &mut (dyn Sink + Send)) -> Result<Value, String> {
+    let doc = store().docs.get(&(id as u32)).cloned().ok_or("이미 닫힌 문서입니다.")?;
+    apart(|| match &*doc {
+        Doc::Book(b) => self::read(b).each(sheet, to),
+        Doc::Table(t) => t.lock().unwrap_or_else(|e| e.into_inner()).each(Some(read[0].as_str()).filter(|e| !e.is_empty()), read[1].bytes().next(), to),
+        _ => Err("시트가 없는 문서입니다.".into()),
+    })
+}
+
 fn api(body: &[u8], f: impl FnOnce(Value) -> Res<String> + Send) -> Reply {
     let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
-    // 깊은 문서를 위한 넉넉한 스택. 손상된 파일이 패닉을 내도 앱은 살아남는다.
-    let out = std::thread::scope(|s| {
-        let t = std::thread::Builder::new().stack_size(64 << 20).spawn_scoped(s, || f(v));
-        t.map_err(|e| e.to_string())?.join().map_err(|_| "문서를 해석하는 중 문제가 생겼습니다.".to_string())?
-    });
-    reply("application/json; charset=utf-8", out.unwrap_or_else(|e| json!({ "locked": e == LOCKED || e == crypt::WRONG, "error": e }).to_string()))
+    reply("application/json; charset=utf-8", apart(|| f(v)).unwrap_or_else(|e| json!({ "locked": e == LOCKED || e == crypt::WRONG, "error": e }).to_string()))
 }
 
 /// 연 PDF의 지금 바이트와 새 객체에 쓸 번호. 화면이 저장할 것과 똑같은 것을 그리게 한다.

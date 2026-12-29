@@ -1,11 +1,9 @@
 //! 엔진이 준 시트(JSON)를 그리기 좋은 작은 모양으로 바꿔 담는다. 화면과 무관하다.
 
-use serde::de::{Deserializer, IgnoredAny, SeqAccess, Visitor};
 use serde::Deserialize;
 use serde_json::Value;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::fmt;
 use std::ops::Range;
 use std::sync::{Arc, RwLock};
 
@@ -318,31 +316,6 @@ pub struct View<'a> {
     pub rich: Option<&'a [(usize, Look)]>,
 }
 
-/// `[열, 스타일, 글, 종류, 숫자?, 원래 값?, CSS?, HTML?]`
-struct Item<'a>(u32, u32, Cow<'a, str>, u8, Option<f64>, Option<Cow<'a, str>>, Option<Cow<'a, str>>, Option<Cow<'a, str>>);
-
-impl<'de: 'a, 'a> Deserialize<'de> for Item<'a> {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        /// 따로 옮겨 담지 않고 읽는 글
-        #[derive(Deserialize)]
-        struct S<'a>(#[serde(borrow)] Cow<'a, str>);
-        struct V;
-        impl<'de> Visitor<'de> for V {
-            type Value = Item<'de>;
-            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result { f.write_str("칸") }
-            fn visit_seq<A: SeqAccess<'de>>(self, mut a: A) -> Result<Item<'de>, A::Error> {
-                let need = || serde::de::Error::custom("칸에 빠진 값이 있다");
-                let (c, s) = (a.next_element()?.ok_or_else(need)?, a.next_element()?.ok_or_else(need)?);
-                let (t, k): (S, _) = (a.next_element()?.ok_or_else(need)?, a.next_element()?.ok_or_else(need)?);
-                let (n, raw, css, html) = (a.next_element()?.flatten(), a.next_element::<Option<S>>()?.flatten(), a.next_element::<Option<S>>()?.flatten(), a.next_element::<Option<S>>()?.flatten());
-                while a.next_element::<IgnoredAny>()?.is_some() {}
-                Ok(Item(c, s, t.0, k, n, raw.map(|r| r.0), css.map(|c| c.0).filter(|c| !c.is_empty()), html.map(|h| h.0)))
-            }
-        }
-        d.deserialize_seq(V)
-    }
-}
-
 /// 엔진에 묻는다. 창이 있는 앱과 같은 문을 쓰므로 엔진은 고치지 않는다.
 pub fn ask(path: &str, body: Value) -> Result<Vec<u8>, String> {
     let r = betterms::handle(path, body.to_string().as_bytes());
@@ -388,6 +361,61 @@ pub struct Open(pub u64);
 impl Drop for Open {
     fn drop(&mut self) {
         if self.0 > 0 { let _ = ask("/api/close", serde_json::json!({ "id": self.0 })); }
+    }
+}
+
+/// 엔진이 넘기는 칸을 `Body`에 담는다.
+struct Fill<F> {
+    b: Body,
+    /// 문서의 스타일 수. 그 뒤의 `looks`는 조건부 서식의 것이다.
+    base: usize,
+    /// 문서의 스타일. 엔진이 시트를 읽은 뒤에 꺼내야 그 시트가 쓰는 것이 모두 있다.
+    looks: F,
+}
+
+impl<F: Fn() -> Vec<Look>> Fill<F> {
+    fn ready(&mut self) {
+        if self.base > 0 { return }
+        self.b.looks = (self.looks)();
+        if self.b.looks.is_empty() { self.b.looks.push(Look::default()) }
+        self.base = self.b.looks.len();
+    }
+    fn done(mut self) -> (Body, usize) {
+        self.ready();
+        let b = &mut self.b;
+        b.rows.push((u32::MAX, b.cells.len() as u32));
+        b.cells.shrink_to_fit();
+        b.text.shrink_to_fit();
+        (self.b, self.base)
+    }
+}
+
+impl<F: Fn() -> Vec<Look>> betterms::Sink for Fill<F> {
+    fn room(&mut self, cells: usize, text: usize) {
+        self.b.cells.reserve_exact(cells);
+        self.b.text.reserve_exact(text);
+    }
+    fn put(&mut self, v: betterms::Item) -> Result<(), String> {
+        self.ready();
+        let (base, b) = (self.base, &mut self.b);
+        let (i, st) = (b.cells.len() as u32, (v.s as usize).min(base - 1));
+        if b.rows.last().is_none_or(|l| l.0 != v.r) { b.rows.push((v.r, i)) }
+        // shortcut: 글이 4GB를 넘는 시트는 자리를 u32로 적을 수 없어 열지 않는다.
+        let at = u32::try_from(b.text.len()).map_err(|_| "시트의 글이 너무 많아 열 수 없습니다.")?;
+        b.text += v.text;
+        if let Some(r) = v.raw {
+            b.text.push('\0');
+            b.text += r;
+        }
+        b.cells.push(Cell { at, c: v.c as u16 & COL | if v.raw.is_some() { RAW } else { 0 } | if v.kind == 2 { MID } else { 0 }, s: st as u16, num: v.num.filter(|_| v.kind == 1).unwrap_or(f64::NAN) });
+        if let Some(l) = v.html.and_then(|h| spans(h, v.text, &b.looks[st])) { b.rich.push((i, l)) }
+        if !v.css.is_empty() {
+            let look = Look::over(&b.looks[st], v.css);
+            // 조건부 서식은 같은 모양이 이어지는 일이 많다.
+            if b.looks.len() == base || b.looks.last() != Some(&look) { b.looks.push(look) }
+            b.own.push((i, b.looks.len() as u32 - 1));
+        }
+        Ok(())
     }
 }
 
@@ -442,12 +470,10 @@ impl Body {
 impl Sheet {
     /// `read`: CSV를 읽는 인코딩과 구분자. 비었으면 엔진이 알아낸다.
     pub fn load(meta: &Meta, i: usize, read: &[String; 2]) -> Result<Sheet, String> {
-        // shortcut: 엔진이 만든 JSON을 통째로 받아 옮긴다. 읽는 동안의 메모리까지 줄이려면 엔진에 칸을 바로 넘기는 문이 있어야 한다.
-        let [enc, sep] = read.each_ref().map(|r| Some(r).filter(|r| !r.is_empty()));
-        let body = ask("/api/sheet", serde_json::json!({ "id": meta.id, "sheet": i, "enc": enc, "sep": sep }))?;
-        // 시트를 읽은 뒤에 꺼내야 그 시트가 쓰는 스타일이 모두 있다.
-        let (looks, fmts) = meta.styles.read().unwrap_or_else(|e| e.into_inner()).clone();
-        let mut s = Sheet::parse(&body, &looks)?;
+        let mut b = Fill { b: Body::default(), base: 0, looks: || meta.styles.read().unwrap_or_else(|e| e.into_inner()).0.clone() };
+        let head = betterms::cells(meta.id, i, read, &mut b)?;
+        let mut s = Sheet::build(&head, b.done());
+        let fmts = meta.styles.read().unwrap_or_else(|e| e.into_inner()).1.clone();
         (s.fmts, s.d1904) = (fmts, meta.d1904);
         s.notes = Arc::new(meta.notes.iter().filter(|n| n.0 == i).map(|n| ((n.1, n.2), n.3.clone())).collect());
         s.adopt();
@@ -455,10 +481,22 @@ impl Sheet {
         Ok(s)
     }
 
+    /// 엔진이 적는 JSON으로 만든 시트
+    #[cfg(test)]
     fn parse(body: &[u8], base: &[Look]) -> Result<Sheet, String> {
-        let bad = |e: serde_json::Error| e.to_string();
-        let mut parts = body.split(|b| *b == b'\n').filter(|l| !l.is_empty());
-        let v: Value = serde_json::from_slice(parts.next().ok_or("빈 시트입니다.")?).map_err(bad)?;
+        let mut parts = body.split(|b| *b == b'\n').filter(|l| !l.is_empty()).map(|p| serde_json::from_slice::<Value>(p).unwrap());
+        let head = parts.next().unwrap();
+        let mut b = Fill { b: Body::default(), base: 0, looks: || base.to_vec() };
+        for row in parts.flat_map(|p| p.as_array().unwrap().clone()) {
+            for c in row[1].as_array().unwrap() {
+                let n = |v: &Value| v.as_u64().unwrap() as u32;
+                betterms::Sink::put(&mut b, betterms::Item { r: n(&row[0]), c: n(&c[0]), s: n(&c[1]), text: c[2].as_str().unwrap(), kind: n(&c[3]) as u8, num: c[4].as_f64(), raw: c[5].as_str(), css: c[6].as_str().unwrap_or(""), html: c[7].as_str() })?;
+            }
+        }
+        Ok(Sheet::build(&head, b.done()))
+    }
+
+    fn build(v: &Value, (mut b, base): (Body, usize)) -> Sheet {
         let n = |v: &Value| v.as_f64().unwrap_or(0.0);
         let list = |k: &str| v[k].as_array().map_or(&[][..], |a| a);
         let four = |m: &Value| [0, 1, 2, 3].map(|i| n(&m[i]) as u32);
@@ -471,49 +509,26 @@ impl Sheet {
         let own: BTreeSet<u32> = list("own").iter().map(|r| n(r) as u32).collect();
         let deep: BTreeSet<(u32, u32)> = list("merges").iter().map(four).filter(|m| m[2] > m[0]).map(|m| (m[0], m[1])).collect();
         let cols = Axis::new(n(&v["defW"]), list("cols").iter().flat_map(|c| (n(&c[0]) as u32..=n(&c[1]) as u32).map(|i| (i, n(&c[2])))).collect());
-        let mut b = Body { looks: base.to_vec(), ..Body::default() };
-        if b.looks.is_empty() { b.looks.push(Look::default()) }
-        for p in parts {
-            for (r, row) in serde_json::from_slice::<Vec<(u32, Vec<Item>)>>(p).map_err(bad)? {
-                b.rows.push((r, b.cells.len() as u32));
-                let (mut tall, mut big) = (0.0f64, 0.0f64);
-                for Item(c, st, text, kind, num, raw, css, html) in row {
-                    let (i, st) = (b.cells.len() as u32, (st as usize).min(base.len().saturating_sub(1)));
-                    // shortcut: 글이 4GB를 넘는 시트는 자리를 u32로 적을 수 없어 열지 않는다.
-                    let at = u32::try_from(b.text.len()).map_err(|_| "시트의 글이 너무 많아 열 수 없습니다.")?;
-                    b.text += &text;
-                    if let Some(r) = &raw {
-                        b.text.push('\0');
-                        b.text += r;
-                    }
-                    if !text.is_empty() && !deep.contains(&(r, c)) { tall = tall.max(b.height(cols.size(c), st, &text)); big = big.max(b.looks[st].size as f64) }
-                    b.cells.push(Cell { at, c: c as u16 & COL | if raw.is_some() { RAW } else { 0 } | if kind == 2 { MID } else { 0 }, s: st as u16, num: num.filter(|_| kind == 1).unwrap_or(f64::NAN) });
-                    if let Some(l) = html.and_then(|h| spans(&h, &text, &b.looks[st])) { b.rich.push((i, l)) }
-                    if let Some(css) = css {
-                        let look = Look::over(&b.looks[st], &css);
-                        // 조건부 서식은 같은 모양이 이어지는 일이 많다.
-                        let k = if b.looks.len() > base.len() && b.looks.last() == Some(&look) { b.looks.len() - 1 } else { b.looks.push(look); b.looks.len() - 1 };
-                        b.own.push((i, k as u32));
-                    }
-                }
-                // 높이가 적혀 있지 않은 행은 글에 맞춘다. 적혀 있어도 사람이 정한 것이 아니면 글자가 잘리지 않게 한다.
-                match heights[..fixed].binary_search_by_key(&r, |h| h.0) {
-                    Err(_) if tall > high => heights.push((r, tall)),
-                    Ok(i) if heights[i].1 > 0.0 && !own.contains(&r) && betterms::cramped(big, heights[i].1) => heights[i].1 = betterms::tall(big, None, ""),
-                    _ => {}
-                }
+        for w in b.rows.windows(2) {
+            let r = w[0].0;
+            let (mut tall, mut big) = (0.0f64, 0.0f64);
+            for v in (w[0].1..w[1].1).map(|i| b.view(i as usize)).filter(|v| !v.text.is_empty()) {
+                if !deep.contains(&(r, v.c)) { tall = tall.max(b.height(cols.size(v.c), v.st, v.text)); big = big.max(b.looks[v.st].size as f64) }
+            }
+            // 높이가 적혀 있지 않은 행은 글에 맞춘다. 적혀 있어도 사람이 정한 것이 아니면 글자가 잘리지 않게 한다.
+            match heights[..fixed].binary_search_by_key(&r, |h| h.0) {
+                Err(_) if tall > high => heights.push((r, tall)),
+                Ok(i) if heights[i].1 > 0.0 && !own.contains(&r) && betterms::cramped(big, heights[i].1) => heights[i].1 = betterms::tall(big, None, ""),
+                _ => {}
             }
         }
-        b.rows.push((u32::MAX, b.cells.len() as u32));
         let csv = v["csv"]["enc"].as_str().map(|e| [e.to_string(), v["csv"]["sep"].as_str().unwrap_or("").into()]);
         let mut fixed = [n(&v["freeze"][0]) as u32, n(&v["freeze"][1]) as u32];
         // CSV의 첫 줄이 머리글처럼 생겼으면 굵게 하고 고정한다.
         if csv.is_some() && used[0] > 0 && b.titled(used[1]) {
             fixed = [1, 0];
-            for c in b.row_at(0) { b.cells[c].s = 1.min(base.len().saturating_sub(1)) as u16 }
+            for c in b.row_at(0) { b.cells[c].s = 1.min(base - 1) as u16 }
         }
-        b.cells.shrink_to_fit();
-        b.text.shrink_to_fit();
         let mut joined: Vec<[u32; 4]> = list("merges").iter().map(four).collect();
         joined.sort_unstable();
         let span = joined.iter().map(|m| m[2] - m[0]).max().unwrap_or(0);
@@ -527,7 +542,7 @@ impl Sheet {
             links: Arc::new(links), notes: Default::default(), picks: Arc::new(list("picks").iter().map(four).collect()), pivots: Arc::new(list("pivots").iter().map(four).collect()), csv, filed: list("tables").iter().map(|t| t["rules"].clone()).collect(), figs: Arc::new(list("drawings").iter().filter_map(|d| Fig::deserialize(d).ok()).collect()), art: None, drawn: 0, fig_rows: vec![], fmts: Default::default(), d1904: false, cols,
         };
         s.arrange();
-        Ok(s)
+        s
     }
 
     /// 그림과 차트, 돌린 글을 그릴 수 있게 놓는다.

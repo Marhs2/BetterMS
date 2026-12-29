@@ -1,5 +1,6 @@
 //! OOXML 공통 기반: ZIP 패키지, XML 트리, 관계(rels), 테마, 색상.
 
+use compact_str::CompactString;
 use quick_xml::events::{BytesStart, Event};
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -50,8 +51,9 @@ impl Size {
 /// 네임스페이스 접두사를 뗀 XML 요소. `r:id` 같은 관계 속성만 `r:`를 유지한다.
 #[derive(Clone, Debug, Default)]
 pub struct El {
-    pub name: String,
-    pub attrs: Vec<(String, String)>,
+    /// 이름과 속성은 거의 다 짧아 따로 할당하지 않는 글로 둔다.
+    pub name: CompactString,
+    pub attrs: Vec<(CompactString, CompactString)>,
     pub text: String,
     pub kids: Vec<El>,
 }
@@ -60,7 +62,7 @@ impl El {
     pub fn new(name: &str, attrs: &[(&str, &str)], kids: Vec<El>) -> El {
         El {
             name: name.into(),
-            attrs: attrs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            attrs: attrs.iter().map(|(k, v)| ((*k).into(), (*v).into())).collect(),
             text: String::new(),
             kids,
         }
@@ -177,20 +179,20 @@ pub fn parse_each(xml: &str, each: &str, mut f: impl FnMut(El)) -> Res<El> {
 }
 
 fn open_el(s: &BytesStart, rel_prefix: &mut String) -> El {
-    let name = s.local_name().as_ref().to_string();
+    let name = s.local_name().as_ref().into();
     let mut attrs = Vec::new();
     for a in s.attributes().with_checks(false).flatten().take(MAX_NODES) {
-        let key = a.key.as_ref().to_string();
-        let val = quick_xml::escape::unescape(&a.value).map_or_else(|_| a.value.to_string(), |c| c.into_owned());
+        let key = a.key.as_ref();
+        let val = CompactString::from(quick_xml::escape::unescape(&a.value).unwrap_or_else(|_| (&*a.value).into()));
         match key.split_once(':') {
             Some(("xmlns", p)) => {
                 if val.ends_with("officeDocument/relationships") {
                     *rel_prefix = p.into();
                 }
             }
-            Some((p, k)) if p == rel_prefix => attrs.push((format!("r:{k}"), val)),
+            Some((p, k)) if p == rel_prefix => attrs.push((compact_str::format_compact!("r:{k}"), val)),
             Some((_, k)) => attrs.push((k.into(), val)),
-            None => attrs.push((key, val)),
+            None => attrs.push((key.into(), val)),
         }
     }
     El { name, attrs, ..El::default() }
@@ -617,7 +619,7 @@ impl Theme {
         let Some(els) = x.c("themeElements") else { return t };
         for c in els.c("clrScheme").iter().flat_map(|c| &c.kids) {
             if let Some(v) = t.color_in(c, None) {
-                t.colors.insert(c.name.clone(), v);
+                t.colors.insert(c.name.to_string(), v);
             }
         }
         let pair = |n: &str| {
@@ -636,7 +638,7 @@ impl Theme {
     pub fn with_map(&self, map: Option<&El>) -> Theme {
         let mut t = self.clone();
         for (k, v) in map.iter().flat_map(|m| &m.attrs) {
-            t.map.insert(k.clone(), v.clone());
+            t.map.insert(k.to_string(), v.to_string());
         }
         t
     }

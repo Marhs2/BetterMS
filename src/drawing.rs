@@ -1,6 +1,7 @@
 //! DrawingML 렌더러: 도형·그림·표·텍스트 상자를 HTML/SVG로 바꾼다.
 //! PowerPoint 슬라이드, Excel 그리기, Word 글상자, SmartArt가 모두 이 코드를 쓴다.
 
+use compact_str::CompactString;
 use crate::chart;
 use crate::docx::{math, SEAT};
 use crate::ooxml::*;
@@ -656,8 +657,8 @@ struct Geometry {
 }
 
 /// ECMA-376 표준의 프리셋 도형 정의 전체.
-fn presets() -> &'static HashMap<String, El> {
-    static P: OnceLock<HashMap<String, El>> = OnceLock::new();
+fn presets() -> &'static HashMap<CompactString, El> {
+    static P: OnceLock<HashMap<CompactString, El>> = OnceLock::new();
     P.get_or_init(|| {
         let x = parse_xml(include_str!("../assets/shapes.xml")).expect("shapes.xml");
         x.kids.into_iter().map(|k| (k.name.clone(), k)).collect()

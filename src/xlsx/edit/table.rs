@@ -288,11 +288,14 @@ impl Table {
         Table { path, seen: None, grid: None, lost: false }
     }
     pub fn sheet(&mut self, enc: Option<&str>, sep: Option<u8>) -> Res<String> {
+        json(|j| self.each(enc, sep, j))
+    }
+    pub fn each(&mut self, enc: Option<&str>, sep: Option<u8>, to: &mut dyn Sink) -> Res<Value> {
         if let Some(g) = &self.grid {
-            return Ok(csv_json(&g.body(), g.enc.name(), g.sep));
+            return csv_rows(&g.body(), g.enc.name(), g.sep, to);
         }
         self.seen = crate::stamp(&self.path);
-        Ok(csv(&std::fs::read(&self.path).map_err(crate::why)?, enc, sep))
+        csv(&std::fs::read(&self.path).map_err(crate::why)?, enc, sep, to)
     }
     /// `csv`: [인코딩, 구분자]. 화면에 보인 것과 같게 읽는다.
     pub fn edit(&mut self, ask: &Value) -> Res<Value> {
@@ -361,7 +364,7 @@ mod tests {
             let mut g = read(t.as_bytes());
             assert_eq!(String::from_utf8(out(&g)).unwrap(), t);
             // 화면에 보이는 줄과 칸이 원래 읽던 것과 같다.
-            assert_eq!(csv_json(&g.body(), g.enc.name(), g.sep), csv(t.as_bytes(), None, None), "{t:?}");
+            assert_eq!(json(|j| csv_rows(&g.body(), g.enc.name(), g.sep, j)), json(|j| csv(t.as_bytes(), None, None, j)), "{t:?}");
             cell(&mut g, 2, 3, "끝");
             g.edit(&json!({ "lines": { "axis": 1, "runs": [[1, 2]] } })).unwrap();
             g.edit(&json!({ "lines": { "axis": 0, "runs": [[0, 1]], "del": true } })).unwrap();
