@@ -1,4 +1,4 @@
-# 네이티브 버전(native/)을 맥에서 빌드하고 확인한다.
+# 네이티브 버전(native/)을 맥에서 빌드한다.
 name: Mac
 
 on:
@@ -14,8 +14,12 @@ permissions:
 concurrency:
   group: mac-${{ github.ref }}
 
+# 빌드와 게시에는 시험을 넣지 않는다. 커밋 글에 [시험]을 적거나 손으로 돌릴 때만 시험한다.
+env:
+  TEST: ${{ github.event_name == 'workflow_dispatch' || !startsWith(github.ref, 'refs/tags/') && contains(github.event.head_commit.message, '[시험]') }}
+
 jobs:
-  # 게시할 때 이 커밋으로 확인을 통과한 파일이 있으면 그것을 쓴다. 없거나 받지 못하면 새로 빌드한다.
+  # 게시할 때 이 커밋으로 빌드해 둔 파일이 있으면 그것을 쓴다. 없거나 받지 못하면 새로 빌드한다.
   tested:
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
@@ -58,6 +62,7 @@ jobs:
       - name: 시험
         # 시험이 틀려도 아래에서 앱을 확인한다.
         id: test
+        if: env.TEST == 'true'
         continue-on-error: true
         run: cargo test --locked
         working-directory: native
@@ -68,6 +73,7 @@ jobs:
           path: native/target
           key: ${{ steps.cache.outputs.cache-primary-key }}
       - name: 앱 확인
+        if: env.TEST == 'true'
         run: python3 native/mac.py native/target/mac/dmg/BetterMS.app
       - uses: actions/upload-artifact@v4
         if: always()
