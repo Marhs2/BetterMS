@@ -20,10 +20,9 @@ jobs:
           $ErrorActionPreference = 'Stop'
           gh run download 52454160033 -n Papertab-windows -D got
           Get-ChildItem got -Recurse -File | % { "LOOK 파일 $($_.Name) $([math]::Round($_.Length/1MB,1))MB" }
-          Expand-Archive (Get-ChildItem got -Recurse -Filter Papertab*portable.zip)[0].FullName app
           choco install libreoffice-fresh -y --no-progress | Select-Object -Last 3
           pip install -q psutil pillow pypdf
-          python .github/probe/race.py (Get-ChildItem app -Recurse -Filter Papertab.exe)[0].FullName
+          python .github/probe/race.py (Get-ChildItem got -Recurse -Filter Papertab.exe)[0].FullName
       - uses: actions/upload-artifact@v4
         if: always()
         with:
