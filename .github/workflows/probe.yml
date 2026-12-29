@@ -9,22 +9,6 @@ permissions:
 env:
   GH_TOKEN: ${{ github.token }}
 jobs:
-  mac:
-    runs-on: macos-15
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - run: |
-          gh release download native-v0.4.5 -p '*_mac.dmg' -D old
-          hdiutil attach -quiet -nobrowse -readonly -mountpoint "$PWD/at" old/*.dmg; ditto at/BetterMS.app /Applications/BetterMS.app; hdiutil detach -quiet at
-          # 진짜 앱 대신 넣을 빈 프로그램. mac.sh는 그대로 돌린다.
-          mkdir -p bin; printf '%s\n' '#!/bin/bash' 't=$(rustc -vV | sed -n "s/^host: //p"); mkdir -p target/$t/release; cp /usr/bin/true target/$t/release/Papertab' > bin/cargo; chmod +x bin/cargo
-          cp .github/probe/mac.sh native/mac.sh; sed -i '' '1,/^version = /s/^version = .*/version = "0.4.6"/' native/Cargo.toml
-          PATH="$PWD/bin:$PATH" bash native/mac.sh
-          cd .github/probe/mac; OUT="$GITHUB_WORKSPACE/native/target/mac" cargo test -- --nocapture --test-threads=1
-          codesign --verify --strict /Applications/Papertab.app && echo "LOOK 서명 맞음"
-          /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f /Applications/Papertab.app
-          echo "LOOK 실행 파일 $(ls /Applications/Papertab.app/Contents/MacOS) 보이는 이름 $(mdls -raw -name kMDItemDisplayName /Applications/Papertab.app)"
   win:
     runs-on: windows-latest
     timeout-minutes: 15
@@ -40,7 +24,7 @@ jobs:
           Copy-Item C:\Windows\System32\cmd.exe native/target/release/Papertab.exe
           $nsis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
           if (-not (Test-Path $nsis)) { choco install nsis -y --no-progress | Out-Null }
-          & $nsis -V2 -INPUTCHARSET UTF8 -DVERSION=0.4.6 native/installer.nsi
+          & $nsis -V2 -INPUTCHARSET UTF8 "-DVERSION=0.4.6" native/installer.nsi
           $new = (Get-Item native/target/release/Papertab_0.4.6_x64-setup.exe).FullName
           $menu = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs"; $desk = [Environment]::GetFolderPath('Desktop'); $pin = "$env:APPDATA\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar"
           New-Item -ItemType Directory -Force $pin | Out-Null
