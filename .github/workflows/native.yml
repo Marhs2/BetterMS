@@ -155,22 +155,6 @@ jobs:
           grep -qx "version = \"$v\"" native/Cargo.toml
           zip=Papertab_${v}_x64-portable.zip
           zip -j "$zip" "$(find out -name Papertab.exe)" THIRD_PARTY.md
-          # 비밀 키가 있으면 서명을 붙인다. 앱은 서명이 맞는 것만 스스로 설치한다. 서명이 앱에 넣은 공개 키와 맞지 않으면 올리지 않는다.
-          sign() {
-            [ -n "$UPDATE_KEY" ] || { echo "::warning::UPDATE_KEY가 없어 자동 업데이트에 쓸 서명을 만들지 않습니다."; return 0; }
-            (umask 077; printf '%s\n' "$UPDATE_KEY" > "$RUNNER_TEMP/key.pem")
-            (cd "$(dirname "$1")"; sha256sum "$(basename "$1")") > "$RUNNER_TEMP/line"
-            openssl dgst -sha256 -sign "$RUNNER_TEMP/key.pem" -out "$1.sig" "$RUNNER_TEMP/line"
-            openssl dgst -sha256 -verify native/update.pem -signature "$1.sig" "$RUNNER_TEMP/line"
-            rm "$RUNNER_TEMP/key.pem"
-            gh release upload "$GITHUB_REF_NAME" "$1.sig" --clobber
-          }
           setup=$(find out -name "Papertab_${v}_x64-setup.exe")
-          sign "$setup"
+          bash .github/sign.sh "$setup"
           gh release upload "$GITHUB_REF_NAME" "$zip" "$setup" --clobber
-          # 0.4.5까지의 앱은 옛 이름으로만 새 버전을 찾는다. 이 버전만 옛 이름으로도 올려, 옛 앱이 이것을 거쳐 오게 한다.
-          if [ "$v" = 0.4.6 ]; then
-            cp "$setup" "BetterMS-native_${v}_x64-setup.exe"; cp "$zip" "BetterMS-native_${v}_x64-portable.zip"
-            sign "BetterMS-native_${v}_x64-setup.exe"
-            gh release upload "$GITHUB_REF_NAME" "BetterMS-native_${v}_x64-setup.exe" "BetterMS-native_${v}_x64-portable.zip" --clobber
-          fi
