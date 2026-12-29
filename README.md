@@ -1,18 +1,29 @@
 # Papertab
 
-Word, Excel, PowerPoint, 한글, PDF를 한 창에서 탭으로 열고 고치는 Windows·Mac 프로그램입니다. Office나 한글이 없어도 됩니다. 0.4.4까지의 이름은 BetterMS였습니다.
+Word, Excel, PowerPoint, 한글, PDF를 한 창에서 탭으로 열고 고치는 Windows·Mac 프로그램입니다. Office나 한글이 없어도 됩니다.
+
+![Papertab에서 엑셀 파일을 연 화면. 위에 Word, 한글, PowerPoint, PDF 문서가 탭으로 함께 열려 있다](assets/readme/excel.webp)
+
+| PowerPoint | 한글과 PDF 나란히 보기 |
+|---|---|
+| ![슬라이드 목록과 편집 도구가 있는 PowerPoint 화면](assets/readme/powerpoint.webp) | ![왼쪽에 한글 공문, 오른쪽에 PDF 보고서를 놓은 화면](assets/readme/split.webp) |
 
 ## 설치
 
-[Releases](https://github.com/Marhs2/Papertab/releases)에서 이름이 `Papertab`으로 시작하는 최신 파일을 받습니다.
+[Releases](https://github.com/Marhs2/Papertab/releases)에서 맨 위 버전의 파일을 받습니다.
 
-- Windows `x64-setup.exe`: 설치해서 쓰기
-- Windows `x64-portable.zip`: 압축을 풀고 `Papertab.exe` 실행
-- Mac `mac.dmg`: 열어서 응용 프로그램 폴더로 옮기기 (Apple Silicon, M1 이상)
+| 컴퓨터 | 파일 | 방법 |
+|---|---|---|
+| Windows 10·11 (64비트) | `Papertab_버전_x64-setup.exe` | 실행해서 설치 |
+| Windows, 설치 없이 | `Papertab_버전_x64-portable.zip` | 압축을 풀고 `Papertab.exe` 실행 |
+| Mac (M1 이상) | `Papertab_버전_mac.dmg` | 열어서 응용 프로그램 폴더로 옮기기 |
 
-새 버전은 켤 때 찾아 받아 두고, 앱을 끌 때 바꿉니다. 설정에서 끌 수 있습니다. `portable.zip`은 받는 곳만 알려 줍니다. 버전마다 달라진 것은 [변경 로그](CHANGELOG.md)에 있습니다.
+처음 열 때 막히면 이렇게 합니다.
 
-Mac에서 처음 열 때 막히면 시스템 설정 → 개인정보 보호 및 보안에서 "그래도 열기"를 누릅니다.
+- Mac: 시스템 설정 → 개인정보 보호 및 보안 → "그래도 열기"
+- Windows: "추가 정보" → "실행"
+
+예전 이름은 BetterMS입니다. 전에 설치한 앱은 자동 업데이트로 이어집니다. 버전마다 달라진 것은 [변경 로그](CHANGELOG.md)에 있습니다.
 
 ## 고칠 수 있는 것
 
@@ -31,7 +42,7 @@ PDF를 빼면 모두 새 문서를 만들고 찾아 바꿀 수 있습니다.
 
 ## 그 밖의 기능
 
-- **자동 업데이트**: 새 버전을 받아 서명을 확인하고, 앱을 끌 때 바꿉니다.
+- **자동 업데이트**: 새 버전을 받아 서명을 확인하고, 앱을 끌 때 바꿉니다. 설정에서 끌 수 있고, `portable.zip`은 받는 곳만 알려 줍니다.
 - **자동 복구**: 저장하지 않은 내용은 프로그램이 갑자기 꺼져도 다시 열 때 되살립니다.
 - **나란히 보기**: 문서 두 개를 한 창에 놓고 봅니다.
 - **발표**: 발표자 보기와 노트, 슬라이드 속 영상과 소리 재생
