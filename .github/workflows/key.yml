@@ -4,7 +4,7 @@ name: Update key
 
 on:
   push:
-    branches: [native]
+    branches: [main]
     paths: ["native/update.pem", ".github/workflows/key.yml"]
   workflow_dispatch:
 

@@ -1,10 +1,9 @@
 name: Windows
 
 on:
+  # 보기 전용인 이전 앱이다. 게시할 때와 손으로 돌릴 때만 빌드한다.
   push:
-    branches: ["**"]
     tags: ["v*"]
-    paths-ignore: ["**.md", ".github/**"]
   workflow_dispatch:
 
 permissions:
@@ -38,8 +37,6 @@ jobs:
           NODE_PATH="$RUNNER_TEMP/node_modules" node tests/ui/run.js
 
   build:
-    # native 브랜치는 이 앱을 내지 않는다. 같이 쓰는 엔진은 위의 test로 본다.
-    if: github.ref != 'refs/heads/native'
     runs-on: windows-latest
     timeout-minutes: 40
     steps:

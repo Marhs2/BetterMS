@@ -2,6 +2,13 @@
 
 버전마다 달라진 것을 새 버전부터 적습니다. 형식은 [Keep a Changelog](https://keepachangelog.com/ko/1.1.0/)를 따릅니다.
 
+## [0.4.6] - 2026-12-29
+
+### 변경
+- 받는 파일, 앱 파일, Windows 설치 폴더의 이름도 Papertab으로 바뀌었습니다. 전에 설치한 앱은 자동 업데이트로 그대로 이어지고, 바탕 화면과 작업 표시줄의 바로 가기도 새 파일을 엽니다.
+- Mac: 자동 업데이트로 받은 앱은 한 번 켰다 끄면 파일 이름이 `BetterMS.app`에서 `Papertab.app`으로 바뀝니다.
+- 전에 설치한 앱이 찾을 수 있게 이 버전만 옛 이름(`BetterMS-native`)의 파일도 함께 올립니다. 내용은 같습니다.
+
 ## [0.4.5] - 2026-12-29
 
 ### 변경
@@ -94,7 +101,7 @@ WebView2 없이 도는 네이티브 버전의 첫 시험판입니다. 보기만 
 
 ## 이전 Windows 버전 (WebView2)
 
-`main` 브랜치에 있는 보기 전용 버전입니다. 버전 번호를 따로 셉니다.
+보기 전용 버전입니다. 버전 번호를 따로 셉니다.
 
 ### [v0.2.0] - 2026-12-25
 
@@ -106,13 +113,14 @@ WebView2 없이 도는 네이티브 버전의 첫 시험판입니다. 보기만 
 
 - 추가: Word, Excel, PowerPoint, PDF를 한 창에서 탭으로 보기
 
-[0.4.5]: https://github.com/marhs2/betterms/compare/native-v0.4.4...native-v0.4.5
-[0.4.4]: https://github.com/marhs2/betterms/compare/native-v0.4.3...native-v0.4.4
-[0.4.3]: https://github.com/marhs2/betterms/compare/native-v0.4.2...native-v0.4.3
-[0.4.2]: https://github.com/marhs2/betterms/compare/native-v0.4.0...native-v0.4.2
-[0.4.0]: https://github.com/marhs2/betterms/compare/native-v0.3.0...native-v0.4.0
-[0.3.0]: https://github.com/marhs2/betterms/compare/native-v0.2.0...native-v0.3.0
-[0.2.0]: https://github.com/marhs2/betterms/compare/native-v0.1.0...native-v0.2.0
-[0.1.0]: https://github.com/marhs2/betterms/releases/tag/native-v0.1.0
-[v0.2.0]: https://github.com/marhs2/betterms/compare/v0.1.0...v0.2.0
-[v0.1.0]: https://github.com/marhs2/betterms/releases/tag/v0.1.0
+[0.4.6]: https://github.com/Marhs2/Papertab/compare/native-v0.4.5...native-v0.4.6
+[0.4.5]: https://github.com/Marhs2/Papertab/compare/native-v0.4.4...native-v0.4.5
+[0.4.4]: https://github.com/Marhs2/Papertab/compare/native-v0.4.3...native-v0.4.4
+[0.4.3]: https://github.com/Marhs2/Papertab/compare/native-v0.4.2...native-v0.4.3
+[0.4.2]: https://github.com/Marhs2/Papertab/compare/native-v0.4.0...native-v0.4.2
+[0.4.0]: https://github.com/Marhs2/Papertab/compare/native-v0.3.0...native-v0.4.0
+[0.3.0]: https://github.com/Marhs2/Papertab/compare/native-v0.2.0...native-v0.3.0
+[0.2.0]: https://github.com/Marhs2/Papertab/compare/native-v0.1.0...native-v0.2.0
+[0.1.0]: https://github.com/Marhs2/Papertab/releases/tag/native-v0.1.0
+[v0.2.0]: https://github.com/Marhs2/Papertab/compare/v0.1.0...v0.2.0
+[v0.1.0]: https://github.com/Marhs2/Papertab/releases/tag/v0.1.0

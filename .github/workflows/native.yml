@@ -4,7 +4,7 @@ name: Native prototype
 
 on:
   push:
-    branches: ["**"]
+    branches: [main]
     tags: ["native-v*"]
     paths: ["native/**", "!native/mac.*", "!native/src/print/mac.rs"]
   workflow_dispatch:
@@ -38,12 +38,12 @@ jobs:
       - uses: actions/checkout@v4
       - id: get
         continue-on-error: true
-        run: .github/tested.sh native.yml BetterMS-native
+        run: .github/tested.sh native.yml Papertab-windows
       - id: up
         if: steps.get.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
-          name: BetterMS-native
+          name: Papertab-windows
           path: out
           if-no-files-found: error
 
@@ -78,7 +78,7 @@ jobs:
           if (-not (Get-Printer -Name "Microsoft Print to PDF" -ErrorAction SilentlyContinue)) { Enable-WindowsOptionalFeature -Online -FeatureName Printing-PrintToPDFServices-Features -All -NoRestart | Out-Null }
           Get-Printer | Format-Table Name, DriverName, PortName
           (New-Object -ComObject WScript.Network).SetDefaultPrinter("Microsoft Print to PDF")
-          python native/print.py native/target/release/betterms-native.exe
+          python native/print.py native/target/release/Papertab.exe
       - name: 영상과 소리, 복사 확인
         if: env.TEST == 'true'
         shell: pwsh
@@ -87,7 +87,7 @@ jobs:
           Install-WindowsFeature Server-Media-Foundation | Format-Table Success, RestartNeeded, ExitCode
           Get-Item C:\Windows\System32\mfplat.dll, C:\Windows\System32\mfmediaengine.dll, C:\Windows\System32\msmpeg2vdec.dll, C:\Windows\System32\wmvdecod.dll -ErrorAction SilentlyContinue | Format-Table Name, Length
           Set-Service AudioSrv -StartupType Manual; Start-Service AudioSrv
-          python native/play.py native/target/release/betterms-native.exe
+          python native/play.py native/target/release/Papertab.exe
       - name: 설치 프로그램 만들기
         shell: pwsh
         run: |
@@ -98,14 +98,14 @@ jobs:
       - name: 설치와 제거 확인
         if: env.TEST == 'true'
         shell: pwsh
-        run: python native/setup.py (Get-Item native/target/release/BetterMS-native_*_x64-setup.exe).FullName
+        run: python native/setup.py (Get-Item native/target/release/Papertab_*_x64-setup.exe).FullName
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: BetterMS-native
+          name: Papertab-windows
           path: |
-            native/target/release/betterms-native.exe
-            native/target/release/BetterMS-native_*_x64-setup.exe
+            native/target/release/Papertab.exe
+            native/target/release/Papertab_*_x64-setup.exe
             shots/*
 
   # 예전 앱과 견주기. 커밋 글에 [비교]를 적었을 때만 한다. 이미 릴리즈한 예전 앱을 받아 쓰고, 릴리즈는 이것을 기다리지 않는다.
@@ -120,18 +120,18 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: BetterMS-native
+          name: Papertab-windows
           path: out
       - shell: pwsh
         run: |
           python -m pip install -q psutil pillow pypdf
           gh release download v0.2.0 -p "*portable.zip" -O old.zip
           Expand-Archive old.zip old
-          python native/bench.py (Get-ChildItem old -Recurse -Filter betterms.exe).FullName (Get-ChildItem out -Recurse -Filter betterms-native.exe).FullName
+          python native/bench.py (Get-ChildItem old -Recurse -Filter betterms.exe).FullName (Get-ChildItem out -Recurse -Filter Papertab.exe).FullName
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: BetterMS-bench
+          name: Papertab-bench
           path: shots/*
 
   release:
@@ -147,14 +147,14 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: BetterMS-native
+          name: Papertab-windows
           path: out
       # 태그와 native/Cargo.toml의 버전이 다르면 여기서 멈춘다.
       - run: |
           v=${GITHUB_REF_NAME#native-v}
           grep -qx "version = \"$v\"" native/Cargo.toml
-          zip=BetterMS-native_${v}_x64-portable.zip
-          zip -j "$zip" "$(find out -name betterms-native.exe)" THIRD_PARTY.md
+          zip=Papertab_${v}_x64-portable.zip
+          zip -j "$zip" "$(find out -name Papertab.exe)" THIRD_PARTY.md
           # 비밀 키가 있으면 서명을 붙인다. 앱은 서명이 맞는 것만 스스로 설치한다. 서명이 앱에 넣은 공개 키와 맞지 않으면 올리지 않는다.
           sign() {
             [ -n "$UPDATE_KEY" ] || { echo "::warning::UPDATE_KEY가 없어 자동 업데이트에 쓸 서명을 만들지 않습니다."; return 0; }
@@ -165,6 +165,12 @@ jobs:
             rm "$RUNNER_TEMP/key.pem"
             gh release upload "$GITHUB_REF_NAME" "$1.sig" --clobber
           }
-          setup=$(find out -name "BetterMS-native_${v}_x64-setup.exe")
+          setup=$(find out -name "Papertab_${v}_x64-setup.exe")
           sign "$setup"
           gh release upload "$GITHUB_REF_NAME" "$zip" "$setup" --clobber
+          # 0.4.5까지의 앱은 옛 이름으로만 새 버전을 찾는다. 이 버전만 옛 이름으로도 올려, 옛 앱이 이것을 거쳐 오게 한다.
+          if [ "$v" = 0.4.6 ]; then
+            cp "$setup" "BetterMS-native_${v}_x64-setup.exe"; cp "$zip" "BetterMS-native_${v}_x64-portable.zip"
+            sign "BetterMS-native_${v}_x64-setup.exe"
+            gh release upload "$GITHUB_REF_NAME" "BetterMS-native_${v}_x64-setup.exe" "BetterMS-native_${v}_x64-portable.zip" --clobber
+          fi

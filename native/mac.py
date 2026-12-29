@@ -1,10 +1,10 @@
-"""맥 앱을 띄워 열기, 단축키, 복사, 인쇄, 끝내기를 확인한다. 맥 CI에서만 돌린다: python3 mac.py BetterMS.app
+"""맥 앱을 띄워 열기, 단축키, 복사, 인쇄, 끝내기를 확인한다. 맥 CI에서만 돌린다: python3 mac.py Papertab.app
 화면은 내려받지 않아도 볼 수 있게 작은 JPEG을 base64로 로그에 적는다."""
 import base64, json, os, subprocess, sys, tempfile, time
 
 SAMPLES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tests", "samples")
 DATA = os.path.expanduser("~/Library/Application Support/com.betterms.viewer")
-NAME = "betterms-native"
+NAME = "Papertab"
 bad = []
 
 
@@ -60,7 +60,7 @@ with tempfile.TemporaryDirectory() as d:
     said = lambda: sh("plutil", "-extract", "CFBundleShortVersionString", "raw", os.path.join(copy, "Contents/Info.plist")).stdout.strip()
     renew = lambda: sh(os.path.join(copy, "Contents/MacOS", NAME), "--renew", os.path.join(d, "update", f))
     os.mkdir(os.path.join(d, "update"))
-    get = lambda n: sh("curl", "-fsSL", "-o", os.path.join(d, "update", n), "https://github.com/marhs2/betterms/releases/download/native-v0.4.3/" + n)
+    get = lambda n: sh("curl", "-fsSL", "-o", os.path.join(d, "update", n), "https://github.com/Marhs2/Papertab/releases/download/native-v0.4.3/" + n)
     was = said()
     get(f)
     r = renew()

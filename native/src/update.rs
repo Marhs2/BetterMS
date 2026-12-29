@@ -3,8 +3,8 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const HOME: &str = "https://github.com/marhs2/betterms/releases";
-const LIST: &str = "https://api.github.com/repos/marhs2/betterms/releases?per_page=20";
+const HOME: &str = "https://github.com/Marhs2/Papertab/releases";
+const LIST: &str = "https://api.github.com/repos/Marhs2/Papertab/releases?per_page=20";
 /// 받은 파일을 확인할 공개 키. 짝이 되는 비밀 키는 GitHub의 UPDATE_KEY에만 있다. 비어 있으면 알리기만 한다.
 const KEY: &str = include_str!("../update.pem");
 pub const NOW: &str = env!("CARGO_PKG_VERSION");
@@ -25,10 +25,10 @@ fn how() -> How {
 }
 fn writable(d: &Path) -> bool { let t = d.join(format!(".betterms-{}", std::process::id())); std::fs::write(&t, "").is_ok_and(|_| std::fs::remove_file(&t).is_ok()) }
 
-/// 이름을 Papertab으로 바꾸기 전의 앱도 이 이름으로 찾으므로 그대로 둔다.
+/// 0.4.5까지는 `BetterMS-native_`로 찾는다. 0.4.6에만 두 이름을 함께 올려, 옛 앱은 그것을 거쳐 온다.
 fn file(v: V, how: &How) -> String {
     let tail = match how { How::Setup => "x64-setup.exe", How::Page if cfg!(windows) => "x64-portable.zip", _ => "mac.dmg" };
-    format!("BetterMS-native_{}_{tail}", name(v))
+    format!("Papertab_{}_{tail}", name(v))
 }
 
 /// 찾은 새 버전
@@ -125,9 +125,16 @@ pub fn later(new: &New) {
 /// `--renew 파일`로 켜졌을 때
 pub fn renew(f: PathBuf) -> Result<(), String> { apply(&New { name: String::new(), file: Some(f), how: how() }, false) }
 
+/// 옛 이름으로 설치한 맥 앱의 파일 이름을 앱이 꺼질 때 바꾼다. 같은 이름의 앱이 이미 있으면 그대로 둔다.
+pub fn rename() { if let How::Swap(app) = how() { called(&app); } }
+fn called(app: &Path) {
+    let to = app.with_file_name("Papertab.app");
+    if app.file_name().is_some_and(|n| n == "BetterMS.app") && !to.exists() { let _ = std::fs::rename(app, to); }
+}
+
 /// 디스크 이미지의 앱을 옆에 다 옮겨 놓은 다음 이름만 바꾼다. 어디서 틀려도 쓰던 앱은 남는다.
 fn swap(dmg: &Path, app: &Path) -> Result<(), String> {
-    let near = |s: &str| app.with_file_name(format!(".BetterMS-{s}.app"));
+    let near = |s: &str| app.with_file_name(format!(".Papertab-{s}.app"));
     let (next, old, at) = (near("new"), near("old"), dmg.with_file_name("disk"));
     // 꺼지면서 바꾸는 것과 버튼으로 바꾸는 것이 겹치지 않게 한다.
     let lock = std::fs::File::create(dmg.with_file_name("lock")).map_err(|e| e.to_string())?;
@@ -139,7 +146,8 @@ fn swap(dmg: &Path, app: &Path) -> Result<(), String> {
     let free = || drop(tool("/usr/bin/hdiutil", &["detach".as_ref(), "-quiet".as_ref(), "-force".as_ref(), at.as_ref()]));
     free();
     tool("/usr/bin/hdiutil", &["attach".as_ref(), "-nobrowse".as_ref(), "-readonly".as_ref(), "-mountpoint".as_ref(), at.as_ref(), dmg.as_ref()])?;
-    let moved = tool("/usr/bin/ditto", &[at.join("BetterMS.app").as_ref(), next.as_ref()]).and_then(|_| tool("/usr/bin/codesign", &["--verify".as_ref(), "--strict".as_ref(), next.as_ref()]));
+    let from = std::fs::read_dir(&at).ok().and_then(|l| l.flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e == "app"))).ok_or("디스크 이미지에 앱이 없습니다".to_string());
+    let moved = from.and_then(|from| tool("/usr/bin/ditto", &[from.as_ref(), next.as_ref()])).and_then(|_| tool("/usr/bin/codesign", &["--verify".as_ref(), "--strict".as_ref(), next.as_ref()]));
     free();
     if let Err(e) = moved { let _ = std::fs::remove_dir_all(&next); return Err(e) }
     std::fs::rename(app, &old).map_err(|e| e.to_string())?;
@@ -157,8 +165,8 @@ mod tests {
     fn picks_the_newest_finished_release() {
         let r = |tag: &str, files: &[&str], pre: bool| json!({ "tag_name": tag, "draft": false, "prerelease": pre, "assets": files.iter().map(|f| json!({ "name": f, "state": "uploaded" })).collect::<Vec<_>>() });
         let l = json!([
-            r("v9.0.0", &["BetterMS-native_9.0.0_x64-setup.exe"], false), r("native-v0.6.0", &["BetterMS-native_0.6.0_mac.dmg"], false), r("native-v0.7.0", &["BetterMS-native_0.7.0_x64-setup.exe"], true),
-            r("native-v0.5.0", &["BetterMS-native_0.5.0_x64-setup.exe", "BetterMS-native_0.5.0_x64-setup.exe.sig"], false), r("native-v0.10.0", &["BetterMS-native_0.10.0_x64-setup.exe"], false), r("native-v../x", &[], false),
+            r("v9.0.0", &["Papertab_9.0.0_x64-setup.exe"], false), r("native-v0.6.0", &["Papertab_0.6.0_mac.dmg"], false), r("native-v0.7.0", &["Papertab_0.7.0_x64-setup.exe"], true),
+            r("native-v0.5.0", &["Papertab_0.5.0_x64-setup.exe", "Papertab_0.5.0_x64-setup.exe.sig"], false), r("native-v0.10.0", &["Papertab_0.10.0_x64-setup.exe"], false), r("native-v../x", &[], false),
         ]);
         assert_eq!(newest(&l, [0, 4, 1], &How::Setup), Some(([0, 10, 0], false)));
         assert_eq!(newest(&json!([l[3]]), [0, 4, 1], &How::Setup), Some(([0, 5, 0], true)));
@@ -166,6 +174,20 @@ mod tests {
         assert_eq!(newest(&l, [0, 10, 0], &How::Setup), None);
         assert_eq!(newest(&json!({ "message": "rate limit" }), [0, 4, 1], &How::Setup), None);
         assert!(version(NOW).is_some() && version("1.2").is_none() && version("1.2.3.4").is_none());
+    }
+
+    #[test]
+    fn an_old_name_becomes_the_new_one() {
+        let d = std::env::temp_dir().join(format!("betterms-called-{}", std::process::id()));
+        let (old, new, mine) = (d.join("BetterMS.app"), d.join("Papertab.app"), d.join("내 것.app"));
+        let names = || { let mut l: Vec<_> = std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().path()).collect(); l.sort(); l };
+        for p in [&old, &mine] { std::fs::create_dir_all(p).unwrap(); }
+        for p in [&old, &mine] { called(p); }
+        assert_eq!(names(), [new.clone(), mine.clone()]);
+        std::fs::create_dir_all(&old).unwrap();
+        called(&old);
+        assert_eq!(names(), [old, new, mine]);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     /// openssl로 만든 서명을 읽고, 글이나 이름이나 키가 다르면 받지 않는다.
@@ -193,9 +215,9 @@ mod tests {
         };
         let (app, dmg) = (d.join("설치/BetterMS.app"), d.join("받은 것/a.dmg"));
         make(&app, "old");
-        make(&d.join("새것/BetterMS.app"), "new");
+        make(&d.join("새것/Papertab.app"), "new");
         std::fs::create_dir_all(dmg.parent().unwrap()).unwrap();
-        assert!(Command::new("/usr/bin/hdiutil").args(["create", "-quiet", "-volname", "BetterMS", "-srcfolder"]).arg(d.join("새것")).arg(&dmg).status().unwrap().success());
+        assert!(Command::new("/usr/bin/hdiutil").args(["create", "-quiet", "-volname", "Papertab", "-srcfolder"]).arg(d.join("새것")).arg(&dmg).status().unwrap().success());
         let said = || std::fs::read_to_string(app.join("Contents/MacOS/x")).unwrap();
         // 틀린 파일이면 쓰던 앱이 남는다.
         let bad = dmg.with_file_name("b.dmg");

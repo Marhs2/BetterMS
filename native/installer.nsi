@@ -14,15 +14,16 @@ RequestExecutionLevel user
 !include "..\installer.nsh"
 
 !define NAME "Papertab"
-; 이름을 바꾸기 전의 것. 설치 폴더와 레지스트리 자리로 계속 써서, 전에 설치한 것 위에 그대로 덮는다.
+!define EXE "Papertab.exe"
+; 이름을 바꾸기 전의 것. 레지스트리 자리로는 계속 써서, 전에 설치한 것을 찾고 골라 둔 기본 앱도 잃지 않는다.
 !define ID "BetterMS Native"
-!define EXE "betterms-native.exe"
+!define OLDEXE "betterms-native.exe"
 !define PROGID "BetterMS.Native"
 !define UNINST "Software\Microsoft\Windows\CurrentVersion\Uninstall\${ID}"
 
 Name "${NAME}"
-OutFile "target\release\BetterMS-native_${VERSION}_x64-setup.exe"
-InstallDir "$LOCALAPPDATA\${ID}"
+OutFile "target\release\Papertab_${VERSION}_x64-setup.exe"
+InstallDir "$LOCALAPPDATA\${NAME}"
 InstallDirRegKey HKCU "${UNINST}" "InstallLocation"
 VIProductVersion "${VERSION}.0"
 VIAddVersionKey "FileDescription" "${NAME} Setup"
@@ -59,13 +60,15 @@ LangString OLD ${LANG_ENGLISH} "${NAME} needs 64-bit Windows 10 or later."
 ; 앱이 스스로 새 버전으로 바꿀 때 `/S /RUN`이나 `/S /WAIT`로 부른다. 앱이 끝나기를 30초까지 기다리고 설치한다. `/RUN`은 다시 켠다.
 Var Wait
 Var Again
+; 옛 이름의 앱이 있는 폴더. 없으면 비어 있다.
+Var Was
 
 ; 실행 중인 파일은 쓰기로 열리지 않는다.
-!macro WaitClosed
-  ${If} ${FileExists} "$INSTDIR\${EXE}"
+!macro WaitClosed FILE
+  ${If} ${FileExists} "${FILE}"
     ${Do}
       ClearErrors
-      FileOpen $0 "$INSTDIR\${EXE}" a
+      FileOpen $0 "${FILE}" a
       ${IfNot} ${Errors}
         FileClose $0
         ${Break}
@@ -113,14 +116,31 @@ Function .onInit
   ${IfNot} ${Errors}
     StrCpy $Wait 60
   ${EndIf}
+  ${If} ${FileExists} "$INSTDIR\${OLDEXE}"
+    StrCpy $Was $INSTDIR
+  ${EndIf}
+  ; 직접 고른 폴더는 그대로 두고, 옛 이름의 기본 폴더만 새 이름으로 옮긴다.
+  ${If} $INSTDIR == "$LOCALAPPDATA\${ID}"
+    StrCpy $INSTDIR "$LOCALAPPDATA\${NAME}"
+  ${EndIf}
 FunctionEnd
+
+; 이미 있는 바로 가기만 새 파일로 돌린다.
+!macro Aim LINK
+  ${If} ${FileExists} "${LINK}"
+    CreateShortcut "${LINK}" "$INSTDIR\${EXE}"
+  ${EndIf}
+!macroend
 
 Function Desktop
   CreateShortcut "$DESKTOP\${NAME}.lnk" "$INSTDIR\${EXE}"
 FunctionEnd
 
 Section
-  !insertmacro WaitClosed
+  !insertmacro WaitClosed "$INSTDIR\${EXE}"
+  ${If} $Was != ""
+    !insertmacro WaitClosed "$Was\${OLDEXE}"
+  ${EndIf}
   SetOutPath "$INSTDIR"
   ; 풀다가 컴퓨터가 꺼져도 쓰던 앱이 남게, 옆에 다 푼 다음 한 번에 바꾼다. (REPLACE_EXISTING | WRITE_THROUGH)
   File "/oname=${EXE}.new" "target\release\${EXE}"
@@ -135,11 +155,6 @@ Section
   File "..\assets\PRETENDARD-LICENSE.txt"
   WriteUninstaller "$INSTDIR\uninstall.exe"
   CreateShortcut "$SMPROGRAMS\${NAME}.lnk" "$INSTDIR\${EXE}"
-  Delete "$SMPROGRAMS\${ID}.lnk"
-  ${If} ${FileExists} "$DESKTOP\${ID}.lnk"
-    Delete "$DESKTOP\${ID}.lnk"
-    CreateShortcut "$DESKTOP\${NAME}.lnk" "$INSTDIR\${EXE}"
-  ${EndIf}
 
   WriteRegStr HKCU "Software\Classes\${PROGID}" "" "${NAME}"
   WriteRegStr HKCU "Software\Classes\${PROGID}\DefaultIcon" "" "$INSTDIR\${EXE},0"
@@ -158,6 +173,26 @@ Section
   WriteRegDWORD HKCU "${UNINST}" "NoRepair" 1
   ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
   WriteRegDWORD HKCU "${UNINST}" "EstimatedSize" $0
+
+  ; 새것을 다 넣은 다음에 옛 이름의 것을 치운다. 우리가 넣은 파일만 지운다.
+  ${If} $Was != ""
+    ${If} ${FileExists} "$DESKTOP\${ID}.lnk"
+      Delete "$DESKTOP\${ID}.lnk"
+      CreateShortcut "$DESKTOP\${NAME}.lnk" "$INSTDIR\${EXE}"
+    ${EndIf}
+    Delete "$SMPROGRAMS\${ID}.lnk"
+    !insertmacro Aim "$DESKTOP\${NAME}.lnk"
+    ; 작업 표시줄에 고정한 것
+    !insertmacro Aim "$QUICKLAUNCH\User Pinned\TaskBar\${NAME}.lnk"
+    !insertmacro Aim "$QUICKLAUNCH\User Pinned\TaskBar\${ID}.lnk"
+    Delete "$Was\${OLDEXE}"
+    ${If} $Was != $INSTDIR
+      Delete "$Was\THIRD_PARTY.md"
+      Delete "$Was\PRETENDARD-LICENSE.txt"
+      Delete "$Was\uninstall.exe"
+      RMDir "$Was"
+    ${EndIf}
+  ${EndIf}
   ${If} $Again = 1
     Exec '"$INSTDIR\${EXE}"'
   ${EndIf}
@@ -165,7 +200,7 @@ SectionEnd
 
 ; 넣은 파일만 지운다. 최근 문서와 설정은 지금 앱과 같은 폴더에 있어 남긴다.
 Section Uninstall
-  !insertmacro WaitClosed
+  !insertmacro WaitClosed "$INSTDIR\${EXE}"
   Delete "$INSTDIR\${EXE}"
   Delete "$INSTDIR\THIRD_PARTY.md"
   Delete "$INSTDIR\PRETENDARD-LICENSE.txt"

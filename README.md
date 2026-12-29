@@ -4,10 +4,10 @@ Word, Excel, PowerPoint, 한글, PDF를 한 창에서 탭으로 열고 고치는
 
 ## 설치
 
-[Releases](https://github.com/Marhs2/BetterMS/releases)에서 이름이 `BetterMS-native`로 시작하는 최신 파일을 받습니다. 전에 설치한 앱이 스스로 업데이트할 수 있게 파일 이름은 그대로 둡니다.
+[Releases](https://github.com/Marhs2/Papertab/releases)에서 이름이 `Papertab`으로 시작하는 최신 파일을 받습니다.
 
 - Windows `x64-setup.exe`: 설치해서 쓰기
-- Windows `x64-portable.zip`: 압축을 풀고 `betterms-native.exe` 실행
+- Windows `x64-portable.zip`: 압축을 풀고 `Papertab.exe` 실행
 - Mac `mac.dmg`: 열어서 응용 프로그램 폴더로 옮기기 (Apple Silicon, M1 이상)
 
 새 버전은 켤 때 찾아 받아 두고, 앱을 끌 때 바꿉니다. 설정에서 끌 수 있습니다. `portable.zip`은 받는 곳만 알려 줍니다. 버전마다 달라진 것은 [변경 로그](CHANGELOG.md)에 있습니다.
@@ -69,7 +69,7 @@ Mac에서는 Ctrl 대신 ⌘를 누릅니다.
 
 ## 빌드
 
-코드는 `native` 브랜치에 있습니다. [Rust](https://rustup.rs)가 필요합니다.
+[Rust](https://rustup.rs)가 필요합니다.
 
 Mac에서는 앱과 dmg가 `native/target/mac/`에 생깁니다.
 
@@ -77,11 +77,11 @@ Mac에서는 앱과 dmg가 `native/target/mac/`에 생깁니다.
 bash native/mac.sh
 ```
 
-Windows에서는 `native/target/release/betterms-native.exe`가 생깁니다.
+Windows에서는 `native/target/release/Papertab.exe`가 생깁니다.
 
 ```
 cd native
 cargo build --release
 ```
 
-보기 전용인 이전 Windows 버전(WebView2)은 `main` 브랜치에서 [Bun](https://bun.sh)도 설치하고 `bunx --bun @tauri-apps/cli@2 build`로 빌드합니다.
+보기 전용인 이전 Windows 버전(WebView2)은 [Bun](https://bun.sh)도 설치하고 저장소 맨 위 폴더에서 `bunx --bun @tauri-apps/cli@2 build`로 빌드합니다.

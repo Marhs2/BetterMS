@@ -5,8 +5,8 @@ import psutil
 from bench import OUT, SAMPLES, run
 
 NAME, ID = "Papertab", "BetterMS Native"
-HOME = os.path.join(os.environ["LOCALAPPDATA"], ID)
-EXE = os.path.join(HOME, "betterms-native.exe")
+HOME = os.path.join(os.environ["LOCALAPPDATA"], NAME)
+EXE = os.path.join(HOME, NAME + ".exe")
 LINK = os.path.join(os.environ["APPDATA"], r"Microsoft\Windows\Start Menu\Programs", NAME + ".lnk")
 KEYS = [r"Software\Microsoft\Windows\CurrentVersion\Uninstall" + "\\" + ID, r"Software\Classes\BetterMS.Native"]
 

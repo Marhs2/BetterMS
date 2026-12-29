@@ -450,7 +450,12 @@ fn main() {
                 for v in &s.tabs { if let Some(work) = v.update(cx, |v, cx| v.keep_draft(cx)) { work() } }
             });
                 // 창이 이미 닫혔어도 받아 둔 새 버전으로 바꾼다.
-                if cx.global::<Prefs>().update { if let Some(n) = cx.try_global::<update::New>() { update::later(n) } }
+                let p = cx.global::<Prefs>();
+                match cx.try_global::<update::New>() {
+                    Some(n) if p.update => update::later(n),
+                    // 새 버전으로 다시 켜지는 중에는 켤 자리가 바뀌면 안 된다.
+                    _ => if !p.back { update::rename() }
+                }
                 async {} }).detach());
             // 고치는 중인 프로그램은 스스로 찾지 않는다. 켜 둔 채 며칠을 써도 찾게 가끔 다시 본다.
             if !cfg!(debug_assertions) {

@@ -1,5 +1,5 @@
 #!/bin/bash
-# 맥용 앱과 dmg를 만든다. 맥에서만 돌아간다: native/mac.sh → native/target/mac/BetterMS-native_버전_mac.dmg
+# 맥용 앱과 dmg를 만든다. 맥에서만 돌아간다: native/mac.sh → native/target/mac/Papertab_버전_mac.dmg
 set -euo pipefail
 cd "$(dirname "$0")"
 v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
@@ -11,10 +11,10 @@ t=$(rustc -vV | sed -n 's/^host: //p')
 xcrun metal --version >/dev/null 2>&1 && with=() || with=(--features gpui_platform/runtime_shaders)
 cargo build --release --locked --target "$t" ${with[@]+"${with[@]}"}
 out=target/mac
-app=$out/dmg/BetterMS.app
+app=$out/dmg/Papertab.app
 rm -rf "$out"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$out/icon.iconset"
-cp "target/$t/release/betterms-native" "$app/Contents/MacOS/"
+cp "target/$t/release/Papertab" "$app/Contents/MacOS/"
 cp ../THIRD_PARTY.md "$app/Contents/Resources/"
 
 # Windows 아이콘에 든 PNG를 그대로 꺼내 쓴다.
@@ -35,10 +35,8 @@ cat > "$app/Contents/Info.plist" <<XML
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>com.betterms.native</string>
-<key>CFBundleName</key><string>BetterMS</string>
-<key>CFBundleDisplayName</key><string>BetterMS</string>
-<key>LSHasLocalizedDisplayName</key><true/>
-<key>CFBundleExecutable</key><string>betterms-native</string>
+<key>CFBundleName</key><string>Papertab</string>
+<key>CFBundleExecutable</key><string>Papertab</string>
 <key>CFBundleIconFile</key><string>icon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>$v</string>
@@ -56,10 +54,7 @@ cat > "$app/Contents/Info.plist" <<XML
 </dict></array>
 </dict></plist>
 XML
-# 파일 이름은 BetterMS.app 그대로다. 전 버전이 이 이름으로 꺼내 바꾸고, 새로 받은 사람도 앱이 둘이 되지 않는다. 보이는 이름만 여기서 바꾼다.
-mkdir "$app/Contents/Resources/ko.lproj"
-printf '%s\n' 'CFBundleName = "Papertab";' 'CFBundleDisplayName = "Papertab";' > "$app/Contents/Resources/ko.lproj/InfoPlist.strings"
-plutil -lint "$app/Contents/Info.plist" "$app/Contents/Resources/ko.lproj/InfoPlist.strings"
+plutil -lint "$app/Contents/Info.plist"
 
 # shortcut: 애플 개발자 계정이 없어 임시로만 서명한다. 받는 사람이 처음 한 번 허락해야 열린다. 계정이 생기면 그 서명과 공증으로 바꾼다.
 # 내려받은 파일에 붙는 표시가 남아 있으면 서명이 되지 않는다.
@@ -67,6 +62,12 @@ xattr -cr "$app"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
 ln -s /Applications "$out/dmg/Applications"
-hdiutil create -quiet -volname Papertab -srcfolder "$out/dmg" -format UDZO "$out/BetterMS-native_${v}_mac.dmg"
+hdiutil create -quiet -volname Papertab -srcfolder "$out/dmg" -format UDZO "$out/Papertab_${v}_mac.dmg"
+# 0.4.5까지의 앱은 옛 이름의 파일에서 BetterMS.app을 꺼낸다. 이 버전만 옛 이름으로도 만들어, 옛 앱이 이것을 거쳐 오게 한다.
+if [ "$v" = 0.4.6 ]; then
+  mv "$app" "$out/dmg/BetterMS.app"
+  hdiutil create -quiet -volname Papertab -srcfolder "$out/dmg" -format UDZO "$out/BetterMS-native_${v}_mac.dmg"
+  mv "$out/dmg/BetterMS.app" "$app"
+fi
 ls -l "$out"/*.dmg
-lipo -info "$app/Contents/MacOS/betterms-native"
+lipo -info "$app/Contents/MacOS/Papertab"
