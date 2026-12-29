@@ -2,6 +2,14 @@
 
 버전마다 달라진 것을 새 버전부터 적습니다. 형식은 [Keep a Changelog](https://keepachangelog.com/ko/1.1.0/)를 따릅니다.
 
+## [0.4.8] - 2026-12-29
+
+### 변경
+- CSV: 큰 파일을 여는 시간이 3분의 1로 줄고, 메모리를 4분의 1쯤 덜 씁니다. (50MB 파일 기준)
+- Excel: 큰 시트의 메모리를 30%쯤 덜 씁니다. (50만 칸 기준)
+- 한글: 긴 문서를 여는 동안 쓰는 메모리를 4분의 1쯤 줄이고, 조금 더 빨리 엽니다.
+- Word, PowerPoint: 메모리를 조금 덜 씁니다.
+
 ## [0.4.7] - 2026-12-29
 
 ### 변경
@@ -119,6 +127,7 @@ WebView2 없이 도는 네이티브 버전의 첫 시험판입니다. 보기만 
 
 - 추가: Word, Excel, PowerPoint, PDF를 한 창에서 탭으로 보기
 
+[0.4.8]: https://github.com/Marhs2/Papertab/compare/native-v0.4.7...native-v0.4.8
 [0.4.7]: https://github.com/Marhs2/Papertab/compare/native-v0.4.6...native-v0.4.7
 [0.4.6]: https://github.com/Marhs2/Papertab/compare/native-v0.4.5...native-v0.4.6
 [0.4.5]: https://github.com/Marhs2/Papertab/compare/native-v0.4.4...native-v0.4.5

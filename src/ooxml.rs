@@ -67,6 +67,14 @@ impl El {
             kids,
         }
     }
+    /// 다 읽은 자식을 붙인다. 자식이나 속성이 하나뿐인 요소가 많아 `Vec`이 미리 잡는 네 칸이 트리의 절반을 넘는다.
+    pub fn add(&mut self, mut kid: El) {
+        kid.kids.shrink_to_fit();
+        if self.kids.is_empty() {
+            self.kids.reserve_exact(1);
+        }
+        self.kids.push(kid);
+    }
     pub fn a(&self, name: &str) -> Option<&str> {
         self.attrs.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
     }
@@ -129,7 +137,7 @@ pub fn parse_each(xml: &str, each: &str, mut f: impl FnMut(El)) -> Res<El> {
                 *kept = before;
                 f(el)
             } else {
-                stack.last_mut().unwrap().0.kids.push(el)
+                stack.last_mut().unwrap().0.add(el)
             }
         }
     };
@@ -195,6 +203,7 @@ fn open_el(s: &BytesStart, rel_prefix: &mut String) -> El {
             None => attrs.push((key.into(), val)),
         }
     }
+    attrs.shrink_to_fit();
     El { name, attrs, ..El::default() }
 }
 
