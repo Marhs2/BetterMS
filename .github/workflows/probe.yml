@@ -1,0 +1,18 @@
+# 잠깐 쓰는 확인: 통과한 파일을 받아 다시 올릴 수 있는지
+name: Probe
+on: { push: { branches: [native], paths: [".github/workflows/probe.yml"] } }
+permissions: { contents: read, actions: read }
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy: { matrix: { include: [{ wf: native.yml, name: BetterMS-native }, { wf: mac.yml, name: BetterMS-mac }] } }
+    env: { GH_TOKEN: "${{ github.token }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - run: GITHUB_SHA=4b1b2fbe0511a8fa85bcb019881149d00bc67019 .github/tested.sh ${{ matrix.wf }} ${{ matrix.name }}
+      - uses: actions/upload-artifact@v4
+        with: { name: "${{ matrix.name }}", path: out, if-no-files-found: error }
+      - uses: actions/download-artifact@v4
+        with: { name: "${{ matrix.name }}", path: back }
+      - run: find back -type f -not -path '*shots*' -exec ls -l {} +
