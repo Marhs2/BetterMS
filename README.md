@@ -18,7 +18,7 @@ Word, Excel, PowerPoint, 한글, PDF를 한 창에서 탭으로 열고 고치는
 | Word, 241쪽 | **0.31초** | 1.55초 |
 | PowerPoint, 150장 | **0.25초** | 2.56초 |
 
-메모리는 위의 Word, PowerPoint 문서 기준으로 Papertab 43~73MB, LibreOffice 213~224MB를 사용합니다.
+메모리는 위의 Word, PowerPoint 문서 기준으로 Papertab 43~73MB, LibreOffice 213 ~ 224MB를 사용합니다.
 
 <sub>Papertab 0.4.6, LibreOffice 26.8.3, 동일한 Windows 서버에서 측정. PC와 문서에 따라 다를 수 있습니다.</sub>
 
