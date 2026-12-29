@@ -9,6 +9,9 @@ pub enum Node<'a> { Text(Cow<'a, str>), Tag(Tag<'a>) }
 pub struct Tag<'a> {
     pub name: &'a str,
     attrs: &'a str,
+    /// 가장 많이 묻는 두 속성은 읽을 때 찾아 둔다.
+    class: &'a str,
+    style: &'a str,
     pub kids: Vec<Node<'a>>,
     /// svg는 풀지 않고 통째로 둔다.
     pub raw: &'a str,
@@ -64,7 +67,7 @@ pub fn parse(mut s: &str) -> Vec<Node<'_>> {
             continue;
         }
         let (name, attrs) = body.trim_end_matches('/').split_at(body.find([' ', '/']).unwrap_or(body.len()).min(body.trim_end_matches('/').len()));
-        let mut t = Tag { name, attrs, ..Tag::default() };
+        let mut t = Tag { name, ..Tag::of(attrs, vec![]) };
         if name == "svg" {
             let n = rest.find("</svg>").map_or(rest.len(), |n| n + 6);
             t.raw = &whole[..whole.len() - rest.len() + n];
@@ -83,12 +86,16 @@ pub fn parse(mut s: &str) -> Vec<Node<'_>> {
 }
 
 impl<'a> Tag<'a> {
-    pub fn of(attrs: &'a str, kids: Vec<Node<'a>>) -> Tag<'a> { Tag { attrs, kids, ..Tag::default() } }
+    pub fn of(attrs: &'a str, kids: Vec<Node<'a>>) -> Tag<'a> {
+        let mut t = Tag { attrs, kids, ..Tag::default() };
+        (t.class, t.style) = (t.a("class").unwrap_or(""), t.a("style").unwrap_or(""));
+        t
+    }
     pub fn a(&self, name: &str) -> Option<&'a str> {
         let mut s = self.attrs;
-        while let Some((k, v)) = s.split_once("=\"") {
+        while let Some((k, v)) = s.split_once('"') {
             let (v, rest) = v.split_once('"')?;
-            if k.trim() == name { return Some(v) }
+            if k.trim_start().strip_suffix('=') == Some(name) { return Some(v) }
             s = rest;
         }
         None
@@ -98,9 +105,9 @@ impl<'a> Tag<'a> {
         let s = self.raw.get(self.name.len() + self.attrs.len() + 2..).unwrap_or("");
         s.strip_suffix("</svg>").unwrap_or(s)
     }
-    pub fn is(&self, class: &str) -> bool { self.a("class").is_some_and(|c| c.split(' ').any(|c| c == class)) }
+    pub fn is(&self, class: &str) -> bool { self.class.split(' ').any(|c| c == class) }
     pub fn css(&self) -> impl Iterator<Item = (&'a str, &'a str)> {
-        self.a("style").unwrap_or("").split(';').filter_map(|d| d.split_once(':')).map(|(k, v)| (k.trim(), v.trim()))
+        self.style.split(';').filter_map(|d| d.split_once(':')).map(|(k, v)| (k.trim(), v.trim()))
     }
     /// 뒤에 적힌 것이 이긴다.
     pub fn get(&self, key: &str) -> Option<&'a str> { self.css().filter(|d| d.0 == key).last().map(|d| d.1) }
@@ -158,7 +165,7 @@ impl<'a> Tag<'a> {
             let turn = head.as_ref().map_or(own, |h| h.turn);
             let mut kids: Vec<Node> = self.kids.drain(i + 1..).collect();
             match head { Some(h) => kids.insert(0, Node::Tag(h)), None => { self.kids.pop(); } }
-            return Some(Tag { name: self.name, attrs: self.attrs, kids, rest: true, turn, no: self.no, ..Tag::default() });
+            return Some(Tag { name: self.name, attrs: self.attrs, class: self.class, style: self.style, kids, rest: true, turn, no: self.no, ..Tag::default() });
         }
         None
     }

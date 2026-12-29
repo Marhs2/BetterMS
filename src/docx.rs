@@ -2,6 +2,7 @@
 //! 쪽 나누기는 화면 쪽에서 CSS 다단(한 단 = 한 쪽)으로 한다.
 //! 바뀐 곳(<ins>·<del class="rv">)과 메모 자리는 늘 함께 내보내고, 보일지 말지는 화면이 정한다. 꼴은 ui/word.js에 적혀 있다.
 
+use compact_str::format_compact;
 use crate::chart;
 use crate::drawing::{self, first, Dc, Inherit};
 use crate::ooxml::*;
@@ -72,7 +73,7 @@ pub fn mark(name: &str) -> Option<&'static str> {
 pub const SEAT: &str = "#p";
 pub fn seated(x: &mut El, n: &mut u32) {
     if x.name == "p" {
-        x.attrs.push((SEAT.into(), n.to_string()));
+        x.attrs.push((SEAT.into(), format_compact!("{n}")));
         *n += 1;
     }
     x.kids.iter_mut().for_each(|k| seated(k, n));

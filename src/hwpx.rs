@@ -174,10 +174,10 @@ fn tree(xml: &str) -> Res<El> {
 
 fn el(s: &quick_xml::events::BytesStart) -> El {
     let attrs = s.attributes().with_checks(false).flatten().map(|a| {
-        let v = quick_xml::escape::unescape(&a.value).map_or_else(|_| a.value.to_string(), |c| c.into_owned());
-        (a.key.local_name().as_ref().to_string(), v)
+        let v = quick_xml::escape::unescape(&a.value).unwrap_or_else(|_| (&*a.value).into());
+        (a.key.local_name().as_ref().into(), v.into())
     }).collect();
-    El { name: s.local_name().as_ref().to_string(), attrs, ..El::default() }
+    El { name: s.local_name().as_ref().into(), attrs, ..El::default() }
 }
 
 // ───────────────────────── 값 ─────────────────────────
@@ -347,7 +347,9 @@ impl Reader<'_> {
     // ───────────── 본문 ─────────────
 
     fn paras(&self, list: &El) -> Vec<Para> {
-        list.cs("p").map(|p| self.para(p)).collect()
+        let mut o = Vec::with_capacity(list.cs("p").count());
+        o.extend(list.cs("p").map(|p| self.para(p)));
+        o
     }
 
     fn sub(&self, e: &El) -> Vec<Para> {

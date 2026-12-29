@@ -1,5 +1,6 @@
 //! PowerPoint: 슬라이드 → 레이아웃 → 마스터 상속을 풀어 고정 크기 HTML로 만든다.
 
+use compact_str::format_compact;
 use crate::drawing::{self, Dc, Inherit};
 use crate::ooxml::*;
 use serde_json::{json, Value};
@@ -110,7 +111,7 @@ fn seat(x: &mut El, no: usize, layout: Option<&El>) {
                 "subTitle" => "부제목을 입력하세요",
                 _ => "내용을 입력하세요",
             });
-            k.attrs.push(("data-i".into(), i.to_string()));
+            k.attrs.push(("data-i".into(), format_compact!("{i}")));
             k.attrs.push(("data-kind".into(), k.name.clone()));
             k.attrs.extend(what.map(|w| ("data-ask".into(), w.into())));
         }
@@ -307,9 +308,9 @@ fn mark(t: &mut El, ids: &HashSet<String>, found: &mut HashSet<String>) {
         if let Some(id) = id {
             let body = k.kids.iter_mut().find(|b| b.name == "txBody");
             for (i, p) in body.into_iter().flat_map(|b| b.kids.iter_mut().filter(|p| p.name == "p")).enumerate() {
-                p.attrs.push(("data-p".into(), i.to_string()));
+                p.attrs.push(("data-p".into(), format_compact!("{i}")));
             }
-            k.attrs.push(("data-s".into(), id.clone()));
+            k.attrs.push(("data-s".into(), id.as_str().into()));
             found.insert(id);
         }
         mark(k, ids, found);

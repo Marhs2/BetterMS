@@ -83,6 +83,68 @@ impl Cell {
     }
 }
 
+/// 칸 하나. 행 차례로 온다.
+pub struct Item<'a> {
+    pub r: u32,
+    pub c: u32,
+    pub s: u32,
+    /// 0 글자, 1 숫자, 2 논리값·오류
+    pub kind: u8,
+    pub num: Option<f64>,
+    pub text: &'a str,
+    /// 보이는 글과 다른 원래 값이나 수식
+    pub raw: Option<&'a str>,
+    pub css: &'a str,
+    pub html: Option<&'a str>,
+}
+
+/// 시트의 칸을 받는 곳. 큰 시트를 통째로 옮겨 적지 않게 하나씩 넘긴다.
+pub trait Sink {
+    /// 많아야 이만큼(칸의 수, 글의 바이트) 온다.
+    fn room(&mut self, _cells: usize, _text: usize) {}
+    fn put(&mut self, i: Item) -> Res<()>;
+}
+
+/// 칸을 JSON으로 적는다. 몇천 행마다 줄을 바꿔 화면이 끊어서 읽게 한다.
+#[derive(Default)]
+struct Json {
+    o: Vec<u8>,
+    row: Option<u32>,
+    rows: usize,
+}
+
+impl Sink for Json {
+    fn put(&mut self, i: Item) -> Res<()> {
+        let o = &mut self.o;
+        if self.row == Some(i.r) {
+            o.push(b',');
+        } else {
+            o.extend(match self.row { None => &b"\n["[..], _ if self.rows.is_multiple_of(4000) => b"]]]\n[", _ => b"]]," });
+            (self.row, self.rows) = (Some(i.r), self.rows + 1);
+            let _ = std::io::Write::write_fmt(o, format_args!("[{},[", i.r));
+        }
+        let _ = std::io::Write::write_fmt(o, format_args!("[{},{},", i.c, i.s));
+        put(o, i.text);
+        o.extend([b',', b'0' + i.kind]);
+        let last = if i.html.is_some() { 4 } else if !i.css.is_empty() { 3 } else if i.raw.is_some() { 2 } else { i.num.is_some() as u8 };
+        if last > 0 { o.push(b','); put(o, i.num) }
+        if last > 1 { o.push(b','); put(o, i.raw) }
+        if last > 2 { o.push(b','); put(o, i.css) }
+        if last > 3 { o.push(b','); put(o, i.html) }
+        o.push(b']');
+        Ok(())
+    }
+}
+
+/// `read`가 준 칸들과 나머지를 이은 JSON
+fn json(read: impl FnOnce(&mut Json) -> Res<Value>) -> Res<String> {
+    let mut j = Json::default();
+    let mut head = read(&mut j)?.to_string();
+    if j.row.is_some() { j.o.extend(b"]]]") }
+    head += std::str::from_utf8(&j.o).expect("JSON은 UTF-8이다");
+    Ok(head)
+}
+
 /// 차트가 가리키는 시트의 값: 시트 번호 → (행, 열) → (값, 스타일)
 type Values = HashMap<usize, HashMap<(u32, u32), (String, usize)>>;
 
@@ -146,6 +208,15 @@ impl Part {
     }
 
     /// 뒤쪽 행의 조각을 잇는다.
+    fn join(parts: Vec<Part>) -> Part {
+        let n = parts.iter().map(|p| p.cells.len()).sum::<usize>();
+        let mut it = parts.into_iter();
+        let mut all = it.next().unwrap_or_default();
+        all.cells.reserve_exact(n - all.cells.len());
+        it.for_each(|p| all.append(p));
+        all
+    }
+
     fn append(&mut self, p: Part) {
         let n = self.cells.len();
         self.cells.extend(p.cells);
@@ -221,6 +292,11 @@ impl Book {
 
     /// 시트 하나의 JSON. 셀이 수백만 개일 수 있어 `Value`를 거치지 않고 바로 쓴다.
     pub fn sheet(&self, i: usize) -> Res<String> {
+        json(|j| self.each(i, j))
+    }
+
+    /// 칸은 `to`에 넘기고 나머지를 돌려준다.
+    pub fn each(&self, i: usize, to: &mut dyn Sink) -> Res<Value> {
         let tab = self.sheets.get(i).ok_or("없는 시트입니다.")?;
         let path = &tab.path;
         self.pkg.size.reset();
@@ -230,13 +306,16 @@ impl Book {
             return Err("시트에 칸이 너무 많아 열 수 없습니다.".into());
         }
         let (x, mut part) = match self.fast(&text) {
-            Some(r) => r,
+            Some((x, parts)) => {
+                // 칸을 모으기 전에 놓아야 둘을 함께 쥐지 않는다.
+                drop(text);
+                (x, Part::join(parts))
+            }
             None => {
                 self.pkg.size.reset();
                 self.slow(&text)?
             }
         };
-        drop(text);
         self.pkg.size.check()?;
         part.unshare();
         let Part { mut cells, heights, own, hidden, .. } = part;
@@ -333,11 +412,15 @@ impl Book {
         self.pkg.size.check()?;
 
         let (max_r, max_c) = cells.iter().fold((0, 0), |m, c| (m.0.max(c.r), m.1.max(c.c)));
-        let rows = lines(&cells);
+        to.room(cells.len(), cells.iter().map(|c| c.text.len() + c.raw.as_ref().map_or(0, |r| r.len() + 1)).sum());
+        for c in &cells {
+            let (css, html) = c.more.as_ref().map_or(("", None), |m| (m.0.as_str(), m.1.as_deref()));
+            to.put(Item { r: c.r, c: c.c, s: c.s, kind: c.kind, num: c.num, text: &c.text, raw: c.raw.as_deref(), css, html })?;
+        }
         drop(cells);
         let setup = x.c("pageSetup");
         let margin = |n: &str, d: f64| x.c("pageMargins").and_then(|m| m.num(n)).filter(|v| (0.0..5.0).contains(v)).unwrap_or(d);
-        let mut out = json!({
+        Ok(json!({
             "cols": cols, "heights": heights, "own": own, "defW": def_w, "defH": def_h, "merges": merges,
             "freeze": [split("ySplit"), split("xSplit")], "links": links, "drawings": drawings,
             "grid": view.is_none_or(|v| !matches!(v.a("showGridLines"), Some("0" | "false"))) && x.name != "chartsheet",
@@ -352,14 +435,7 @@ impl Book {
                 "grid": x.c("printOptions").is_some_and(|p| is_true(p.a("gridLines"))),
                 "area": tab.area, "titles": tab.titles,
             },
-        })
-        .to_string();
-        out.reserve_exact(rows.iter().map(|r| r.len() + 1).sum());
-        for r in rows {
-            out.push('\n');
-            out += &r;
-        }
-        Ok(out)
+        }))
     }
 
     /// 정의된 이름이 칸을 가리키면 그 자리를, 아니면 받은 글을 그대로 돌려준다.
@@ -541,7 +617,7 @@ impl Book {
     }
 
     /// 행을 코어 수만큼 나누어 동시에 읽는다. 특이한 파일은 None으로 두고 트리 방식이 맡는다.
-    fn fast(&self, text: &str) -> Option<(El, Part)> {
+    fn fast(&self, text: &str) -> Option<(El, Vec<Part>)> {
         let (a, b) = (text.find("<sheetData>")? + 11, text.rfind("</sheetData>")?);
         let body = text.get(a..b)?;
         if body.contains("<!") {
@@ -555,21 +631,16 @@ impl Book {
             cuts.extend(body[from..].find("<row ").map(|k| from + k).filter(|k| k > cuts.last().unwrap()));
         }
         cuts.push(body.len());
-        let parts: Vec<Option<Part>> = std::thread::scope(|sc| {
+        let parts: Option<Vec<Part>> = std::thread::scope(|sc| {
             let part = |w: &[usize]| {
                 let (a, b) = (w[0], w[1]);
                 sc.spawn(move || self.rows(&body[a..b], a == 0))
             };
             let hs: Vec<_> = cuts.windows(2).map(part).collect();
-            hs.into_iter().map(|h| h.join().ok().flatten()).collect()
+            // 하나가 안 되어도 나머지를 기다린다.
+            hs.into_iter().map(|h| h.join().ok().flatten()).collect::<Vec<_>>().into_iter().collect()
         });
-        let mut it = parts.into_iter();
-        let mut all = it.next()??;
-        all.cells.reserve_exact(it.as_slice().iter().flatten().map(|p| p.cells.len()).sum());
-        for p in it {
-            all.append(p?);
-        }
-        Some((x, all))
+        Some((x, parts?))
     }
 
     /// 표 스타일. shortcut: 기본 제공 60종을 색상 7계열 × 밝음/보통으로 줄여 그린다. 사용자 지정 표 스타일은 dxf 해석이 필요하다.
@@ -946,76 +1017,8 @@ fn threads() -> usize {
     std::thread::available_parallelism().map_or(1, |n| n.get()).min(8)
 }
 
-/// 화면이 끊어서 읽도록 몇천 행씩 한 줄의 JSON으로 쓴다. 셀 뒤쪽의 빈 값은 적지 않는다.
-fn lines(cells: &[Cell]) -> Vec<String> {
-    let mut parts: Vec<&[Cell]> = vec![];
-    let mut rest = cells;
-    while !rest.is_empty() {
-        let mut n = rest.len().min(40_000);
-        while n < rest.len() && rest[n].r == rest[n - 1].r {
-            n += 1;
-        }
-        let (a, b) = rest.split_at(n);
-        parts.push(a);
-        rest = b;
-    }
-    let per = parts.len().div_ceil(threads()).max(1);
-    std::thread::scope(|sc| {
-        let hs: Vec<_> = parts.chunks(per).map(|g| sc.spawn(move || g.iter().map(|p| line(p)).collect::<Vec<_>>())).collect();
-        hs.into_iter().flat_map(|h| h.join().unwrap()).collect()
-    })
-}
-
 fn put(o: &mut Vec<u8>, v: impl serde::Serialize) {
     serde_json::to_writer(o, &v).expect("메모리에 쓰므로 실패하지 않는다");
-}
-
-fn line(cells: &[Cell]) -> String {
-    let mut o = Vec::with_capacity(cells.len() * 32);
-    let mut row = None;
-    o.push(b'[');
-    for c in cells {
-        if row != Some(c.r) {
-            if row.is_some() {
-                o.extend(b"]],");
-            }
-            row = Some(c.r);
-            o.push(b'[');
-            put(&mut o, c.r);
-            o.extend(b",[");
-        } else {
-            o.push(b',');
-        }
-        o.push(b'[');
-        put(&mut o, c.c);
-        o.push(b',');
-        put(&mut o, c.s);
-        o.push(b',');
-        put(&mut o, c.text.as_str());
-        o.push(b',');
-        o.push(b'0' + c.kind);
-        let (css, html) = c.more.as_ref().map_or(("", None), |m| (m.0.as_str(), m.1.as_deref()));
-        let last = if html.is_some() { 4 } else if !css.is_empty() { 3 } else if c.raw.is_some() { 2 } else { c.num.is_some() as u8 };
-        if last > 0 {
-            o.push(b',');
-            put(&mut o, c.num);
-        }
-        if last > 1 {
-            o.push(b',');
-            put(&mut o, c.raw.as_deref());
-        }
-        if last > 2 {
-            o.push(b',');
-            put(&mut o, css);
-        }
-        if last > 3 {
-            o.push(b',');
-            put(&mut o, html);
-        }
-        o.push(b']');
-    }
-    o.extend(if row.is_some() { &b"]]]"[..] } else { b"]" });
-    String::from_utf8(o).expect("JSON은 UTF-8이다")
 }
 
 /// 파일에 `_x000D_`처럼 적힌 문자를 되돌리고 줄바꿈을 \n으로 맞춘다. `_x005F_`는 밑줄 자신이다.
@@ -1606,19 +1609,18 @@ fn field<'a>(text: &'a str, i: &mut usize, delim: u8, buf: &'a mut String) -> &'
 }
 
 /// CSV·TSV를 같은 표 화면으로 보여준다.
-pub fn csv(bytes: &[u8], enc: Option<&str>, sep: Option<u8>) -> String {
+fn csv(bytes: &[u8], enc: Option<&str>, sep: Option<u8>, to: &mut dyn Sink) -> Res<Value> {
     let (text, enc) = csv_text(bytes, enc);
     let (told, text) = csv_head(&text);
-    csv_json(text, enc, sep.or(told).unwrap_or_else(|| separator(text)))
+    csv_rows(text, enc, sep.or(told).unwrap_or_else(|| separator(text)), to)
 }
 
-/// 수백 MB도 열리도록 값을 모으지 않고 바로 JSON으로 쓴다.
-fn csv_json(text: &str, enc: &str, delim: u8) -> String {
+fn csv_rows(text: &str, enc: &str, delim: u8, to: &mut dyn Sink) -> Res<Value> {
     let mut widths: Vec<f64> = vec![];
-    let mut o: Vec<u8> = Vec::with_capacity((text.len() * 2).min(1 << 20));
     let b = text.as_bytes();
+    // 빈 칸은 넘기지 않는다. 쉼표만 잔뜩 있는 파일 때문에 한도를 둔다.
+    to.room(b.iter().filter(|c| **c == delim || **c == b'\n').count().min(b.len() / 4) + 1, b.len());
     let (mut i, mut r, mut c, mut max_r, mut wide) = (0, 0u32, 0usize, 0, 0usize);
-    let (mut open, mut in_line) = (false, 0);
     let mut buf = String::new();
     while i < b.len() {
         let v = field(text, &mut i, delim, &mut buf);
@@ -1628,26 +1630,14 @@ fn csv_json(text: &str, enc: &str, delim: u8) -> String {
                 widths.push(64.0);
             }
             if !v.is_empty() {
-                if widths[c] < 360.0 {
+                // 가장 넓은 글자로 쳐도 지금 너비에 드는 글은 재지 않는다.
+                if widths[c] < 360.0 && v.len() as f64 * 7.6 + 14.0 > widths[c] {
                     let w: f64 = v.lines().map(|l| l.chars().map(|c| if c as u32 > 0x1100 { 14.0 } else { 7.6 }).sum()).fold(0.0, f64::max);
                     widths[c] = widths[c].max(w + 14.0).min(360.0);
                 }
-                let n = csv_num(v);
-                if open {
-                    o.push(b',');
-                } else {
-                    // 몇천 행마다 줄을 바꿔 화면이 끊어서 읽게 한다.
-                    o.extend(if in_line == 0 { &b"\n["[..] } else { b"," });
-                    let _ = std::io::Write::write_fmt(&mut o, format_args!("[{r},["));
-                    open = true;
-                }
-                let _ = std::io::Write::write_fmt(&mut o, format_args!("[{c},0,"));
-                put(&mut o, v);
-                o.extend(if n.is_some() { &b",1,"[..] } else { b",0" });
-                if n.is_some() {
-                    put(&mut o, n);
-                }
-                o.push(b']');
+                let num = csv_num(v);
+                to.put(Item { r, c: c as u32, s: 0, kind: num.is_some() as u8, num, text: v, raw: None, css: "", html: None })?;
+                max_r = r;
             }
         }
         c += 1;
@@ -1658,41 +1648,25 @@ fn csv_json(text: &str, enc: &str, delim: u8) -> String {
             if end == Some(b'\r') && b.get(i) == Some(&b'\n') {
                 i += 1;
             }
-            if open {
-                o.extend(b"]]");
-                max_r = r;
-                in_line += 1;
-                if in_line == 4000 {
-                    o.push(b']');
-                    in_line = 0;
-                    // 두 배씩 늘리면 큰 파일에서 쓰지도 않을 수백 MB를 잡으므로, 지금까지 늘어난 비율로 남은 만큼만 잡는다.
-                    let left = (o.len() as f64 / i as f64 * 1.03 * b.len().saturating_sub(i) as f64) as usize;
-                    if o.capacity() - o.len() < left / 32 + (1 << 18) {
-                        o.reserve_exact(left + (1 << 20));
-                    }
-                }
-            }
-            (open, c) = (false, 0);
+            c = 0;
             r = r.saturating_add(1);
         }
     }
-    if in_line > 0 {
-        o.push(b']');
-    }
     let cols: Vec<Value> = widths.iter().enumerate().map(|(i, w)| json!([i, i, w.round(), 0])).collect();
-    let head = json!({
+    Ok(json!({
         "cols": cols, "heights": [], "defW": 72, "defH": 22, "merges": [], "freeze": [0, 0], "links": {}, "hidden": [], "tables": [],
         "drawings": [], "grid": true, "maxR": max_r, "maxC": widths.len().saturating_sub(1), "page": { "paper": 9, "grid": true },
         "csv": { "enc": enc, "sep": (delim as char).to_string(), "rows": r, "cols": wide },
-    })
-    .to_string();
-    o.splice(..0, head.into_bytes());
-    String::from_utf8(o).expect("JSON은 UTF-8이다")
+    }))
 }
 
 #[cfg(test)]
 pub mod tests {
     use super::*;
+
+    fn csv(b: &[u8], enc: Option<&str>, sep: Option<u8>) -> String {
+        json(|j| super::csv(b, enc, sep, j)).unwrap()
+    }
 
     /// 셀이 커지면 큰 시트에서 수백 MB가 더 든다.
     #[test]
@@ -1836,7 +1810,7 @@ pub mod tests {
         let first = r#"<row r="1"><c r="B1"><f t="shared" ref="B1:B20000" si="0">A1*$A$1</f><v>1</v></c><c r="C1" t="str"><f t="shared" ref="C1:C2" si="1">IF(A1="","",A1)</f><v></v></c><c r="D1"><f t="shared" si="1"/></c><c r="E1"><f t="shared" si="9"/><v>3</v></c></row>"#;
         let b = book(&format!("<sheetData>{first}{rows}</sheetData>"), &[]);
         let text = b.pkg.text("s.xml").unwrap();
-        for mut part in [b.fast(&text).unwrap().1, b.slow(&text).unwrap().1] {
+        for mut part in [Part::join(b.fast(&text).unwrap().1), b.slow(&text).unwrap().1] {
             part.unshare();
             let raw = |r, c| part.cells.iter().find(|x| (x.r, x.c) == (r, c)).map(|x| (x.text.as_str(), x.raw.as_deref().unwrap()));
             assert_eq!(raw(1, 1), Some(("7", "=A2*$A$1")));
