@@ -1,53 +1,19 @@
-# 잠깐 쓰는 확인: 0.4.5를 쓰던 컴퓨터가 파일 이름이 바뀐 새 버전으로 넘어가는지 본다. 앱은 빌드하지 않는다. 끝나면 지운다.
+# 잠깐 쓰는 확인: 저장소 이름이 바뀐 뒤에도 앱의 옛 주소와 새 주소로 새 버전을 찾는지 본다. 앱이 쓰는 curl 그대로 부른다. 끝나면 지운다.
 name: Probe
 on:
   push:
     branches: ["claude/focused-cori-c4uvou"]
-    paths: [".github/workflows/probe.yml", ".github/probe/**"]
-permissions:
-  contents: read
-env:
-  GH_TOKEN: ${{ github.token }}
+    paths: [".github/workflows/probe.yml"]
+permissions: {}
 jobs:
-  win:
-    runs-on: windows-latest
-    timeout-minutes: 15
+  url:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-      - shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          gh release download native-v0.4.5 -p '*_x64-setup.exe' -D old; $was = (Get-Item old/*.exe).FullName
-          Copy-Item .github/probe/installer.nsi native/installer.nsi -Force
-          New-Item -ItemType Directory -Force native/target/release | Out-Null
-          # 진짜 앱 대신: 켜 두면 기다리는 프로그램
-          Copy-Item C:\Windows\System32\cmd.exe native/target/release/Papertab.exe
-          $nsis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
-          if (-not (Test-Path $nsis)) { choco install nsis -y --no-progress | Out-Null }
-          & $nsis -V2 -INPUTCHARSET UTF8 "-DVERSION=0.4.6" native/installer.nsi
-          $new = (Get-Item native/target/release/Papertab_0.4.6_x64-setup.exe).FullName
-          $menu = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs"; $desk = [Environment]::GetFolderPath('Desktop'); $pin = "$env:APPDATA\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar"
-          New-Item -ItemType Directory -Force $pin | Out-Null
-          function Look($t) {
-            $u = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -match 'BetterMS|Papertab' } | ForEach-Object { "$($_.DisplayName) $($_.DisplayVersion) $($_.InstallLocation)" }
-            $l = Get-ChildItem $menu, $desk, $pin -Filter *.lnk | Where-Object Name -match 'BetterMS|Papertab' | ForEach-Object { "$(Split-Path (Split-Path $_.FullName) -Leaf)/$($_.Name) -> $((New-Object -ComObject WScript.Shell).CreateShortcut($_.FullName).TargetPath)" }
-            $f = Get-ChildItem "$env:LOCALAPPDATA\BetterMS Native", "$env:LOCALAPPDATA\Papertab", C:\mine -ErrorAction SilentlyContinue | ForEach-Object { "$(Split-Path (Split-Path $_.FullName) -Leaf)/$($_.Name)" }
-            Write-Host "LOOK $t | 목록: $($u -join ', ') | 바로 가기: $($l -join ', ') | 파일: $($f -join ', ') | 열기: $((Get-ItemProperty 'HKCU:\Software\Classes\BetterMS.Native\shell\open\command' -ErrorAction SilentlyContinue).'(default)')"
-          }
-          function Go($f, $a) { $p = Start-Process $f $a -Wait -PassThru; "끝값 $($p.ExitCode)" }
-          Write-Host "LOOK 0.4.5 $(Go $was '/S')"
-          Copy-Item "$menu\Papertab.lnk" $desk; Copy-Item "$menu\Papertab.lnk" $pin; Copy-Item "$menu\Papertab.lnk" "$pin\BetterMS Native.lnk"
-          Look '0.4.5'
-          # 옛 앱이 켜져 있으면 기다린다. 진짜 앱은 여기서 창을 못 띄울 수 있어 파일을 열어 둔다.
-          $hold = [IO.File]::Open("$env:LOCALAPPDATA\BetterMS Native\betterms-native.exe", 'Open', 'Read', 'Read')
-          $p = Start-Process $new '/S' -Wait -PassThru; Write-Host "LOOK 쓰는 중이면 멈춤 $($p.ExitCode)"
-          $p = Start-Process $new '/S /WAIT' -PassThru; Start-Sleep 4; Write-Host "LOOK 기다림 $(-not $p.HasExited)"; $hold.Close(); $p.WaitForExit(40000) | Out-Null
-          Look '0.4.6'
-          Write-Host "LOOK 한 번 더 $(Go $new '/S')"
-          Look '0.4.6 다시'
-          Start-Process "$env:LOCALAPPDATA\Papertab\uninstall.exe" /S -Wait; Start-Sleep 8
-          Remove-Item "$pin\*.lnk"
-          Look '지운 뒤'
-          Write-Host "LOOK 고른 폴더 0.4.5 $(Go $was '/S /D=C:\mine')"
-          Write-Host "LOOK 고른 폴더 0.4.6 $(Go $new '/S')"
-          Look '고른 폴더'
+      - run: |
+          for n in marhs2/betterms Marhs2/Papertab; do
+            c() { curl -q -fsSL --proto =https --proto-redir =https --connect-timeout 15 -A Papertab "$@"; }
+            c --max-filesize 8000000 -o l.json -w "LOOK $n 목록 %{http_code} 넘어감 %{num_redirects}\n" "https://api.github.com/repos/$n/releases?per_page=20"
+            echo "LOOK $n 가장 새것 $(jq -r '.[0].tag_name' l.json)"
+            c -o s -w "LOOK $n 파일 %{http_code} 넘어감 %{num_redirects} %{size_download}\n" "https://github.com/$n/releases/download/native-v0.4.5/BetterMS-native_0.4.5_mac.dmg.sig"
+          done
