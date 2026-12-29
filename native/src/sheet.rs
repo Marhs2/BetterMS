@@ -522,7 +522,7 @@ impl Sheet {
             body: Arc::new(b), order: None, lines: Axis::new(high, vec![]), high: Axis::new(high, heights), merges: vec![], joined: Arc::new((joined, span)), freeze: [0; 2], fixed,
             col_look: list("cols").iter().map(|c| (n(&c[0]) as u32, n(&c[1]) as u32, n(&c[3]) as usize)).filter(|c| c.2 > 0).collect(),
             grid: v["grid"] == true, count: [0; 2], used, ends: used, cut: cut(n(&v["csv"]["rows"]) as u64, n(&v["csv"]["cols"]) as u64), page: setup(&v["page"]),
-            tables: list("tables").iter().map(|t| Table::new(four(&t["at"]), t["on"].as_array().map_or(vec![], |a| a.iter().map(|c| n(c) as u32).collect()), used[0])).collect(),
+            tables: list("tables").iter().map(|t| Table::new(four(&t["at"]), t["on"].as_array().map_or(vec![], |a| a.iter().map(|c| n(c) as u32).collect()), used[0]).loose(t["loose"] == true)).collect(),
             rows_off: off.into_keys().collect(), cols_off: list("cols").iter().filter(|c| c[4].is_number()).flat_map(|c| (n(&c[0]) as u32..=n(&c[1]) as u32).map(|i| (i, n(&c[4])))).collect(),
             links: Arc::new(links), notes: Default::default(), picks: Arc::new(list("picks").iter().map(four).collect()), pivots: Arc::new(list("pivots").iter().map(four).collect()), csv, filed: list("tables").iter().map(|t| t["rules"].clone()).collect(), figs: Arc::new(list("drawings").iter().filter_map(|d| Fig::deserialize(d).ok()).collect()), art: None, drawn: 0, fig_rows: vec![], fmts: Default::default(), d1904: false, cols,
         };

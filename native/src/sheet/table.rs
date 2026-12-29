@@ -34,9 +34,12 @@ pub struct Table {
     pub sort: Option<(u32, bool)>,
     /// 자료의 끝까지다. 파일이 바뀌어 길어지면 따라 늘린다.
     full: bool,
+    /// 아래에 이어지는 자료까지 늘려도 되는가. 파일의 표(엑셀의 "표")는 제자리를 지킨다.
+    loose: bool,
 }
 impl Table {
-    pub fn new(at: [u32; 4], on: Vec<u32>, end: u32) -> Table { Table { at: [at[0], at[1], at[2].min(end).max(at[0]), at[3]], on, rules: BTreeMap::new(), sort: None, full: at[2] == end } }
+    pub fn loose(self, loose: bool) -> Table { Table { loose, ..self } }
+    pub fn new(at: [u32; 4], on: Vec<u32>, end: u32) -> Table { Table { at: [at[0], at[1], at[2].min(end).max(at[0]), at[3]], on, rules: BTreeMap::new(), sort: None, full: at[2] == end, loose: true } }
     pub fn has(&self, r: u32, c: u32) -> bool { inside(self.at, r, c) }
 }
 
@@ -373,13 +376,57 @@ impl Sheet {
         let most = (a..=e.min(a + 9)).map(many).max().unwrap_or(0);
         if f > b { while a < e && (many(a) as f64) < (most as f64 * 0.6).max(2.0) { a += 1 } }
         // 바로 아래 붙은 합계 줄은 자료와 섞지 않는다.
-        let total = self.row_at(e).map(|i| self.view(i)).find(|v| !v.text.is_empty()).map(|v| v.text.split_whitespace().collect::<String>().to_lowercase());
-        if e > a + 1 && total.is_some_and(|t| ["합계", "총계", "계", "total"].contains(&t.as_str())) { e -= 1 }
+        if e > a + 1 && self.total(e) { e -= 1 }
         // 두 줄 머리글은 아래 줄을 쓴다. 세로로 합친 칸의 이름은 `val`이 찾아 준다.
         let first = a;
         for m in self.joined.0.iter().filter(|m| m[0] == first && m[2] - m[0] < 4 && m[2] < e && m[1] >= b && m[3] <= f) { a = a.max(m[2]) }
         Some([a, b, e, f])
     }
+    fn total(&self, r: u32) -> bool {
+        let t = self.row_at(r).map(|i| self.view(i)).find(|v| !v.text.is_empty()).map(|v| v.text.split_whitespace().collect::<String>().to_lowercase());
+        t.is_some_and(|t| ["합계", "총계", "계", "total"].contains(&t.as_str()))
+    }
+    /// 필터가 걸려야 할 마지막 행. 파일에 적힌 자리 아래로 늘어난 자료와, 빈 행을 사이에 두고 이어지는 같은 표의 자료까지다.
+    /// 합계 줄이나 따로 있는 표는 거르지 않는다. 엑셀은 빈 행에서 멈추지만, 그러면 화면 아래쪽이 걸러지지 않은 것을 알기 어렵다.
+    pub fn reach(&self, t: &Table) -> u32 {
+        let [a, b, mut e, f] = t.at;
+        if !t.loose || self.csv.is_some() { return e }
+        let next = self.tables.iter().map(|t| t.at).chain(self.pivots.iter().copied()).filter(|x| x[0] > e && x[1] <= f && x[3] >= b).map(|x| x[0]).min();
+        let end = next.map_or(self.ends[0], |r| r - 1).min(self.ends[0]);
+        let some = |r: u32| (b..=f).any(|c| self.full(r, c));
+        while e < end {
+            // shortcut: 빈 행이 열 줄 넘게 이어지면 다른 표로 본다.
+            let Some(r) = (e + 1..=end.min(e + 11)).find(|r| some(*r)).filter(|r| !self.total(*r)) else { break };
+            if r > e + 1 {
+                // 숫자가 있던 열에 숫자가 있거나 위에 나온 글이 다시 나오면 같은 표다. 숫자 자리에 글이 있으면 다른 표의 머리글이고, 옆으로 더 넓어도 다른 표다.
+                let num = |r: u32, c: u32| self.val(r, c).filter(|v| !v.text.is_empty()).map(|v| self.num(&v).is_some());
+                let was = |c: u32| (a + 1..=e).rev().take(50).find_map(|r| num(r, c));
+                let l: Vec<(bool, bool)> = (b..=f).filter_map(|c| Some((was(c)?, num(r, c)?))).collect();
+                let again = || (b..=f).any(|c| self.val(r, c).is_some_and(|v| !v.text.is_empty() && (a + 1..=e).rev().take(200).any(|r| self.val(r, c).is_some_and(|x| x.text == v.text))));
+                if !l.contains(&(true, true)) && !again() || l.contains(&(true, false)) || b > 0 && self.full(r, b - 1) || self.full(r, f + 1) { break }
+            }
+            e = r;
+        }
+        e
+    }
+    /// 표를 `reach`까지 늘린다.
+    pub fn stretch(&mut self, t: usize) { let e = self.reach(&self.tables[t]); let end = self.ends[0]; let t = &mut self.tables[t]; if e > t.at[2] { t.at[2] = e; t.full = e == end } }
+    /// 필터를 걸 표. 없으면 만들고, 여러 줄을 골랐으면 고른 곳(파일의 행)을 모두 넣는다.
+    pub fn sieve(&mut self, r: u32, c: u32, one: bool, sel: [u32; 4]) -> Result<usize, String> {
+        let n = self.tables.len();
+        let i = self.table(r, c, one)?;
+        if i == n && sel[2] > sel[0] && self.csv.is_none() {
+            let (at, end) = (self.tables[i].at, self.ends);
+            let mut to = [at[0], at[1].min(sel[1]), at[2].max(sel[2].min(end[0])), at[3].max(sel[3].min(end[1]))];
+            if to[2] > at[2] && self.total(to[2]) { to[2] -= 1 }
+            let clear = |t: &Table| t.at[0] > to[2] || t.at[2] < to[0] || t.at[1] > to[3] || t.at[3] < to[1];
+            if self.tables[..i].iter().all(clear) { self.tables[i] = Table::new(to, vec![], end[0]) }
+        }
+        self.stretch(i);
+        Ok(i)
+    }
+    /// 표 아래에 걸러지지 않는 자료가 더 있는가. 합계 한 줄은 세지 않는다.
+    pub fn more(&self, t: usize) -> bool { let [_, b, e, f] = self.tables[t].at; (e + 1..=self.ends[0]).any(|r| !self.total(r) && (b..=f).any(|c| self.full(r, c))) }
     /// 고른 자리의 표. 없으면 둘레를 살펴 새로 만든다. `one`: 한 줄만 골랐으므로 그 줄이 머리글이다.
     pub fn table(&mut self, r: u32, c: u32, one: bool) -> Result<usize, String> {
         if let Some(i) = self.table_at(r, c) { return Ok(i) }
@@ -639,6 +686,28 @@ mod tests {
         s.wipe(t);
         s.arrange();
         assert!(s.used[0] == 6 && !s.dirty());
+    }
+
+    /// 빈 행 아래로 이어지는 자료와, 저장한 뒤 늘어난 자료까지 거른다. 합계와 따로 있는 표는 그대로 둔다.
+    #[test]
+    fn filters_reach_the_end() {
+        let on = |rows: &[&str], more: &str, sel: [u32; 4]| { let mut s = sheet(rows, more); let i = s.sieve(sel[0], sel[1], false, sel).unwrap(); (s.tables[i].at, s.more(i)) };
+        let one = [1, 0, 1, 0];
+        assert_eq!(on(&["지점|금액", "가|1", "나|2", "|", "가|3", "|", "|", "다|4", "합계|10"], "", one), ([0, 0, 7, 1], false));
+        assert_eq!(on(&["이름|부서", "가|총무", "나|영업", "|", "다|영업"], "", one), ([0, 0, 4, 1], false));
+        // 따로 있는 표: 숫자 자리에 머리글이 있거나 옆으로 더 넓다. 모두 골랐으면 고른 대로 한다.
+        let two = ["지점|금액", "가|1", "나|2", "|", "지점|수량", "가|3"];
+        assert_eq!((on(&two, "", one), on(&two, "", [0, 0, 99, 1])), (([0, 0, 2, 1], true), ([0, 0, 5, 1], false)));
+        assert_eq!(on(&["지점|금액|", "가|1|", "||", "가|3|x"], "", one), ([0, 0, 1, 1], true));
+        assert_eq!(on(&["이름|부서", "가|총무", "|", "제목|"], "", one), ([0, 0, 1, 1], true));
+        // 파일에 적힌 자리는 거를 때 늘어난다. 엑셀의 "표"는 제자리를 지킨다.
+        let grown = ["지점|금액", "가|1", "나|2", "가|3", "나|4", "합계|10"];
+        for (loose, e) in [(true, 4), (false, 2)] { assert_eq!(on(&grown, &format!(",\"tables\":[{{\"at\":[0,0,2,1],\"on\":[],\"loose\":{loose}}}]"), one).0, [0, 0, e, 1]) }
+        let mut s = sheet(&grown, ",\"tables\":[{\"at\":[0,0,2,1],\"on\":[],\"loose\":true}]");
+        s.tables[0].rules.insert(0, Rule { set: Some(["가".to_string()].into()), ..Rule::default() });
+        s.stretch(0);
+        s.arrange();
+        assert_eq!(col(&s, 1), ["금액", "1", "3", "10"]);
     }
 
     #[test]

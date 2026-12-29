@@ -59,7 +59,7 @@ fn sheet_extras() {
     assert_eq!((head["hidden"].as_array().unwrap().len(), &head["page"]["wide"], &head["page"]["titles"], &head["page"]["area"]), (3, &json!(true), &json!([2, 2]), &json!([[0, 0, 242, 7]])));
     // 걸러 둔 표는 숨은 행을 원래 높이와 함께 알린다.
     let (head, _) = sheet(&v, 1);
-    assert_eq!(head["tables"], json!([{ "at": [0, 0, 20, 1], "on": [0], "rules": [[0, { "blank": false, "vals": ["서울"] }]] }]));
+    assert_eq!(head["tables"], json!([{ "at": [0, 0, 20, 1], "loose": true, "on": [0], "rules": [[0, { "blank": false, "vals": ["서울"] }]] }]));
     assert_eq!(head["hidden"].as_array().unwrap().len(), 16);
     assert_eq!(head["links"]["0,3"], "#'주문'!C20");
     // 통계는 칸과 같은 표시 형식으로 적는다.

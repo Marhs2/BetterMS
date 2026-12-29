@@ -283,7 +283,8 @@ impl Book {
             }).collect();
             Some(json!({ "at": at, "on": on, "rules": rules }))
         };
-        let mut tables: Vec<Value> = x.c("autoFilter").and_then(filter).into_iter().collect();
+        // 시트의 필터는 아래에 자료가 늘면 따라 늘고, 표의 것은 표의 자리를 지킨다.
+        let mut tables: Vec<Value> = x.c("autoFilter").and_then(filter).map(|mut f| { f["loose"] = json!(true); f }).into_iter().collect();
         let rels = self.pkg.rels(path);
         for t in x.c("tableParts").iter().flat_map(|t| t.cs("tablePart")) {
             if let Some(tb) = t.a("r:id").and_then(|r| rels.get(r)).and_then(|r| self.pkg.xml(&r.target)) {

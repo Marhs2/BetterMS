@@ -208,14 +208,15 @@ impl View {
     /// 고른 자리의 (파일의 행, 열, 한 줄만 여러 칸 골랐는지)
     fn spot(&self) -> Option<(u32, u32, bool)> { let (s, n) = (self.sheet.as_ref()?, self.norm()); Some((s.file(self.sel[0]), self.sel[1], n[0] == n[2] && n[3] > n[1] && !s.single(n))) }
     /// 고른 자리의 표에 하는 일. 돌려준 말을 알린다.
-    fn on_table(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Sheet, usize, u32) -> Result<String, String>) {
-        let Some((r, c, one)) = self.spot() else { return };
-        let said = self.change(cx, |s| { let i = s.table(r, c, one)?; let at = s.tables[i].at; f(s, i, c.clamp(at[1], at[3])) });
+    /// `sieve`: 거르는 일이면 아래에 이어지는 자료까지 표에 넣는다.
+    fn on_table(&mut self, sieve: bool, cx: &mut Context<Self>, f: impl FnOnce(&mut Sheet, usize, u32) -> Result<String, String>) {
+        let (Some((r, c, one)), n) = (self.spot(), self.norm()) else { return };
+        let said = self.change(cx, |s| { let i = if sieve { let at = [s.file(n[0]), n[1], s.file(n[2]), n[3]]; s.sieve(r, c, one, if s.single(n) { [r, c, r, c] } else { at })? } else { s.table(r, c, one)? }; let at = s.tables[i].at; f(s, i, c.clamp(at[1], at[3])) });
         if let Some(t) = said.filter(|t| !t.is_empty()) { cx.emit(note("sheet", t)) }
     }
     /// 고른 열로 정렬한다. 고칠 수 있는 시트는 행을 실제로 옮겨 파일에도 남고, 아니면 보이는 차례만 바꾼다.
     fn sort(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_edit() { return self.on_table(cx, |s, i, c| s.sort(i, c, down)) }
+        if !self.can_edit() { return self.on_table(false, cx, |s, i, c| s.sort(i, c, down)) }
         let (Some(s), Some((r, c, one))) = (self.sheet.as_ref(), self.spot()) else { return };
         let mut s = (**s).clone();
         match s.table(r, c, one) { Ok(i) => { let at = s.tables[i].at; self.sort_rows(s, i, c.clamp(at[1], at[3]), down, window, cx) } Err(e) => cx.emit(note("sheet", e)) }
@@ -242,8 +243,8 @@ impl View {
     }
     fn switch(&mut self, cx: &mut Context<Self>) {
         let n = self.sheet.as_ref().map_or(0, |s| s.tables.len());
-        self.on_table(cx, |s, i, _| {
-            if s.tables.len() > n { return Ok("필터를 켰습니다".into()) }
+        self.on_table(true, cx, |s, i, _| {
+            if s.tables.len() > n { return Ok(if s.more(i) { format!("필터를 {}행까지 켰습니다. 더 아래까지 거르려면 모두 고른 뒤 켜 주세요", s.tables[i].at[2] + 1) } else { "필터를 켰습니다".into() }) }
             s.wipe(i);
             s.tables.remove(i);
             s.arrange();
@@ -252,7 +253,7 @@ impl View {
     }
     fn only(&mut self, cx: &mut Context<Self>) {
         let Some((r, _, _)) = self.spot() else { return };
-        self.on_table(cx, |s, i, c| {
+        self.on_table(true, cx, |s, i, c| {
             if r <= s.tables[i].at[0] || r > s.tables[i].at[2] { return Err("머리글 아래의 값을 고른 뒤 다시 해 주세요".into()) }
             let v = s.val(r, c).map_or(String::new(), |v| v.text.into());
             s.tables[i].rules.insert(c, Rule { set: Some([v].into()), ..Rule::default() });
@@ -267,17 +268,19 @@ impl View {
     pub(super) fn filter_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.has_choices() && self.can_edit() { return self.choose(window, cx) }
         let mut at = None;
-        self.on_table(cx, |_, i, c| { at = Some((i, c)); Ok(String::new()) });
+        self.on_table(false, cx, |_, i, c| { at = Some((i, c)); Ok(String::new()) });
         if let Some((i, c)) = at { self.open_filter(i, c, window, cx) }
     }
     pub(super) fn open_filter(&mut self, t: usize, c: u32, window: &mut Window, cx: &mut Context<Self>) {
         if self.book.was.take() == Some((t, c)) { return }
         let Some(s) = self.sheet.clone() else { return };
-        let tb = &s.tables[t];
+        let mut tb = s.tables[t].clone();
+        // 여는 것만으로 파일이 바뀌지 않도록, 넓힌 자리는 거를 때 적는다.
+        tb.at[2] = s.reach(&tb);
         // 다른 열의 필터를 지난 행에 있는 값만 보인다.
         let mut all: HashMap<&str, (usize, Option<f64>)> = HashMap::new();
         let (mut nums, mut words, mut dated, mut hint) = (0, 0, false, String::new());
-        for r in (tb.at[0] + 1..=tb.at[2]).filter(|r| !s.rows_off.contains(r) && s.passes(tb, *r, Some(c))) {
+        for r in (tb.at[0] + 1..=tb.at[2]).filter(|r| !s.rows_off.contains(r) && s.passes(&tb, *r, Some(c))) {
             let v = s.val(r, c);
             let text = v.as_ref().map_or("", |v| v.text);
             let e = all.entry(text).or_insert_with(|| {
@@ -320,7 +323,7 @@ impl View {
         let rule = Rule { not: off > 0 && off < p.on.len(), set, op: p.op.filter(|_| !a.said.trim().is_empty() || p.op == Some(Op::In) && !b.said.trim().is_empty()).map(|o| (o, a, b)) };
         let (t, c) = (p.t, p.c);
         if s.tables[t].rules.get(&c).cloned().unwrap_or_default() == rule { return }
-        self.change(cx, |s| { if rule == Rule::default() { s.tables[t].rules.remove(&c); } else { s.tables[t].rules.insert(c, rule); } s.arrange(); Ok(()) });
+        self.change(cx, |s| { if rule == Rule::default() { s.tables[t].rules.remove(&c); } else { s.tables[t].rules.insert(c, rule); s.stretch(t); } s.arrange(); Ok(()) });
     }
     /// 찾는 말에 맞는 값들
     fn sought(&self, p: &Pop, cx: &gpui::App) -> Vec<usize> {
