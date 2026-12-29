@@ -5,7 +5,7 @@ on:
   push:
     branches: ["**"]
     tags: ["native-v*"]
-    paths: ["native/**", ".github/workflows/mac.yml"]
+    paths: ["native/**", ".github/workflows/mac.yml", ".github/tested.sh"]
   workflow_dispatch:
 
 permissions:
@@ -15,7 +15,34 @@ concurrency:
   group: mac-${{ github.ref }}
 
 jobs:
+  # 게시할 때 이 커밋으로 확인을 통과한 파일이 있으면 그것을 쓴다. 없거나 받지 못하면 새로 빌드한다.
+  tested:
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      found: ${{ steps.up.outcome == 'success' }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: get
+        continue-on-error: true
+        run: .github/tested.sh mac.yml BetterMS-mac
+      - id: up
+        if: steps.get.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: BetterMS-mac
+          path: out
+          if-no-files-found: error
+
   build:
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.found != 'true' }}
     # metal 컴파일러가 Xcode에 들어 있는 마지막 이미지다.
     runs-on: macos-15
     timeout-minutes: 60
@@ -51,8 +78,8 @@ jobs:
         run: exit 1
 
   release:
-    if: startsWith(github.ref, 'refs/tags/native-v')
-    needs: build
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/native-v') && (needs.tested.outputs.found == 'true' || needs.build.result == 'success') }}
+    needs: [tested, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
