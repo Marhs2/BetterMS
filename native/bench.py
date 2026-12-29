@@ -88,7 +88,7 @@ def titled(pids):
         pid, text = ctypes.c_ulong(), ctypes.create_unicode_buffer(300)
         ctypes.windll.user32.GetWindowThreadProcessId(ctypes.c_void_p(h), ctypes.byref(pid))
         ctypes.windll.user32.GetWindowTextW(ctypes.c_void_p(h), text, 300)
-        if pid.value in pids and text.value.endswith(" - BetterMS"):
+        if pid.value in pids and text.value.endswith((" - BetterMS", " - Papertab")):
             found.append(h)
         return True
 

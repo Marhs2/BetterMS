@@ -25,6 +25,7 @@ fn how() -> How {
 }
 fn writable(d: &Path) -> bool { let t = d.join(format!(".betterms-{}", std::process::id())); std::fs::write(&t, "").is_ok_and(|_| std::fs::remove_file(&t).is_ok()) }
 
+/// 이름을 Papertab으로 바꾸기 전의 앱도 이 이름으로 찾으므로 그대로 둔다.
 fn file(v: V, how: &How) -> String {
     let tail = match how { How::Setup => "x64-setup.exe", How::Page if cfg!(windows) => "x64-portable.zip", _ => "mac.dmg" };
     format!("BetterMS-native_{}_{tail}", name(v))
@@ -55,7 +56,7 @@ fn curl(args: &[&str]) -> Result<Vec<u8>, String> {
     let at = if cfg!(windows) { format!(r"{}\System32\curl.exe", std::env::var("SystemRoot").unwrap_or(r"C:\Windows".into())) } else { "/usr/bin/curl".into() };
     let mut c = Command::new(at);
     // 사용자의 curl 설정이 끼어들지 않게 한다.
-    c.args(["-q", "-fsSL", "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "15", "--speed-time", "60", "--speed-limit", "1", "-A", "BetterMS"]).args(args);
+    c.args(["-q", "-fsSL", "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "15", "--speed-time", "60", "--speed-limit", "1", "-A", "Papertab"]).args(args);
     run(c)
 }
 fn run(mut c: Command) -> Result<Vec<u8>, String> {

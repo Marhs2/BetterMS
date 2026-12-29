@@ -13,14 +13,16 @@ RequestExecutionLevel user
 ; "연결 프로그램"에 올릴 확장자 목록(EachExt)을 지금 앱과 함께 쓴다.
 !include "..\installer.nsh"
 
-!define NAME "BetterMS Native"
+!define NAME "Papertab"
+; 이름을 바꾸기 전의 것. 설치 폴더와 레지스트리 자리로 계속 써서, 전에 설치한 것 위에 그대로 덮는다.
+!define ID "BetterMS Native"
 !define EXE "betterms-native.exe"
 !define PROGID "BetterMS.Native"
-!define UNINST "Software\Microsoft\Windows\CurrentVersion\Uninstall\${NAME}"
+!define UNINST "Software\Microsoft\Windows\CurrentVersion\Uninstall\${ID}"
 
 Name "${NAME}"
 OutFile "target\release\BetterMS-native_${VERSION}_x64-setup.exe"
-InstallDir "$LOCALAPPDATA\${NAME}"
+InstallDir "$LOCALAPPDATA\${ID}"
 InstallDirRegKey HKCU "${UNINST}" "InstallLocation"
 VIProductVersion "${VERSION}.0"
 VIAddVersionKey "FileDescription" "${NAME} Setup"
@@ -47,11 +49,11 @@ VIAddVersionKey "LegalCopyright" ""
 
 LangString DESKTOP ${LANG_KOREAN} "바탕 화면에 바로 가기 만들기"
 LangString DESKTOP ${LANG_ENGLISH} "Create a desktop shortcut"
-LangString BUSY ${LANG_KOREAN} "${NAME}가 열려 있습니다. 창을 닫은 뒤 [다시 시도]를 누르세요."
+LangString BUSY ${LANG_KOREAN} "${NAME}이 열려 있습니다. 창을 닫은 뒤 [다시 시도]를 누르세요."
 LangString BUSY ${LANG_ENGLISH} "${NAME} is open. Close its window, then choose Retry."
-LangString FAIL ${LANG_KOREAN} "${NAME}를 설치하지 못했습니다. 창을 모두 닫은 뒤 다시 해 주세요."
+LangString FAIL ${LANG_KOREAN} "${NAME}을 설치하지 못했습니다. 창을 모두 닫은 뒤 다시 해 주세요."
 LangString FAIL ${LANG_ENGLISH} "${NAME} could not be installed. Close all its windows and try again."
-LangString OLD ${LANG_KOREAN} "${NAME}는 64비트 Windows 10 이상에서 쓸 수 있습니다."
+LangString OLD ${LANG_KOREAN} "${NAME}은 64비트 Windows 10 이상에서 쓸 수 있습니다."
 LangString OLD ${LANG_ENGLISH} "${NAME} needs 64-bit Windows 10 or later."
 
 ; 앱이 스스로 새 버전으로 바꿀 때 `/S /RUN`이나 `/S /WAIT`로 부른다. 앱이 끝나기를 30초까지 기다리고 설치한다. `/RUN`은 다시 켠다.
@@ -133,6 +135,11 @@ Section
   File "..\assets\PRETENDARD-LICENSE.txt"
   WriteUninstaller "$INSTDIR\uninstall.exe"
   CreateShortcut "$SMPROGRAMS\${NAME}.lnk" "$INSTDIR\${EXE}"
+  Delete "$SMPROGRAMS\${ID}.lnk"
+  ${If} ${FileExists} "$DESKTOP\${ID}.lnk"
+    Delete "$DESKTOP\${ID}.lnk"
+    CreateShortcut "$DESKTOP\${NAME}.lnk" "$INSTDIR\${EXE}"
+  ${EndIf}
 
   WriteRegStr HKCU "Software\Classes\${PROGID}" "" "${NAME}"
   WriteRegStr HKCU "Software\Classes\${PROGID}\DefaultIcon" "" "$INSTDIR\${EXE},0"
@@ -143,7 +150,7 @@ Section
   WriteRegStr HKCU "${UNINST}" "DisplayName" "${NAME}"
   WriteRegStr HKCU "${UNINST}" "DisplayIcon" "$INSTDIR\${EXE},0"
   WriteRegStr HKCU "${UNINST}" "DisplayVersion" "${VERSION}"
-  WriteRegStr HKCU "${UNINST}" "Publisher" "BetterMS"
+  WriteRegStr HKCU "${UNINST}" "Publisher" "Papertab"
   WriteRegStr HKCU "${UNINST}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${UNINST}" "UninstallString" '"$INSTDIR\uninstall.exe"'
   WriteRegStr HKCU "${UNINST}" "QuietUninstallString" '"$INSTDIR\uninstall.exe" /S'

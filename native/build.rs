@@ -16,8 +16,8 @@ BEGIN
   BEGIN
     BLOCK "040904b0"
     BEGIN
-      VALUE "FileDescription", "BetterMS Native"
-      VALUE "ProductName", "BetterMS Native"
+      VALUE "FileDescription", "Papertab"
+      VALUE "ProductName", "Papertab"
       VALUE "FileVersion", "{v}"
       VALUE "ProductVersion", "{v}"
     END

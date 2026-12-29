@@ -5,7 +5,9 @@ use super::*;
 use crate::parts::{now, utc, zone};
 
 /// 기록에 적는 이름. 컴퓨터의 사용자 이름은 묻지 않고 파일에 남기지 않는다.
-const ME: &str = "BetterMS";
+const ME: &str = "Papertab";
+/// 이름을 바꾸기 전에 적은 것도 우리 것이다.
+const WAS: &str = "BetterMS";
 /// 반영하거나 되돌릴 것에 잠깐 붙이는 표시
 const PICK: &str = "bm-pick";
 /// `trackRevisions`까지의 차례. 여기에 없는 것은 모두 그 뒤에 온다.
@@ -29,7 +31,7 @@ impl Pen {
 }
 
 fn change(n: &str) -> bool { matches!(n, "ins" | "del" | "moveFrom" | "moveTo") }
-fn mine(n: &Node, name: &str) -> bool { n.name() == name && n.a("author").as_deref() == Some(ME) }
+fn mine(n: &Node, name: &str) -> bool { n.name() == name && n.a("author").is_some_and(|a| *a == *ME || *a == *WAS) }
 /// 문단 끝을 넣거나 지웠다는 표시
 pub(super) fn ends(p: &Node) -> impl Iterator<Item = &Node> { p.c("pPr").and_then(|q| q.c("rPr")).into_iter().flat_map(|r| &r.kids).filter(|k| change(k.name())) }
 pub(super) fn set_end(p: &mut Node, new: Vec<Node>) {

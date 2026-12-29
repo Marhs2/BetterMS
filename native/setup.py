@@ -4,11 +4,11 @@ import os, subprocess, sys, time, winreg
 import psutil
 from bench import OUT, SAMPLES, run
 
-NAME = "BetterMS Native"
-HOME = os.path.join(os.environ["LOCALAPPDATA"], NAME)
+NAME, ID = "Papertab", "BetterMS Native"
+HOME = os.path.join(os.environ["LOCALAPPDATA"], ID)
 EXE = os.path.join(HOME, "betterms-native.exe")
 LINK = os.path.join(os.environ["APPDATA"], r"Microsoft\Windows\Start Menu\Programs", NAME + ".lnk")
-KEYS = [r"Software\Microsoft\Windows\CurrentVersion\Uninstall" + "\\" + NAME, r"Software\Classes\BetterMS.Native"]
+KEYS = [r"Software\Microsoft\Windows\CurrentVersion\Uninstall" + "\\" + ID, r"Software\Classes\BetterMS.Native"]
 
 
 def value(key, name=""):

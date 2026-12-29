@@ -1395,7 +1395,7 @@ mod tests {
             o += &rest[..i];
             rest = &rest[i + 7..];
             rest = &rest[rest.find('"').unwrap() + 1..];
-            if let Some(r) = rest.strip_prefix(" w:author=\"BetterMS\" w:date=\"") { rest = &r[r.find('"').unwrap() + 1..] }
+            if let Some(r) = rest.strip_prefix(" w:author=\"Papertab\" w:date=\"") { rest = &r[r.find('"').unwrap() + 1..] }
         }
         o + rest
     }
@@ -1445,6 +1445,12 @@ mod tests {
         assert!(ask(json!([[1, 0], [1, 1]]), true, json!(["fmt", "갑", ""])).ends_with("<w:rPr><w:b/></w:rPr><w:t>라</w:t></w:r></w:p>"));
         assert!(ask(json!([[1, 0], [1, 0]]), false, Value::Null).ends_with("<w:rPr><w:i/></w:rPr><w:t>라</w:t></w:r></w:p>"));
         assert!(word(P).edit(&json!({ "at": [[0, 0], [0, 1]], "settle": true })).is_err());
+        // 이름을 바꾸기 전에 우리가 넣은 글은 지우면 바로 없어지고, 다른 사람의 것은 지운 표시가 남는다.
+        for (who, left) in [("BetterMS", false), ("Papertab", false), ("갑", true)] {
+            let mut w = tracked(&format!("<w:p>{}</w:p>", of("ins", who, "가나다")));
+            w.edit(&json!({ "at": [[0, 1], [0, 2]], "text": "" })).unwrap();
+            assert_eq!(body(&w).contains("delText"), left, "{who}");
+        }
         // 다른 사람이 넣은 글의 가운데에 쓰거나 지운다.
         let mut w = tracked(&format!("<w:p>{}</w:p>", of("ins", "갑", "가나다")));
         w.edit(&json!({ "at": [[0, 1], [0, 2]], "text": "x" })).unwrap();

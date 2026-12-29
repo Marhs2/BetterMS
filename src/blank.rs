@@ -174,7 +174,7 @@ fn hwpx() -> Vec<Part> {
     let foot = note("footNotePr", "-1", 283, "EACH_COLUMN") + &note("endNotePr", "14692344", 0, "END_OF_DOCUMENT");
     own(vec![
         ("mimetype", "application/hwp+zip".into()),
-        ("version.xml", format!(r#"{TOP}<hv:HCFVersion xmlns:hv="{HOST}/2011/version" tagetApplication="WORDPROCESSOR" major="5" minor="1" micro="1" buildNumber="0" os="1" xmlVersion="1.5" application="BetterMS" appVersion="{}"/>"#, env!("CARGO_PKG_VERSION"))),
+        ("version.xml", format!(r#"{TOP}<hv:HCFVersion xmlns:hv="{HOST}/2011/version" tagetApplication="WORDPROCESSOR" major="5" minor="1" micro="1" buildNumber="0" os="1" xmlVersion="1.5" application="Papertab" appVersion="{}"/>"#, env!("CARGO_PKG_VERSION"))),
         ("META-INF/container.xml", format!(r#"{TOP}<ocf:container xmlns:ocf="urn:oasis:names:tc:opendocument:xmlns:container" xmlns:hpf="http://www.hancom.co.kr/schema/2011/hpf"><ocf:rootfiles><ocf:rootfile full-path="Contents/content.hpf" media-type="application/hwpml-package+xml"/></ocf:rootfiles></ocf:container>"#)),
         ("META-INF/manifest.xml", format!(r#"{TOP}<odf:manifest xmlns:odf="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"/>"#)),
         ("settings.xml", format!(r#"{TOP}<ha:HWPApplicationSetting xmlns:ha="{HOST}/2011/app"><ha:CaretPosition listIDRef="0" paraIDRef="0" pos="0"/></ha:HWPApplicationSetting>"#)),

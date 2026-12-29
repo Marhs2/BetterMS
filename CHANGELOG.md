@@ -2,6 +2,13 @@
 
 버전마다 달라진 것을 새 버전부터 적습니다. 형식은 [Keep a Changelog](https://keepachangelog.com/ko/1.1.0/)를 따릅니다.
 
+## [0.5.0] - 2026-12-29
+
+### 변경
+- 프로그램 이름이 BetterMS에서 **Papertab**으로 바뀌었습니다. 창 제목, 메뉴, 바로 가기, 설치된 프로그램 목록에 새 이름이 보입니다.
+- 최근 문서, 설정, 자동 업데이트는 그대로 이어집니다. 받는 파일 이름과 설치 폴더는 바뀌지 않습니다.
+- Word: 변경 내용을 기록할 때 이름을 Papertab으로 적습니다. 전에 BetterMS로 적은 것도 이어서 고칠 수 있습니다.
+
 ## [0.4.4] - 2026-12-29
 
 ### 추가
@@ -99,6 +106,7 @@ WebView2 없이 도는 네이티브 버전의 첫 시험판입니다. 보기만 
 
 - 추가: Word, Excel, PowerPoint, PDF를 한 창에서 탭으로 보기
 
+[0.5.0]: https://github.com/marhs2/betterms/compare/native-v0.4.4...native-v0.5.0
 [0.4.4]: https://github.com/marhs2/betterms/compare/native-v0.4.3...native-v0.4.4
 [0.4.3]: https://github.com/marhs2/betterms/compare/native-v0.4.2...native-v0.4.3
 [0.4.2]: https://github.com/marhs2/betterms/compare/native-v0.4.0...native-v0.4.2

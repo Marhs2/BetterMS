@@ -225,12 +225,12 @@ impl Shell {
             Some(i) => {
                 self.bar.scroll_to_item(i + 1);
                 let v = self.tabs[i].read(cx);
-                window.set_window_title(&format!("{} - BetterMS", v.name));
+                window.set_window_title(&format!("{} - Papertab", v.name));
                 // 발표하는 동안 열린 문서가 키를 가져가지 않게 한다.
                 if self.play.is_none() { v.focus.clone().focus(window, cx) }
             }
             None => {
-                window.set_window_title("BetterMS");
+                window.set_window_title("Papertab");
                 self.home.update(cx, |h, cx| h.show(window, cx));
             }
         }
@@ -336,7 +336,7 @@ impl Shell {
         let under = div().children(self.at.map(|_| div().absolute().left(px(self.glide * w)).top_0().w(px(w)).h(px(38.0)).rounded_t(px(9.0)).bg(rgba(t.desk)).child(div().absolute().top_0().left(px(10.0)).right(px(10.0)).h(px(2.0)).rounded_b(px(2.0)).bg(rgba(t.mark)))));
         let tabs: Vec<_> = (0..n).map(|i| self.tab(i, w, t, cx).into_any_element()).collect();
         div().flex().flex_none().items_end().h(px(44.0)).bg(rgba(t.bar))
-            .child(button(t, "home", "BetterMS").mb(px(8.0)).ml(px(6.0 + lead)).mr(px(4.0)).font_weight(FontWeight::BOLD).text_color(rgba(t.ink)).on_click(cx.listener(|s, _, w, cx| s.show(None, w, cx))))
+            .child(button(t, "home", "Papertab").mb(px(8.0)).ml(px(6.0 + lead)).mr(px(4.0)).font_weight(FontWeight::BOLD).text_color(rgba(t.ink)).on_click(cx.listener(|s, _, w, cx| s.show(None, w, cx))))
             .child(div().id("tabs").relative().flex().min_w_0().h(px(38.0)).overflow_x_scroll().track_scroll(&self.bar).child(under).children(tabs))
             .child(button(t, "add", "").aria_label("열기와 새 문서").mb(px(8.0)).mx(px(4.0)).child(icon::line("plus", t.ink, 16.0)).on_click(cx.listener(|s, e: &gpui::ClickEvent, w, cx| s.add_menu(e.position(), w, cx))))
             .child(div().flex_1().h_full().window_control_area(WindowControlArea::Drag).when(MAC, |d| d.on_mouse_down(MouseButton::Left, |e, w, _| if e.click_count == 2 { w.titlebar_double_click() } else { w.start_window_move() })))
@@ -388,7 +388,7 @@ fn menus(cx: &mut App) {
     cx.on_action(|_: &Zoom, cx| on(cx, |w| w.zoom_window()));
     cx.bind_keys([KeyBinding::new("cmd-h", Hide, None), KeyBinding::new("alt-cmd-h", HideOthers, None), KeyBinding::new("cmd-q", Quit, None), KeyBinding::new("cmd-m", Minimize, None)]);
     cx.set_menus([
-        Menu::new("BetterMS").items([MenuItem::action("BetterMS 가리기", Hide), MenuItem::action("기타 가리기", HideOthers), MenuItem::action("모두 보기", ShowAll), MenuItem::separator(), MenuItem::action("BetterMS 종료", Quit)]),
+        Menu::new("Papertab").items([MenuItem::action("Papertab 가리기", Hide), MenuItem::action("기타 가리기", HideOthers), MenuItem::action("모두 보기", ShowAll), MenuItem::separator(), MenuItem::action("Papertab 종료", Quit)]),
         Menu::new("윈도우").items([MenuItem::action("최소화", Minimize), MenuItem::action("확대/축소", Zoom)]),
     ]);
 }
@@ -430,7 +430,7 @@ fn main() {
         let options = WindowOptions {
             window_bounds: Some(if p.max { WindowBounds::Maximized(at) } else { WindowBounds::Windowed(at) }),
             window_min_size: Some(size(px(720.0), px(480.0))),
-            titlebar: Some(TitlebarOptions { title: Some("BetterMS".into()), appears_transparent: true, traffic_light_position: Some(gpui::point(px(15.0), px(15.0))) }),
+            titlebar: Some(TitlebarOptions { title: Some("Papertab".into()), appears_transparent: true, traffic_light_position: Some(gpui::point(px(15.0), px(15.0))) }),
             // 제목 줄에서 탭을 끌면 창이 아니라 탭이 움직이게 한다.
             app_owns_titlebar_drag: true,
             ..Default::default()

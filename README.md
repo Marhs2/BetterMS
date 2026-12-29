@@ -1,10 +1,10 @@
-# BetterMS
+# Papertab
 
-Word, Excel, PowerPoint, 한글, PDF를 한 창에서 탭으로 열고 고치는 Windows·Mac 프로그램입니다. Office나 한글이 없어도 됩니다.
+Word, Excel, PowerPoint, 한글, PDF를 한 창에서 탭으로 열고 고치는 Windows·Mac 프로그램입니다. Office나 한글이 없어도 됩니다. 0.4.4까지의 이름은 BetterMS였습니다.
 
 ## 설치
 
-[Releases](https://github.com/Marhs2/BetterMS/releases)에서 이름이 `BetterMS-native`로 시작하는 최신 파일을 받습니다.
+[Releases](https://github.com/Marhs2/BetterMS/releases)에서 이름이 `BetterMS-native`로 시작하는 최신 파일을 받습니다. 전에 설치한 앱이 스스로 업데이트할 수 있게 파일 이름은 그대로 둡니다.
 
 - Windows `x64-setup.exe`: 설치해서 쓰기
 - Windows `x64-portable.zip`: 압축을 풀고 `betterms-native.exe` 실행

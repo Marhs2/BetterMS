@@ -1,7 +1,7 @@
 # WebView2 없이 그리는 시제품. 지금 앱(위 폴더)과 따로 빌드한다: cd native && cargo run --release -- 파일.xlsx
 [package]
 name = "betterms-native"
-version = "0.4.4"
+version = "0.5.0"
 edition = "2021"
 publish = false
 

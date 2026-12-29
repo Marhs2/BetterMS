@@ -36,6 +36,8 @@ cat > "$app/Contents/Info.plist" <<XML
 <plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>com.betterms.native</string>
 <key>CFBundleName</key><string>BetterMS</string>
+<key>CFBundleDisplayName</key><string>BetterMS</string>
+<key>LSHasLocalizedDisplayName</key><true/>
 <key>CFBundleExecutable</key><string>betterms-native</string>
 <key>CFBundleIconFile</key><string>icon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
@@ -54,7 +56,10 @@ cat > "$app/Contents/Info.plist" <<XML
 </dict></array>
 </dict></plist>
 XML
-plutil -lint "$app/Contents/Info.plist"
+# 파일 이름은 BetterMS.app 그대로다. 전 버전이 이 이름으로 꺼내 바꾸고, 새로 받은 사람도 앱이 둘이 되지 않는다. 보이는 이름만 여기서 바꾼다.
+mkdir "$app/Contents/Resources/ko.lproj"
+printf '%s\n' 'CFBundleName = "Papertab";' 'CFBundleDisplayName = "Papertab";' > "$app/Contents/Resources/ko.lproj/InfoPlist.strings"
+plutil -lint "$app/Contents/Info.plist" "$app/Contents/Resources/ko.lproj/InfoPlist.strings"
 
 # shortcut: 애플 개발자 계정이 없어 임시로만 서명한다. 받는 사람이 처음 한 번 허락해야 열린다. 계정이 생기면 그 서명과 공증으로 바꾼다.
 # 내려받은 파일에 붙는 표시가 남아 있으면 서명이 되지 않는다.
@@ -62,6 +67,6 @@ xattr -cr "$app"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
 ln -s /Applications "$out/dmg/Applications"
-hdiutil create -quiet -volname BetterMS -srcfolder "$out/dmg" -format UDZO "$out/BetterMS-native_${v}_mac.dmg"
+hdiutil create -quiet -volname Papertab -srcfolder "$out/dmg" -format UDZO "$out/BetterMS-native_${v}_mac.dmg"
 ls -l "$out"/*.dmg
 lipo -info "$app/Contents/MacOS/betterms-native"
