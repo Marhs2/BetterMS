@@ -1,0 +1,69 @@
+# 잠깐 쓰는 확인: 0.4.5를 쓰던 컴퓨터가 파일 이름이 바뀐 새 버전으로 넘어가는지 본다. 앱은 빌드하지 않는다. 끝나면 지운다.
+name: Probe
+on:
+  push:
+    branches: ["claude/focused-cori-c4uvou"]
+    paths: [".github/workflows/probe.yml", ".github/probe/**"]
+permissions:
+  contents: read
+env:
+  GH_TOKEN: ${{ github.token }}
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          gh release download native-v0.4.5 -p '*_mac.dmg' -D old
+          hdiutil attach -quiet -nobrowse -readonly -mountpoint "$PWD/at" old/*.dmg; ditto at/BetterMS.app /Applications/BetterMS.app; hdiutil detach -quiet at
+          # 진짜 앱 대신 넣을 빈 프로그램. mac.sh는 그대로 돌린다.
+          mkdir -p bin; printf '%s\n' '#!/bin/bash' 't=$(rustc -vV | sed -n "s/^host: //p"); mkdir -p target/$t/release; cp /usr/bin/true target/$t/release/Papertab' > bin/cargo; chmod +x bin/cargo
+          cp .github/probe/mac.sh native/mac.sh; sed -i '' '1,/^version = /s/^version = .*/version = "0.4.6"/' native/Cargo.toml
+          PATH="$PWD/bin:$PATH" bash native/mac.sh
+          cd .github/probe/mac; OUT="$GITHUB_WORKSPACE/native/target/mac" cargo test -- --nocapture --test-threads=1
+          codesign --verify --strict /Applications/Papertab.app && echo "LOOK 서명 맞음"
+          /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f /Applications/Papertab.app
+          echo "LOOK 실행 파일 $(ls /Applications/Papertab.app/Contents/MacOS) 보이는 이름 $(mdls -raw -name kMDItemDisplayName /Applications/Papertab.app)"
+  win:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          gh release download native-v0.4.5 -p '*_x64-setup.exe' -D old; $was = (Get-Item old/*.exe).FullName
+          Copy-Item .github/probe/installer.nsi native/installer.nsi -Force
+          New-Item -ItemType Directory -Force native/target/release | Out-Null
+          # 진짜 앱 대신: 켜 두면 기다리는 프로그램
+          Copy-Item C:\Windows\System32\cmd.exe native/target/release/Papertab.exe
+          $nsis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+          if (-not (Test-Path $nsis)) { choco install nsis -y --no-progress | Out-Null }
+          & $nsis -V2 -INPUTCHARSET UTF8 -DVERSION=0.4.6 native/installer.nsi
+          $new = (Get-Item native/target/release/Papertab_0.4.6_x64-setup.exe).FullName
+          $menu = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs"; $desk = [Environment]::GetFolderPath('Desktop'); $pin = "$env:APPDATA\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar"
+          New-Item -ItemType Directory -Force $pin | Out-Null
+          function Look($t) {
+            $u = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -match 'BetterMS|Papertab' } | ForEach-Object { "$($_.DisplayName) $($_.DisplayVersion) $($_.InstallLocation)" }
+            $l = Get-ChildItem $menu, $desk, $pin -Filter *.lnk | Where-Object Name -match 'BetterMS|Papertab' | ForEach-Object { "$(Split-Path (Split-Path $_.FullName) -Leaf)/$($_.Name) -> $((New-Object -ComObject WScript.Shell).CreateShortcut($_.FullName).TargetPath)" }
+            $f = Get-ChildItem "$env:LOCALAPPDATA\BetterMS Native", "$env:LOCALAPPDATA\Papertab", C:\mine -ErrorAction SilentlyContinue | ForEach-Object { "$(Split-Path (Split-Path $_.FullName) -Leaf)/$($_.Name)" }
+            Write-Host "LOOK $t | 목록: $($u -join ', ') | 바로 가기: $($l -join ', ') | 파일: $($f -join ', ') | 열기: $((Get-ItemProperty 'HKCU:\Software\Classes\BetterMS.Native\shell\open\command' -ErrorAction SilentlyContinue).'(default)')"
+          }
+          function Go($f, $a) { $p = Start-Process $f $a -Wait -PassThru; "끝값 $($p.ExitCode)" }
+          Write-Host "LOOK 0.4.5 $(Go $was '/S')"
+          Copy-Item "$menu\Papertab.lnk" $desk; Copy-Item "$menu\Papertab.lnk" $pin; Copy-Item "$menu\Papertab.lnk" "$pin\BetterMS Native.lnk"
+          Look '0.4.5'
+          # 옛 앱이 켜져 있으면 기다린다. 진짜 앱은 여기서 창을 못 띄울 수 있어 파일을 열어 둔다.
+          $hold = [IO.File]::Open("$env:LOCALAPPDATA\BetterMS Native\betterms-native.exe", 'Open', 'Read', 'Read')
+          $p = Start-Process $new '/S' -Wait -PassThru; Write-Host "LOOK 쓰는 중이면 멈춤 $($p.ExitCode)"
+          $p = Start-Process $new '/S /WAIT' -PassThru; Start-Sleep 4; Write-Host "LOOK 기다림 $(-not $p.HasExited)"; $hold.Close(); $p.WaitForExit(40000) | Out-Null
+          Look '0.4.6'
+          Write-Host "LOOK 한 번 더 $(Go $new '/S')"
+          Look '0.4.6 다시'
+          Start-Process "$env:LOCALAPPDATA\Papertab\uninstall.exe" /S -Wait; Start-Sleep 8
+          Remove-Item "$pin\*.lnk"
+          Look '지운 뒤'
+          Write-Host "LOOK 고른 폴더 0.4.5 $(Go $was '/S /D=C:\mine')"
+          Write-Host "LOOK 고른 폴더 0.4.6 $(Go $new '/S')"
+          Look '고른 폴더'
