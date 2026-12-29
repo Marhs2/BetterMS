@@ -1,0 +1,47 @@
+# 잠깐 쓰는 확인: 파일 이름은 그대로 두고 맥에 보이는 이름만 바뀌는지 본다. 끝나면 지운다.
+name: Probe
+on:
+  push:
+    branches: ["claude/focused-cori-c4uvou"]
+    paths: [".github/workflows/probe.yml"]
+permissions:
+  contents: read
+jobs:
+  name:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - run: |
+          for n in BetterMS Papertab; do
+            app=/Applications/$n.app
+            mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/ko.lproj"
+            cp /usr/bin/true "$app/Contents/MacOS/x"
+            cat > "$app/Contents/Info.plist" <<XML
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+          <key>CFBundleIdentifier</key><string>probe.$n</string>
+          <key>CFBundleName</key><string>BetterMS</string>
+          <key>CFBundleDisplayName</key><string>BetterMS</string>
+          <key>LSHasLocalizedDisplayName</key><true/>
+          <key>CFBundleExecutable</key><string>x</string>
+          <key>CFBundlePackageType</key><string>APPL</string>
+          <key>CFBundleDevelopmentRegion</key><string>ko</string>
+          <key>CFBundleLocalizations</key><array><string>ko</string></array>
+          </dict></plist>
+          XML
+            printf '%s\n' 'CFBundleName = "Papertab";' 'CFBundleDisplayName = "Papertab";' > "$app/Contents/Resources/ko.lproj/InfoPlist.strings"
+            plutil -lint "$app/Contents/Info.plist" "$app/Contents/Resources/ko.lproj/InfoPlist.strings"
+            codesign --force --sign - "$app" && codesign --verify --strict "$app"
+          done
+          /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f /Applications/BetterMS.app /Applications/Papertab.app
+          sleep 5
+          cat > n.swift <<'S'
+          import Foundation
+          for n in ["BetterMS", "Papertab"] {
+            let p = "/Applications/\(n).app", b = Bundle(path: p)!
+            print("NAME", n, "->", FileManager.default.displayName(atPath: p), "|", b.localizedInfoDictionary?["CFBundleName"] ?? "-")
+          }
+          S
+          for l in ko en; do echo "NAME lang $l"; swift n.swift -AppleLanguages "($l)"; done
+          defaults write -g AppleLanguages '(ko)'; swift n.swift
