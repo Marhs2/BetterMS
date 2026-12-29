@@ -8,6 +8,24 @@ Word, Excel, PowerPoint, 한글, PDF를 한 창에서 탭으로 열고 고치는
 |---|---|
 | ![슬라이드 목록과 편집 도구가 있는 PowerPoint 화면](assets/readme/powerpoint.webp) | ![왼쪽에 한글 공문, 오른쪽에 PDF 보고서를 놓은 화면](assets/readme/split.webp) |
 
+## 빠르기
+
+켜서 문서 내용이 처음 보일 때까지 걸린 시간입니다.
+
+| 문서 | Papertab | LibreOffice |
+|---|---|---|
+| Excel, 작은 표 | **0.13초** | 0.93초 |
+| Excel, 50만 칸 | **0.50초** | 1.89초 |
+| Word, 241쪽 | **0.31초** | 1.55초 |
+| PowerPoint, 150장 | **0.25초** | 2.56초 |
+| 한글(hwpx), 183쪽 | **0.76초** | 재지 않음 |
+| PDF, 300쪽 | **0.14초** | 재지 않음 |
+| csv, 50MB | **1.68초** | 재지 않음 |
+
+메모리도 적게 씁니다. 위의 작은 Excel, Word, PowerPoint 문서를 연 뒤 Papertab은 32~73MB, LibreOffice는 158~224MB를 썼습니다. Windows 설치 파일은 11MB입니다.
+
+<sub>Papertab 0.4.6과 LibreOffice 26.8.3을 같은 Windows 서버(4코어, 메모리 16GB, 그래픽카드 없음)에서 5번씩 잰 가운데 값입니다. Excel 50만 칸은 2번 잰 평균입니다. 컴퓨터와 문서에 따라 다릅니다.</sub>
+
 ## 설치
 
 [Releases](https://github.com/Marhs2/Papertab/releases)에서 맨 위 버전의 파일을 받습니다.
