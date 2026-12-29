@@ -68,7 +68,7 @@ impl Shell {
         }
         l.push(Cmd::new("검색", "Ctrl+K", act(&me, |s, w, cx| s.palette(w, cx))).of("도움"));
         l.push(Cmd::new("단축키 보기", "F1", act(&me, |s, w, cx| s.help(w, cx))).of("도움"));
-        l.push(match &self.new {
+        l.push(match cx.try_global::<update::New>() {
             Some(n) if n.file.is_some() => Cmd::new(format!("{}로 바꾸고 다시 시작", n.name), "", act(&me, |s, w, cx| s.renew(w, cx))),
             _ => Cmd::new("새 버전 찾기", "", act(&me, |s, _, cx| s.seek_new(true, cx))),
         }.of("도움"));
@@ -253,11 +253,11 @@ impl Shell {
         cx.notify();
     }
 
-    /// 새 버전을 찾아 받아 두고 알린다. 묻지 않은 것(`asked`가 거짓)은 하루에 한 번만 하고, 틀려도 말하지 않는다.
+    /// 새 버전을 찾아 받아 두고 알린다. 묻지 않은 것(`asked`가 거짓)은 켤 때와 몇 시간마다 하고, 틀려도 말하지 않는다.
     pub fn seek_new(&mut self, asked: bool, cx: &mut Context<Self>) {
         let (p, t) = (cx.global::<Prefs>(), recent::now().timestamp().as_second());
-        // 시계를 뒤로 돌렸으면 다시 찾는다.
-        if !asked && (!p.update || (0..86400).contains(&(t - p.sought))) { return }
+        // 잇달아 껐다 켜도 GitHub의 한도를 넘지 않게 10분은 쉰다. 시계를 뒤로 돌렸으면 다시 찾는다.
+        if !asked && (!p.update || (0..600).contains(&(t - p.sought))) { return }
         prefs::change(cx, |p| p.sought = t);
         if asked { self.say(Note::new("update", "새 버전을 찾고 있습니다"), cx) }
         let job = cx.background_spawn(async { update::look() });
@@ -266,11 +266,13 @@ impl Shell {
     fn found(&mut self, l: Result<Option<update::New>, String>, asked: bool, cx: &mut Context<Self>) {
         let note = |t: String| Note::new("update", t);
         match l {
+            // 이미 알린 것을 되풀이하지 않는다.
+            Ok(Some(n)) if !asked && cx.try_global::<update::New>().is_some_and(|o| (&o.name, &o.file) == (&n.name, &n.file)) => {}
             Ok(Some(n)) => {
-                let page = n.page();
-                self.say(if n.file.is_some() { note(format!("새 버전 {}을 받아 두었습니다", n.name)).act("다시 시작해서 바꾸기", act(&cx.entity(), |s, w, cx| s.renew(w, cx))) }
+                let (page, own) = (n.page(), if cx.global::<Prefs>().update { ". 앱을 끄면 바뀝니다" } else { "" });
+                self.say(if n.file.is_some() { note(format!("새 버전 {}을 받아 두었습니다{own}", n.name)).act("다시 시작해서 바꾸기", act(&cx.entity(), |s, w, cx| s.renew(w, cx))) }
                     else { note(format!("새 버전 {}이 나왔습니다", n.name)).act("받는 곳 열기", Rc::new(move |_, cx| { os::browse(&page, cx); })) }, cx);
-                self.new = Some(n);
+                cx.set_global(n);
             }
             Ok(None) if asked => self.say(note(format!("지금 버전({})이 가장 새것입니다", update::NOW)), cx),
             Err(e) if asked => self.say(note(format!("새 버전을 확인하지 못했습니다. {e}")), cx),
@@ -279,16 +281,16 @@ impl Shell {
     }
     /// 저장하지 않은 것을 묻고 나서 새 버전으로 바꾸고, 보던 문서를 연 채로 다시 켠다.
     pub fn renew(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(new) = self.new.clone() else { return };
+        let Some(new) = cx.try_global::<update::New>().cloned() else { return };
         let l: Vec<_> = self.tabs.iter().filter(|v| v.read(cx).unsaved(cx)).cloned().collect();
         if !l.is_empty() { self.stop(window, cx); return self.sure(l, act(&cx.entity(), |s: &mut Shell, w, cx| s.renew(w, cx)), window, cx) }
         self.say(Note::new("update", "새 버전으로 바꾸고 있습니다"), cx);
-        let job = cx.background_spawn(async move { update::apply(&new) });
+        let job = cx.background_spawn(async move { update::apply(&new, true) });
         cx.spawn_in(window, async move |me, cx| {
             let done = job.await;
             let _ = me.update_in(cx, |s, w, cx| match done {
-                Ok(()) => { s.leave(w, cx); prefs::change(cx, |p| p.back = true); if cfg!(windows) { cx.quit() } else { cx.restart() } }
-                Err(e) => { let page = s.new.as_ref().map_or(String::new(), |n| n.page()); s.say(Note::new("update", format!("새 버전으로 바꾸지 못했습니다. {e}")).act("받는 곳 열기", Rc::new(move |_, cx| { os::browse(&page, cx); })), cx) }
+                Ok(()) => { s.leave(w, cx); cx.remove_global::<update::New>(); prefs::change(cx, |p| p.back = true); if cfg!(windows) { cx.quit() } else { cx.restart() } }
+                Err(e) => { let page = cx.try_global::<update::New>().map_or(String::new(), |n| n.page()); s.say(Note::new("update", format!("새 버전으로 바꾸지 못했습니다. {e}")).act("받는 곳 열기", Rc::new(move |_, cx| { os::browse(&page, cx); })), cx) }
             });
         }).detach();
     }
@@ -566,6 +568,13 @@ mod tests {
             // 파일이 없어진 채로 바꾸면 쓰던 것을 두고 알린다.
             s.found(Ok(Some(update::New::some("9.9.9", Some("/없음/a.dmg".into())))), false, cx);
             assert!(s.commands(cx).iter().any(|c| c.name == "9.9.9로 바꾸고 다시 시작"));
+            assert_eq!(said(s).unwrap(), ("새 버전 9.9.9을 받아 두었습니다. 앱을 끄면 바뀝니다".into(), true));
+            // 몇 시간 뒤에 다시 찾아도 같은 것은 또 알리지 않고, 물으면 알린다.
+            s.note = None;
+            s.found(Ok(Some(update::New::some("9.9.9", Some("/없음/a.dmg".into())))), false, cx);
+            assert!(said(s).is_none());
+            s.found(Ok(Some(update::New::some("9.9.9", Some("/없음/a.dmg".into())))), true, cx);
+            assert!(said(s).is_some());
         });
         s.update_in(cx, |s, w, cx| s.renew(w, cx));
         cx.run_until_parked();

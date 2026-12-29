@@ -58,6 +58,19 @@ if __name__ == "__main__":
     for p in mine(): p.kill()
     time.sleep(1)
     assert code == 0 and waited and new
+
+    # 앱을 끌 때처럼: 끝나기를 기다렸다가 바꾸기만 하고 다시 켜지 않는다. 쓰던 파일 자리에 표시를 남겨 정말 바뀌는지 본다.
+    with open(EXE, "ab") as f: f.write(b"old")
+    size, old = os.path.getsize(EXE), subprocess.Popen([EXE])
+    time.sleep(4)
+    again = subprocess.Popen([setup, "/S", "/WAIT"])
+    time.sleep(3)
+    waited = again.poll() is None
+    old.kill()
+    code = again.wait(60)
+    time.sleep(3)
+    print(f"설치: 끌 때 바꾸기 끝값 {code}, 기다림 {waited}, 바뀜 {size - os.path.getsize(EXE)}, 다시 켜짐 {len(mine())}, 파일 {sorted(os.listdir(HOME))}", flush=True)
+    assert code == 0 and waited and size - os.path.getsize(EXE) == 3 and not mine() and not os.path.exists(EXE + ".new")
     subprocess.run([os.path.join(HOME, "uninstall.exe"), "/S"], timeout=60)
     # 지우는 프로그램은 자기를 임시 폴더로 옮겨 다시 실행하고 바로 끝난다.
     until = time.time() + 30

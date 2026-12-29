@@ -53,6 +53,22 @@ with tempfile.TemporaryDirectory() as d:
             print(f"SHOT 인쇄-{name} {len(b)}")
             for i in range(0, len(b), 4000): print("B64 " + b[i:i + 4000])
 
+# 앱을 끌 때 하는 것처럼, 창 없이 켜서 이미 게시한 진짜 파일로 바꾼다. 서명이 없으면 쓰던 앱이 남아야 한다.
+with tempfile.TemporaryDirectory() as d:
+    copy, f = os.path.join(d, "BetterMS.app"), "BetterMS-native_0.4.3_mac.dmg"
+    sh("ditto", app, copy)
+    said = lambda: sh("plutil", "-extract", "CFBundleShortVersionString", "raw", os.path.join(copy, "Contents/Info.plist")).stdout.strip()
+    renew = lambda: sh(os.path.join(copy, "Contents/MacOS", NAME), "--renew", os.path.join(d, "update", f))
+    os.mkdir(os.path.join(d, "update"))
+    get = lambda n: sh("curl", "-fsSL", "-o", os.path.join(d, "update", n), "https://github.com/marhs2/betterms/releases/download/native-v0.4.3/" + n)
+    was = said()
+    get(f)
+    r = renew()
+    check("서명이 없으면 바꾸지 않기", r.returncode and said() == was, r.stderr.strip())
+    get(f + ".sig")
+    r = renew()
+    check("앱을 끌 때 새 버전으로 바꾸기", not r.returncode and said() == "0.4.3" and sorted(os.listdir(d)) == ["BetterMS.app", "update"], f"{was} → {said()} {r.stderr.strip()} {os.listdir(d)}")
+
 open_("매출.xlsx")
 time.sleep(8)
 check("Finder처럼 열기", len(pids()) == 1)

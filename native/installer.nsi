@@ -49,10 +49,12 @@ LangString DESKTOP ${LANG_KOREAN} "바탕 화면에 바로 가기 만들기"
 LangString DESKTOP ${LANG_ENGLISH} "Create a desktop shortcut"
 LangString BUSY ${LANG_KOREAN} "${NAME}가 열려 있습니다. 창을 닫은 뒤 [다시 시도]를 누르세요."
 LangString BUSY ${LANG_ENGLISH} "${NAME} is open. Close its window, then choose Retry."
+LangString FAIL ${LANG_KOREAN} "${NAME}를 설치하지 못했습니다. 창을 모두 닫은 뒤 다시 해 주세요."
+LangString FAIL ${LANG_ENGLISH} "${NAME} could not be installed. Close all its windows and try again."
 LangString OLD ${LANG_KOREAN} "${NAME}는 64비트 Windows 10 이상에서 쓸 수 있습니다."
 LangString OLD ${LANG_ENGLISH} "${NAME} needs 64-bit Windows 10 or later."
 
-; 앱이 스스로 새 버전으로 바꿀 때 `/S /RUN`으로 부른다. 앱이 끝나기를 30초까지 기다리고, 설치한 뒤 다시 켠다.
+; 앱이 스스로 새 버전으로 바꿀 때 `/S /RUN`이나 `/S /WAIT`로 부른다. 앱이 끝나기를 30초까지 기다리고 설치한다. `/RUN`은 다시 켠다.
 Var Wait
 Var Again
 
@@ -104,6 +106,11 @@ Function .onInit
     StrCpy $Again 1
     StrCpy $Wait 60
   ${EndIf}
+  ClearErrors
+  ${GetOptions} $0 "/WAIT" $1
+  ${IfNot} ${Errors}
+    StrCpy $Wait 60
+  ${EndIf}
 FunctionEnd
 
 Function Desktop
@@ -113,7 +120,15 @@ FunctionEnd
 Section
   !insertmacro WaitClosed
   SetOutPath "$INSTDIR"
-  File "target\release\${EXE}"
+  ; 풀다가 컴퓨터가 꺼져도 쓰던 앱이 남게, 옆에 다 푼 다음 한 번에 바꾼다. (REPLACE_EXISTING | WRITE_THROUGH)
+  File "/oname=${EXE}.new" "target\release\${EXE}"
+  System::Call 'kernel32::MoveFileExW(w "$INSTDIR\${EXE}.new", w "$INSTDIR\${EXE}", i 9) i .r0'
+  ${If} $0 = 0
+    Delete "$INSTDIR\${EXE}.new"
+    MessageBox MB_OK|MB_ICONSTOP "$(FAIL)" /SD IDOK
+    SetErrorLevel 2
+    Quit
+  ${EndIf}
   File "..\THIRD_PARTY.md"
   File "..\assets\PRETENDARD-LICENSE.txt"
   WriteUninstaller "$INSTDIR\uninstall.exe"

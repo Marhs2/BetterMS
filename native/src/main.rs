@@ -61,7 +61,6 @@ struct Shell {
     veil: Veil,
     note: Option<(Note, Task<()>)>,
     /// 찾은 새 버전
-    new: Option<update::New>,
     /// 알림이 뜰 때마다 움직임을 새로 한다.
     turn: usize,
     /// 같은 폴더의 파일 목록
@@ -106,7 +105,7 @@ impl Shell {
         Shell::watch(window, cx);
         let home = cx.new(|cx| Home::new(dark, cx));
         cx.subscribe_in(&home, window, |s, _, e, w, cx| match e { Go::Open(p) => s.open(p.clone(), w, cx), Go::Pick => s.pick(w, cx), Go::New(ext) => s.make(ext, w, cx) }).detach();
-        let mut s = Shell { dark, tabs: vec![], at: None, closed: vec![], home, bar: ScrollHandle::new(), glide: 0.0, last: Instant::now(), over: false, veil: Veil::None, note: None, new: None, turn: 0, side: None, watch: HashMap::new(), going: Task::ready(()), play: None, pair: None, cut: 0.5, together: false, prior: None };
+        let mut s = Shell { dark, tabs: vec![], at: None, closed: vec![], home, bar: ScrollHandle::new(), glide: 0.0, last: Instant::now(), over: false, veil: Veil::None, note: None, turn: 0, side: None, watch: HashMap::new(), going: Task::ready(()), play: None, pair: None, cut: 0.5, together: false, prior: None };
         let paths = if paths.is_empty() && (cx.global::<Prefs>().restore || cx.global::<Prefs>().back) { s.home.read(cx).again().to_vec() } else { paths };
         if paths.is_empty() { s.show(None, window, cx) } else { s.open(paths, window, cx) }
         if cx.global::<Prefs>().back { prefs::change(cx, |p| p.back = false) }
@@ -396,6 +395,13 @@ fn menus(cx: &mut App) {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let [flag, file] = &args[..] {
+        if flag == "--renew" {
+            let r = update::renew(file.into());
+            if let Err(e) = &r { eprintln!("{e}") }
+            std::process::exit(r.is_err() as i32);
+        }
+    }
     if let [flag, to, path] = &args[..] {
         if flag == "--print" {
             let (to, path) = (to.clone(), path.clone());
@@ -442,7 +448,10 @@ fn main() {
                 s.leave(w, cx);
                 // 묻지 못하고 끝나는 길이라 저장하지 않은 것을 적어 둔다.
                 for v in &s.tabs { if let Some(work) = v.update(cx, |v, cx| v.keep_draft(cx)) { work() } }
-            }); async {} }).detach());
+            });
+                // 창이 이미 닫혔어도 받아 둔 새 버전으로 바꾼다.
+                if cx.global::<Prefs>().update { if let Some(n) = cx.try_global::<update::New>() { update::later(n) } }
+                async {} }).detach());
             // 고치는 중인 프로그램은 스스로 찾지 않는다. 켜 둔 채 며칠을 써도 찾게 가끔 다시 본다.
             if !cfg!(debug_assertions) {
                 cx.spawn(async move |cx| loop {

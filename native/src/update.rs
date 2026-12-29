@@ -33,6 +33,7 @@ fn file(v: V, how: &How) -> String {
 /// 찾은 새 버전
 #[derive(Clone, Debug)]
 pub struct New { pub name: String, /** 확인까지 마친 파일. 없으면 웹에서 받아야 한다. */ pub file: Option<PathBuf>, how: How }
+impl gpui::Global for New {}
 impl New {
     pub fn page(&self) -> String { format!("{HOME}/tag/native-v{}", self.name) }
     #[cfg(test)]
@@ -95,29 +96,50 @@ pub fn look() -> Result<Option<New>, String> {
 }
 
 /// 새것으로 바꾼다. 맥은 바꾸고 나서, Windows는 설치 프로그램을 띄우고 나서 돌아온다. 그다음에 이 앱을 끝내야 한다.
-pub fn apply(new: &New) -> Result<(), String> {
+/// `back`: Windows에서 바꾼 뒤 다시 켠다.
+pub fn apply(new: &New, back: bool) -> Result<(), String> {
     let f = new.file.as_ref().ok_or("파일이 없습니다")?;
     // 받아 둔 사이에 바뀌었을 수 있다.
     let read = |p: &Path| std::fs::read(p).map_err(|e| e.to_string());
     if !genuine(KEY, &f.file_name().unwrap_or_default().to_string_lossy(), &read(f)?, &read(&PathBuf::from(format!("{}.sig", f.display())))?) { return Err("받은 파일의 서명이 맞지 않습니다".into()) }
     match &new.how {
-        // `/RUN`은 이 앱이 끝나기를 기다렸다가 설치하고 다시 켠다.
-        How::Setup => Command::new(f).args(["/S", "/RUN"]).spawn().map(drop).map_err(|e| e.to_string()),
+        // 둘 다 이 앱이 끝나기를 기다렸다가 설치하고, `/RUN`은 다시 켜기까지 한다.
+        How::Setup => Command::new(f).args(["/S", if back { "/RUN" } else { "/WAIT" }]).spawn().map(drop).map_err(|e| e.to_string()),
         How::Swap(app) => swap(f, app),
         How::Page => Err("웹에서 받아야 합니다".into()),
     }
 }
 
+/// 앱이 꺼질 때 새것으로 바꾼다. 맥은 바꾸는 데 몇 초가 걸려, 창 없는 자신을 따로 띄워 맡긴다. 틀리면 쓰던 앱이 남고 다음에 다시 알린다.
+pub fn later(new: &New) {
+    let (Some(f), How::Swap(_)) = (&new.file, &new.how) else { if new.file.is_some() { let _ = apply(new, false); } return };
+    let Ok(exe) = std::env::current_exe() else { return };
+    let mut c = Command::new(exe);
+    c.arg("--renew").arg(f).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    // 앱이 끝날 때 함께 끝나지 않게 한다.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut c, 0);
+    let _ = c.spawn();
+}
+/// `--renew 파일`로 켜졌을 때
+pub fn renew(f: PathBuf) -> Result<(), String> { apply(&New { name: String::new(), file: Some(f), how: how() }, false) }
+
 /// 디스크 이미지의 앱을 옆에 다 옮겨 놓은 다음 이름만 바꾼다. 어디서 틀려도 쓰던 앱은 남는다.
 fn swap(dmg: &Path, app: &Path) -> Result<(), String> {
     let near = |s: &str| app.with_file_name(format!(".BetterMS-{s}.app"));
     let (next, old, at) = (near("new"), near("old"), dmg.with_file_name("disk"));
+    // 꺼지면서 바꾸는 것과 버튼으로 바꾸는 것이 겹치지 않게 한다.
+    let lock = std::fs::File::create(dmg.with_file_name("lock")).map_err(|e| e.to_string())?;
+    lock.lock().map_err(|e| e.to_string())?;
     for p in [&next, &old] { let _ = std::fs::remove_dir_all(p); }
     let tool = |cmd: &str, args: &[&std::ffi::OsStr]| { let mut c = Command::new(cmd); c.args(args); run(c) };
     std::fs::create_dir_all(&at).map_err(|e| e.to_string())?;
+    // 지난번에 하다 만 것이 붙어 있을 수 있다.
+    let free = || drop(tool("/usr/bin/hdiutil", &["detach".as_ref(), "-quiet".as_ref(), "-force".as_ref(), at.as_ref()]));
+    free();
     tool("/usr/bin/hdiutil", &["attach".as_ref(), "-nobrowse".as_ref(), "-readonly".as_ref(), "-mountpoint".as_ref(), at.as_ref(), dmg.as_ref()])?;
     let moved = tool("/usr/bin/ditto", &[at.join("BetterMS.app").as_ref(), next.as_ref()]).and_then(|_| tool("/usr/bin/codesign", &["--verify".as_ref(), "--strict".as_ref(), next.as_ref()]));
-    let _ = tool("/usr/bin/hdiutil", &["detach".as_ref(), "-quiet".as_ref(), "-force".as_ref(), at.as_ref()]);
+    free();
     if let Err(e) = moved { let _ = std::fs::remove_dir_all(&next); return Err(e) }
     std::fs::rename(app, &old).map_err(|e| e.to_string())?;
     if let Err(e) = std::fs::rename(&next, app) { let _ = std::fs::rename(&old, app); return Err(e.to_string()) }
