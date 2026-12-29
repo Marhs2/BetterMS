@@ -1,0 +1,44 @@
+# 잠깐 쓰는 측정: 이미 빌드해 둔 두 버전을 같은 컴퓨터에서 번갈아 잰다. 끝나면 지운다.
+name: Probe
+on:
+  push:
+    branches: ["claude/focused-cori-c4uvou"]
+    paths: [".github/workflows/probe.yml"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        cores: [4, 2]
+        n: [1, 2]
+        exclude:
+          - { cores: 2, n: 2 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: BetterMS-native, run-id: 52199919447, github-token: "${{ github.token }}", path: old }
+      - uses: actions/download-artifact@v4
+        with: { name: BetterMS-native, run-id: 52429866886, github-token: "${{ github.token }}", path: new }
+      - run: python -m pip install -q psutil pillow pypdf
+      - shell: python
+        env: { PYTHONUTF8: "1", CORES: "${{ matrix.cores }}" }
+        run: |
+          import glob, os, sys, tempfile, psutil
+          sys.path.insert(0, "native")
+          import bench
+          os.makedirs(bench.OUT, exist_ok=True)
+          print("측정: 코어", psutil.cpu_count(), "쓰는 코어", os.environ["CORES"], flush=True)
+          psutil.Process().cpu_affinity(list(range(int(os.environ["CORES"]))))
+          exes = {k: os.path.abspath(glob.glob(f"{k}/**/betterms-native.exe", recursive=True)[0]) for k in ("old", "new")}
+          with tempfile.TemporaryDirectory() as d:
+              f = bench.make(d)
+              for r in (1, 2):
+                  for i in (0, 2, 4, 6, 8, 10):
+                      for k in ("old", "new") if r == 1 else ("new", "old"):
+                          s, mb, peak, cpu, roll = bench.run(exes[k], f[i], f"{i}-{k}", bench.scroll)
+                          print(f"측정: {os.path.basename(f[i])}|{k}|{s:.2f}|{mb}|{peak}|{cpu:.2f}|{roll:.2f}", flush=True)
