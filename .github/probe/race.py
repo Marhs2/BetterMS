@@ -84,6 +84,9 @@ def run(who, f, shot=None, polite=False, tell=False):
         if not same(im, last):
             break
         shown = at
+    # 내용이 처음 보인 때: 짙은 점의 비율이 마지막 화면의 0.7~1.3배인 첫 장면. 뒤에 조금 고쳐 그리는 것은 치지 않는다.
+    end = ink(last)
+    first = next(at for at, im in frames if 0.7 * end <= ink(im) <= 1.3 * end) - t
     if tell:
         # 화면이 바뀐 때마다: 시각, 짙은 점의 비율, 마지막 화면과 같은지
         line, was = [], None
@@ -105,7 +108,7 @@ def run(who, f, shot=None, polite=False, tell=False):
         except psutil.Error:
             pass
     time.sleep(1)
-    return shown - t, mb, idle - t, len(frames) / (frames[-1][0] - t)
+    return shown - t, mb, idle - t, first
 
 
 sys.stdout.reconfigure(encoding="utf-8")
@@ -137,13 +140,30 @@ with tempfile.TemporaryDirectory() as d:
         for c in range(10):
             page.write(r, c, (r + 1) * (c + 3) % 9973 if c % 2 else f"{city[(r + c) % 5]} {r}")
     book.close()
-    for f in [sheet, cells, word, words, show, shows]:
+    def book2(name, high=None, plain=False):
+        to = os.path.join(d, name)
+        book = xlsxwriter.Workbook(to)
+        page = book.add_worksheet("Data" if plain else "자료")
+        for r in range(50000):
+            if high:
+                page.set_row(r, high)
+            for c in range(10):
+                page.write(r, c, (r + 1) * (c + 3) % 9973 if c % 2 else f"{'Seoul' if plain else city[(r + c) % 5]} {r}")
+        book.close()
+        return to
+
+    for f in (book2("행높이.xlsx", 18), book2("영문.xlsx", None, True), book2("영문행높이.xlsx", 18, True)):
         for w in ("Papertab", "LibreOffice"):
-            run(w, f, None, False, True)
-    got = {"Papertab": [], "LibreOffice": []}
-    for n in range(5):
-        for w in list(got)[:: 1 if n % 2 else -1]:
-            got[w].append(run(w, real, None, False, n == 4))
-    for w in got:
-        m = lambda k: sorted(g[k] for g in got[w])
-        print(f"LOOK {os.path.basename(real)} | {w} | 화면 {m(0)[2]:.2f}초 ({m(0)[0]:.2f}~{m(0)[4]:.2f}) | 메모리 {m(1)[2]}MB ({m(1)[0]}~{m(1)[4]}) | CPU가 쉴 때까지 {m(2)[2]:.2f}초", flush=True)
+            a, b = run(w, f), run(w, f)
+            print(f"LOOK 까닭 {os.path.basename(f)} | {w} | 처음 {a[3]:.2f} {b[3]:.2f}초", flush=True)
+    for f in [sheet, real, word, words, show, shows, csv, gongs, pdfs]:
+        both = ["Papertab", "LibreOffice"] if f not in (csv, gongs, pdfs) else ["Papertab"]
+        got = {w: [] for w in both}
+        for n in range(5):
+            for w in both if n % 2 else both[::-1]:
+                got[w].append(run(w, f))
+        for w in both:
+            m = lambda k: sorted(g[k] for g in got[w])
+            print(f"LOOK {os.path.basename(f)} {os.path.getsize(f) / 2**20:.1f}MB | {w} | 처음 {m(3)[2]:.2f}초 ({m(3)[0]:.2f}~{m(3)[4]:.2f}) | 멈춤 {m(0)[2]:.2f}초 | 메모리 {m(1)[2]}MB ({m(1)[0]}~{m(1)[4]})", flush=True)
+    from pypdf import PdfReader
+    print("LOOK 쪽수 pdf", len(PdfReader(pdfs).pages))

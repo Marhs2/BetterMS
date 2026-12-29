@@ -23,8 +23,3 @@ jobs:
           choco install libreoffice-fresh -y --no-progress | Select-Object -Last 3
           pip install -q psutil pillow pypdf xlsxwriter
           python .github/probe/race.py (Get-ChildItem got -Recurse -Filter Papertab.exe)[0].FullName
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: race
-          path: shots
