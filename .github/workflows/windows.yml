@@ -4,7 +4,7 @@ on:
   push:
     branches: ["**"]
     tags: ["v*"]
-    paths-ignore: ["**.md"]
+    paths-ignore: ["**.md", ".github/**"]
   workflow_dispatch:
 
 permissions:
@@ -15,9 +15,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # 빌드와 게시에는 시험을 넣지 않는다. 커밋 글에 [시험]을 적거나 손으로 돌릴 때만 시험한다.
+  # 올리거나 게시할 때는 빌드만 한다. 시험은 손으로 돌릴 때만 한다.
   test:
-    if: ${{ github.event_name == 'workflow_dispatch' || !startsWith(github.ref, 'refs/tags/') && contains(github.event.head_commit.message, '[시험]') }}
+    if: ${{ github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -64,7 +64,7 @@ jobs:
           key: ${{ steps.cache.outputs.cache-primary-key }}
       # 진짜 창을 띄워 찍는다. 두 번째 실행은 같은 창의 탭으로 열려야 한다.
       - name: 실행 화면 확인
-        if: ${{ github.event_name == 'workflow_dispatch' || !startsWith(github.ref, 'refs/tags/') && contains(github.event.head_commit.message, '[시험]') }}
+        if: ${{ github.event_name == 'workflow_dispatch' }}
         run: ./tests/smoke.ps1
       - uses: actions/upload-artifact@v4
         if: always()

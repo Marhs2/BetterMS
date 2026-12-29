@@ -5,7 +5,7 @@ on:
   push:
     branches: ["**"]
     tags: ["native-v*"]
-    paths: ["native/**", ".github/workflows/mac.yml", ".github/tested.sh"]
+    paths: ["native/**"]
   workflow_dispatch:
 
 permissions:
@@ -14,9 +14,9 @@ permissions:
 concurrency:
   group: mac-${{ github.ref }}
 
-# 빌드와 게시에는 시험을 넣지 않는다. 커밋 글에 [시험]을 적거나 손으로 돌릴 때만 시험한다.
+# 올리거나 게시할 때는 빌드만 한다. 시험은 손으로 돌릴 때만 한다.
 env:
-  TEST: ${{ github.event_name == 'workflow_dispatch' || !startsWith(github.ref, 'refs/tags/') && contains(github.event.head_commit.message, '[시험]') }}
+  TEST: ${{ github.event_name == 'workflow_dispatch' }}
 
 jobs:
   # 게시할 때 이 커밋으로 빌드해 둔 파일이 있으면 그것을 쓴다. 없거나 받지 못하면 새로 빌드한다.
