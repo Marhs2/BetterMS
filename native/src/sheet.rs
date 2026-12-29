@@ -15,15 +15,24 @@ const COL: u16 = 0x3fff;
 const RAW: u16 = 0x4000;
 const MID: u16 = 0x8000;
 
-/// 수백만 개가 놓이므로 16바이트로 둔다. 글은 모두 `Sheet::text` 하나에 이어 붙인다.
+/// 수백만 개가 놓이므로 8바이트로 둔다. 글은 모두 `Sheet::text` 하나에 이어 붙인다.
 struct Cell {
     /// 글이 시작하는 자리. 끝은 다음 칸의 시작이다.
     at: u32,
     /// 아래 14비트가 열, 위 2비트는 `RAW`(보이는 글 뒤에 원래 값이 더 있다)와 `MID`(논리값·오류라 가운데에 놓는다)
     c: u16,
     s: u16,
-    /// 숫자가 아니면 NaN
-    num: f64,
+}
+
+/// 이어진 64칸 가운데 숫자인 칸들
+#[derive(Default)]
+struct Nums {
+    /// 글을 그대로 읽으면 그 숫자가 되는 칸
+    said: u64,
+    /// 그렇지 않아 숫자를 `Body::nums`에 따로 둔 칸
+    kept: u64,
+    /// `kept`의 첫 칸이 `Body::nums`에서 놓인 자리
+    from: u32,
 }
 
 /// 행이나 열이 놓인 자리. 크기가 다른 것만 적어 두어 100만 행도 몇 바이트다.
@@ -196,6 +205,8 @@ pub struct Said(pub Option<String>, pub Option<String>, pub String);
 #[derive(Default)]
 pub struct Body {
     cells: Vec<Cell>,
+    marks: Vec<Nums>,
+    nums: Vec<f64>,
     text: String,
     /// (행, 그 행의 첫 칸). 마지막은 끝을 알리는 행이다.
     rows: Vec<(u32, u32)>,
@@ -385,6 +396,7 @@ impl<F: Fn() -> Vec<Look>> Fill<F> {
         let b = &mut self.b;
         b.rows.push((u32::MAX, b.cells.len() as u32));
         b.cells.shrink_to_fit();
+        b.nums.shrink_to_fit();
         b.text.shrink_to_fit();
         (self.b, self.base)
     }
@@ -407,7 +419,14 @@ impl<F: Fn() -> Vec<Look>> betterms::Sink for Fill<F> {
             b.text.push('\0');
             b.text += r;
         }
-        b.cells.push(Cell { at, c: v.c as u16 & COL | if v.raw.is_some() { RAW } else { 0 } | if v.kind == 2 { MID } else { 0 }, s: st as u16, num: v.num.filter(|_| v.kind == 1).unwrap_or(f64::NAN) });
+        b.cells.push(Cell { at, c: v.c as u16 & COL | if v.raw.is_some() { RAW } else { 0 } | if v.kind == 2 { MID } else { 0 }, s: st as u16 });
+        if i.is_multiple_of(64) { b.marks.push(Nums { from: b.nums.len() as u32, ..Nums::default() }) }
+        if let Some(n) = v.num.filter(|_| v.kind == 1) {
+            let m = b.marks.last_mut().unwrap();
+            let same = v.text.parse::<f64>().is_ok_and(|t| t.to_bits() == n.to_bits());
+            *(if same { &mut m.said } else { &mut m.kept }) |= 1 << (i % 64);
+            if !same { b.nums.push(n) }
+        }
         if let Some(l) = v.html.and_then(|h| spans(h, v.text, &b.looks[st])) { b.rich.push((i, l)) }
         if !v.css.is_empty() {
             let look = Look::over(&b.looks[st], v.css);
@@ -449,7 +468,9 @@ impl Body {
         let all = &self.text[c.at as usize..self.cells.get(i + 1).map_or(self.text.len(), |n| n.at as usize)];
         // 보이는 글에 \0이 섞인 칸이 있어도 원래 값은 마지막 \0 뒤에 있다.
         let (text, raw) = if c.c & RAW != 0 { all.rsplit_once('\0').map_or((all, None), |(t, r)| (t, Some(r))) } else { (all, None) };
-        View { c: (c.c & COL) as u32, s: self.own.binary_search_by_key(&(i as u32), |o| o.0).map_or(c.s as usize, |k| self.own[k].1 as usize), st: c.s as usize, text, raw, num: Some(c.num).filter(|n| !n.is_nan()), mid: c.c & MID != 0, rich: self.rich.binary_search_by_key(&(i as u32), |o| o.0).ok().map(|k| &self.rich[k].1[..]) }
+        let (m, bit) = (&self.marks[i / 64], 1 << (i % 64));
+        let num = if m.said & bit != 0 { text.parse().ok() } else if m.kept & bit != 0 { Some(self.nums[m.from as usize + (m.kept & (bit - 1)).count_ones() as usize]) } else { None };
+        View { c: (c.c & COL) as u32, s: self.own.binary_search_by_key(&(i as u32), |o| o.0).map_or(c.s as usize, |k| self.own[k].1 as usize), st: c.s as usize, text, raw, num, mid: c.c & MID != 0, rich: self.rich.binary_search_by_key(&(i as u32), |o| o.0).ok().map(|k| &self.rich[k].1[..]) }
     }
 
     /// 이 문서가 쓰는 글꼴
@@ -741,7 +762,7 @@ mod tests {
 
     #[test]
     fn csv_through_the_engine() {
-        assert_eq!(std::mem::size_of::<Cell>(), 16);
+        assert_eq!(std::mem::size_of::<Cell>(), 8);
         let p = std::env::temp_dir().join(format!("betterms-native-{}.csv", std::process::id()));
         std::fs::write(&p, "이름,값,비고\n가나다,\"1,200\",Hello\n,30,\"둘째\n줄\"\n").unwrap();
         let m = meta(&ask("/api/open", serde_json::json!({ "path": p })).unwrap()).unwrap();
@@ -756,6 +777,16 @@ mod tests {
         assert_eq!(find("hEL"), [(1, 2)]);
         assert_eq!(find("나"), [(1, 0)]);
         assert_eq!(s.copy([1, 0, 2, 2], None), "가나다\t1,200\tHello\n\t30\t\"둘째\n줄\"");
+    }
+
+    #[test]
+    fn numbers_come_back_exactly() {
+        // 글 그대로인 숫자, 꾸며 적은 숫자, 글이 64칸의 경계를 넘어 섞여 있다.
+        let want = |c: usize| match c % 3 { 0 => Some(c as f64 / 4.0), 1 => Some(c as f64 * 1000.0), _ => None };
+        let row: Vec<String> = (0..200).map(|c| match c % 3 { 0 => format!("[{c},0,\"{0}\",1,{0}]", c as f64 / 4.0), 1 => format!("[{c},0,\"{c},000\",1,{c}000]"), _ => format!("[{c},0,\"{c}\",0]") }).collect();
+        let s = Sheet::parse(format!("{{\"defW\":60,\"defH\":20,\"maxR\":0,\"maxC\":199}}\n[[0,[{}]]]", row.join(",")).as_bytes(), &[]).unwrap();
+        assert!((0..200).all(|c| s.view(c).num == want(c)));
+        assert_eq!(s.nums.len(), 67);
     }
 
     #[test]

@@ -118,7 +118,7 @@ fn tree(xml: &str) -> Res<El> {
     let shut = |stack: &mut Vec<El>| {
         if stack.len() > 1 {
             let e = stack.pop().unwrap();
-            stack.last_mut().unwrap().kids.push(e);
+            stack.last_mut().unwrap().add(e);
         }
     };
     let add = |stack: &mut Vec<El>, t: &str| {
@@ -128,7 +128,7 @@ fn tree(xml: &str) -> Res<El> {
         }
         match e.kids.last_mut().filter(|k| k.name == "#") {
             Some(k) => k.text.push_str(t),
-            None => e.kids.push(El { name: "#".into(), text: t.into(), ..El::default() }),
+            None => e.add(El { name: "#".into(), text: t.into(), ..El::default() }),
         }
     };
     loop {
@@ -173,10 +173,11 @@ fn tree(xml: &str) -> Res<El> {
 }
 
 fn el(s: &quick_xml::events::BytesStart) -> El {
-    let attrs = s.attributes().with_checks(false).flatten().map(|a| {
+    let mut attrs: Vec<_> = s.attributes().with_checks(false).flatten().map(|a| {
         let v = quick_xml::escape::unescape(&a.value).unwrap_or_else(|_| (&*a.value).into());
         (a.key.local_name().as_ref().into(), v.into())
     }).collect();
+    attrs.shrink_to_fit();
     El { name: s.local_name().as_ref().into(), attrs, ..El::default() }
 }
 
