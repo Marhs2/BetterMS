@@ -5,22 +5,16 @@ cd "$(dirname "$0")"
 v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 export MACOSX_DEPLOYMENT_TARGET=11.0
 
-# 나눠 줄 것은 애플 실리콘과 인텔을 한 파일에 담는다. 내 맥에서 쓸 것은 내 맥에 맞는 것만 만든다.
-ts="aarch64-apple-darwin x86_64-apple-darwin"
-[ -n "${CI:-}" ] || ts=$(rustc -vV | sed -n 's/^host: //p')
+# 이 맥에 맞는 것만 만든다. CI의 맥이 애플 실리콘이라 나눠 주는 것도 애플 실리콘용이다.
+t=$(rustc -vV | sed -n 's/^host: //p')
 # metal 컴파일러는 Xcode에만 있다. 없으면 앱이 켜질 때 셰이더를 만든다.
 xcrun metal --version >/dev/null 2>&1 && with=() || with=(--features gpui_platform/runtime_shaders)
-bins=()
-for t in $ts; do
-  rustup target add "$t"
-  cargo build --release --locked --target "$t" ${with[@]+"${with[@]}"}
-  bins+=("target/$t/release/betterms-native")
-done
+cargo build --release --locked --target "$t" ${with[@]+"${with[@]}"}
 out=target/mac
 app=$out/dmg/BetterMS.app
 rm -rf "$out"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$out/icon.iconset"
-lipo -create -output "$app/Contents/MacOS/betterms-native" "${bins[@]}"
+cp "target/$t/release/betterms-native" "$app/Contents/MacOS/"
 cp ../THIRD_PARTY.md "$app/Contents/Resources/"
 
 # Windows 아이콘에 든 PNG를 그대로 꺼내 쓴다.
