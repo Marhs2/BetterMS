@@ -1,0 +1,32 @@
+# 업데이트 서명에 쓰는 비밀 키(UPDATE_KEY)가 맞게 들어 있고 앱에 넣은 공개 키(native/update.pem)와 짝인지 본다.
+# 릴리즈하다가 멈추기 전에 몇 초 만에 알 수 있다. 비밀 키는 찍지 않고 공개 키만 찍는다.
+name: Update key
+
+on:
+  push:
+    branches: [native]
+    paths: ["native/update.pem", ".github/workflows/key.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  key:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      UPDATE_KEY: ${{ secrets.UPDATE_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          say() { echo "::error::$1"; exit 1; }
+          [ -n "$UPDATE_KEY" ] || say "UPDATE_KEY가 없습니다."
+          pub() { openssl pkey "$@" -pubout 2> /dev/null; }
+          if ! p=$(printf '%s\n' "$UPDATE_KEY" | pub); then
+            printf '%s\n' "$UPDATE_KEY" | pub -pubin > /dev/null && say "UPDATE_KEY에 공개 키가 들어 있습니다. 비밀 키(BEGIN EC PRIVATE KEY)를 넣어야 합니다."
+            say "UPDATE_KEY가 비밀 키가 아닙니다. BEGIN EC PRIVATE KEY 줄부터 END EC PRIVATE KEY 줄까지 모두 넣어야 합니다."
+          fi
+          echo "$p"
+          [ -s native/update.pem ] || { echo "::warning::native/update.pem이 비어 있습니다."; exit 0; }
+          [ "$p" = "$(pub -pubin -in native/update.pem)" ] || say "UPDATE_KEY와 native/update.pem이 짝이 아닙니다."
