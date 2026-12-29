@@ -1233,4 +1233,23 @@ mod tests {
         assert_eq!(["=SUM(A1,(B1", "=\"(\"", "=A(\"x", "(a", "=A1)"].map(|t| close(t.into())), ["=SUM(A1,(B1))", "=\"(\"", "=A(\"x", "(a", "=A1)"]);
         assert_eq!([name([0, 0], [0, 0]), name([4, 27], [1, 0])], ["A1", "A2:AB5"]);
     }
+
+    /// 머리글의 단추를 마우스로 열고 친 글은 뒤의 칸이 아니라 찾기 칸에 들어간다.
+    #[gpui::test]
+    fn typing_after_a_filter_click_stays_in_the_box(cx: &mut TestAppContext) {
+        let (v, _, cx) = open("sieve", cx);
+        at(&v, cx, 4, 1);
+        let (was, spot) = v.read_with(cx, |v, _| {
+            let (s, f) = (v.sheet.as_ref().unwrap(), v.frame());
+            let [t, c, _, _] = s.tables[0].at;
+            let b = f.cell(s, [s.shown(t).unwrap(), c, s.shown(t).unwrap(), c]);
+            let p = (0..40).map(|x| [b[2] - x as f64, (b[1] + b[3]) / 2.0]).find(|p| f.button(s, *p).is_some()).unwrap();
+            (s.entry(4, 1), v.area.origin + gpui::point(px((HEAD[0] + p[0]) as f32), px((HEAD[1] + p[1]) as f32)))
+        });
+        cx.simulate_click(spot, gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(v.read_with(cx, |v, _| v.popped_up()));
+        keys(cx, "3 0 1 enter");
+        assert_eq!((text(&v, cx, 4, 1), v.read_with(cx, |v, cx| v.unsaved(cx) || v.editing())), (was, false));
+    }
 }

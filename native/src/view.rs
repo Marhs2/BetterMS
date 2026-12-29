@@ -732,6 +732,8 @@ impl View {
 
     fn down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
+        // 여기서 연 상자로 옮긴 입력을 GPUI가 다시 시트로 되돌리지 않게 한다.
+        window.prevent_default();
         let (p, room) = (self.local(e.position), self.room());
         for axis in [0, 1] {
             if let Some((at, len)) = self.thumb(axis).filter(|_| p[1 - axis] > room[1 - axis] - 14.0 && p[axis] > 0.0) {
