@@ -21,7 +21,8 @@ jobs:
           Copy-Item .github/probe/installer.nsi native/installer.nsi -Force
           New-Item -ItemType Directory -Force native/target/release | Out-Null
           Copy-Item C:\Windows\System32\where.exe native/target/release/betterms-native.exe
-          $nsis = (Get-Command makensis -ErrorAction SilentlyContinue).Source; if (!$nsis) { $nsis = 'C:\Program Files (x86)\NSIS\makensis.exe' }
+          $nsis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+          if (-not (Test-Path $nsis)) { choco install nsis -y --no-progress | Out-Null }
           Push-Location native; & $nsis /V2 /INPUTCHARSET UTF8 /DVERSION=0.5.0 installer.nsi; if ($LASTEXITCODE) { exit 1 }; Pop-Location
           $new = (Get-Item native/target/release/BetterMS-native_0.5.0_x64-setup.exe).FullName
           $menu = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs"; $desk = [Environment]::GetFolderPath('Desktop'); $dir = "$env:LOCALAPPDATA\BetterMS Native"
