@@ -21,7 +21,7 @@ jobs:
           gh run download 52454160033 -n Papertab-windows -D got
           Get-ChildItem got -Recurse -File | % { "LOOK 파일 $($_.Name) $([math]::Round($_.Length/1MB,1))MB" }
           choco install libreoffice-fresh -y --no-progress | Select-Object -Last 3
-          pip install -q psutil pillow pypdf
+          pip install -q psutil pillow pypdf xlsxwriter
           python .github/probe/race.py (Get-ChildItem got -Recurse -Filter Papertab.exe)[0].FullName
       - uses: actions/upload-artifact@v4
         if: always()

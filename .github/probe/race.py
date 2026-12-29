@@ -48,7 +48,11 @@ def cmd(who, f):
     return [OFFICE, "--norestore", "--nologo", "-env:UserInstallation=file:///C:/lo/p", f]
 
 
-def run(who, f, shot=None, polite=False):
+def ink(im):
+    return 100 * sum(im.histogram()[:160]) / (im.width * im.height)
+
+
+def run(who, f, shot=None, polite=False, tell=False):
     if who != "Papertab" and os.path.isdir(KEEP):
         shutil.rmtree(PROF, ignore_errors=True)
         shutil.copytree(KEEP, PROF)
@@ -80,6 +84,14 @@ def run(who, f, shot=None, polite=False):
         if not same(im, last):
             break
         shown = at
+    if tell:
+        # 화면이 바뀐 때마다: 시각, 짙은 점의 비율, 마지막 화면과 같은지
+        line, was = [], None
+        for at, im in frames:
+            if was is None or not same(was, im):
+                line.append(f"{at - t:.2f}초 {ink(im):.1f}%{' =끝' if same(im, last) else ''}")
+                was = im
+        print("LOOK 흐름", who, stem, " > ".join(line[:14] + ["…"] * (len(line) > 14) + line[14:][-3:]), "| 창", [x for x, _ in titles({q.pid for q in bench.tree(p)}) if x], flush=True)
     mb = bench.total(p, lambda q: q.memory_info().private) >> 20
     if shot:
         ImageGrab.grab().save(f"shots/{shot}.png")
@@ -115,12 +127,23 @@ with tempfile.TemporaryDirectory() as d:
     run("LibreOffice", word, "warm-lo2", True)
     shutil.copytree(PROF, KEEP)
     run("Papertab", sheet, "warm-p")
-    for i, f in enumerate([sheet, cells, word, words, show, shows, csv, gongs, pdfs]):
-        both = ["Papertab", "LibreOffice"] if i < 6 else ["Papertab"]
-        got = {w: [] for w in both}
-        for n in range(5):
-            for w in both if n % 2 else both[::-1]:
-                got[w].append(run(w, f, f"{i}-{w}" if n == 4 else None))
-        for w in both:
-            m = lambda k: sorted(g[k] for g in got[w])
-            print(f"LOOK {os.path.basename(f)} | {w} | 화면 {m(0)[2]:.2f}초 ({m(0)[0]:.2f}~{m(0)[4]:.2f}) | 메모리 {m(1)[2]}MB ({m(1)[0]}~{m(1)[4]}) | CPU가 쉴 때까지 {m(2)[2]:.2f}초 | 초당 {m(3)[2]:.0f}장", flush=True)
+    # 진짜 Excel처럼 글자를 한곳에 모아 두는(sharedStrings) 50만 칸
+    import xlsxwriter
+    real = os.path.join(d, "진짜50만칸.xlsx")
+    book = xlsxwriter.Workbook(real)
+    page = book.add_worksheet("자료")
+    city = ["서울", "부산", "대구", "인천", "광주"]
+    for r in range(50000):
+        for c in range(10):
+            page.write(r, c, (r + 1) * (c + 3) % 9973 if c % 2 else f"{city[(r + c) % 5]} {r}")
+    book.close()
+    for f in [sheet, cells, word, words, show, shows]:
+        for w in ("Papertab", "LibreOffice"):
+            run(w, f, None, False, True)
+    got = {"Papertab": [], "LibreOffice": []}
+    for n in range(5):
+        for w in list(got)[:: 1 if n % 2 else -1]:
+            got[w].append(run(w, real, None, False, n == 4))
+    for w in got:
+        m = lambda k: sorted(g[k] for g in got[w])
+        print(f"LOOK {os.path.basename(real)} | {w} | 화면 {m(0)[2]:.2f}초 ({m(0)[0]:.2f}~{m(0)[4]:.2f}) | 메모리 {m(1)[2]}MB ({m(1)[0]}~{m(1)[4]}) | CPU가 쉴 때까지 {m(2)[2]:.2f}초", flush=True)
