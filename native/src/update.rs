@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const HOME: &str = "https://github.com/Marhs2/Papertab/releases";
+/// 서명은 릴리즈 말고 이 브랜치에 둔다. 받는 사람에게는 쓸 파일만 보인다.
+const SIGS: &str = "https://raw.githubusercontent.com/Marhs2/Papertab/updates";
 const LIST: &str = "https://api.github.com/repos/Marhs2/Papertab/releases?per_page=20";
 /// 받은 파일을 확인할 공개 키. 짝이 되는 비밀 키는 GitHub의 UPDATE_KEY에만 있다. 비어 있으면 알리기만 한다.
 const KEY: &str = include_str!("../update.pem");
@@ -41,13 +43,12 @@ impl New {
     pub fn some(name: &str, file: Option<PathBuf>) -> New { New { name: name.into(), file, how: How::Page } }
 }
 
-/// 목록에서 지금 것보다 새것 가운데 가장 새것과, 서명도 올라와 있는지. 파일이 아직 올라오지 않은 것은 뺀다.
-fn newest(list: &serde_json::Value, now: V, how: &How) -> Option<(V, bool)> {
+/// 목록에서 지금 것보다 새것 가운데 가장 새것. 파일이 아직 올라오지 않은 것은 뺀다.
+fn newest(list: &serde_json::Value, now: V, how: &How) -> Option<V> {
     list.as_array()?.iter().filter(|r| r["draft"] != true && r["prerelease"] != true).filter_map(|r| {
         let v = version(r["tag_name"].as_str()?.strip_prefix("native-v")?).filter(|v| *v > now)?;
         let has = |n: &str| r["assets"].as_array().is_some_and(|l| l.iter().any(|a| a["name"] == n && a["state"] == "uploaded"));
-        let f = file(v, how);
-        has(&f).then(|| (v, has(&format!("{f}.sig"))))
+        has(&file(v, how)).then_some(v)
     }).max()
 }
 
@@ -80,20 +81,25 @@ pub fn look() -> Result<Option<New>, String> {
     let list = serde_json::from_slice(&curl(&["--max-filesize", "8000000", LIST])?).map_err(|e| e.to_string())?;
     let how = how();
     let dir = crate::recent::file().ok_or("폴더가 없습니다")?.with_file_name("update");
-    let Some((v, signed)) = newest(&list, version(NOW).ok_or("버전")?, &how) else { let _ = std::fs::remove_dir_all(&dir); return Ok(None) };
-    let new = |file| Ok(Some(New { name: name(v), file, how: if how == How::Page || !signed { How::Page } else { how.clone() } }));
-    if how == How::Page || !signed { return new(None) }
-    let f = file(v, &how);
+    let Some(v) = newest(&list, version(NOW).ok_or("버전")?, &how) else { let _ = std::fs::remove_dir_all(&dir); return Ok(None) };
+    let file = if how == How::Page { None } else { fetch(&dir, v, &how)? };
+    Ok(Some(New { name: name(v), how: if file.is_some() { how } else { How::Page }, file }))
+}
+/// 받아서 확인한 파일. 서명을 받지 못하면 없다.
+fn fetch(dir: &Path, v: V, how: &How) -> Result<Option<PathBuf>, String> {
+    let f = file(v, how);
     let (to, mark) = (dir.join(&f), dir.join(format!("{f}.sig")));
     let ok = || std::fs::read(&to).ok().zip(std::fs::read(&mark).ok()).is_some_and(|(b, s)| genuine(KEY, &f, &b, &s));
     if !ok() {
         // 전에 받은 옛 버전도 함께 치운다.
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        for p in [&mark, &to] { curl(&["--max-filesize", "400000000", "-o", &p.to_string_lossy(), &format!("{HOME}/download/native-v{}/{}", name(v), p.file_name().unwrap_or_default().to_string_lossy())])?; }
-        if !ok() { let _ = std::fs::remove_dir_all(&dir); return Err("받은 파일의 서명이 맞지 않아 지웠습니다".into()) }
+        let _ = std::fs::remove_dir_all(dir);
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        let get = |p: &Path, from: String| curl(&["--max-filesize", "400000000", "-o", &p.to_string_lossy(), &from]);
+        if get(&mark, format!("{SIGS}/{f}.sig")).is_err() { return Ok(None) }
+        get(&to, format!("{HOME}/download/native-v{}/{f}", name(v)))?;
+        if !ok() { let _ = std::fs::remove_dir_all(dir); return Err("받은 파일의 서명이 맞지 않아 지웠습니다".into()) }
     }
-    new(Some(to))
+    Ok(Some(to))
 }
 
 /// 새것으로 바꾼다. 맥은 바꾸고 나서, Windows는 설치 프로그램을 띄우고 나서 돌아온다. 그다음에 이 앱을 끝내야 한다.
@@ -166,11 +172,11 @@ mod tests {
         let r = |tag: &str, files: &[&str], pre: bool| json!({ "tag_name": tag, "draft": false, "prerelease": pre, "assets": files.iter().map(|f| json!({ "name": f, "state": "uploaded" })).collect::<Vec<_>>() });
         let l = json!([
             r("v9.0.0", &["Papertab_9.0.0_x64-setup.exe"], false), r("native-v0.6.0", &["Papertab_0.6.0_mac.dmg"], false), r("native-v0.7.0", &["Papertab_0.7.0_x64-setup.exe"], true),
-            r("native-v0.5.0", &["Papertab_0.5.0_x64-setup.exe", "Papertab_0.5.0_x64-setup.exe.sig"], false), r("native-v0.10.0", &["Papertab_0.10.0_x64-setup.exe"], false), r("native-v../x", &[], false),
+            r("native-v0.5.0", &["Papertab_0.5.0_x64-setup.exe"], false), r("native-v0.10.0", &["Papertab_0.10.0_x64-setup.exe"], false), r("native-v../x", &[], false),
         ]);
-        assert_eq!(newest(&l, [0, 4, 1], &How::Setup), Some(([0, 10, 0], false)));
-        assert_eq!(newest(&json!([l[3]]), [0, 4, 1], &How::Setup), Some(([0, 5, 0], true)));
-        assert_eq!(newest(&l, [0, 4, 1], &How::Swap("/a".into())), Some(([0, 6, 0], false)));
+        assert_eq!(newest(&l, [0, 4, 1], &How::Setup), Some([0, 10, 0]));
+        assert_eq!(newest(&json!([l[3]]), [0, 4, 1], &How::Setup), Some([0, 5, 0]));
+        assert_eq!(newest(&l, [0, 4, 1], &How::Swap("/a".into())), Some([0, 6, 0]));
         assert_eq!(newest(&l, [0, 10, 0], &How::Setup), None);
         assert_eq!(newest(&json!({ "message": "rate limit" }), [0, 4, 1], &How::Setup), None);
         assert!(version(NOW).is_some() && version("1.2").is_none() && version("1.2.3.4").is_none());

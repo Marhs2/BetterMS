@@ -2,6 +2,12 @@
 
 버전마다 달라진 것을 새 버전부터 적습니다. 형식은 [Keep a Changelog](https://keepachangelog.com/ko/1.1.0/)를 따릅니다.
 
+## [0.4.7] - 2026-12-29
+
+### 변경
+- 받는 파일이 간단해집니다. 자동 업데이트에 쓰는 서명 파일(`.sig`)을 다음 버전부터 릴리즈에 올리지 않습니다.
+- 0.4.6 이하에서 이 버전을 건너뛰면 자동으로 바뀌지 않고 받는 곳만 알려 줍니다. 한 번 직접 설치하면 다시 자동으로 바뀝니다.
+
 ## [0.4.6] - 2026-12-29
 
 ### 변경
@@ -113,6 +119,7 @@ WebView2 없이 도는 네이티브 버전의 첫 시험판입니다. 보기만 
 
 - 추가: Word, Excel, PowerPoint, PDF를 한 창에서 탭으로 보기
 
+[0.4.7]: https://github.com/Marhs2/Papertab/compare/native-v0.4.6...native-v0.4.7
 [0.4.6]: https://github.com/Marhs2/Papertab/compare/native-v0.4.5...native-v0.4.6
 [0.4.5]: https://github.com/Marhs2/Papertab/compare/native-v0.4.4...native-v0.4.5
 [0.4.4]: https://github.com/Marhs2/Papertab/compare/native-v0.4.3...native-v0.4.4

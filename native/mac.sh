@@ -63,11 +63,5 @@ codesign --force --sign - "$app"
 codesign --verify --strict "$app"
 ln -s /Applications "$out/dmg/Applications"
 hdiutil create -quiet -volname Papertab -srcfolder "$out/dmg" -format UDZO "$out/Papertab_${v}_mac.dmg"
-# 0.4.5까지의 앱은 옛 이름의 파일에서 BetterMS.app을 꺼낸다. 이 버전만 옛 이름으로도 만들어, 옛 앱이 이것을 거쳐 오게 한다.
-if [ "$v" = 0.4.6 ]; then
-  mv "$app" "$out/dmg/BetterMS.app"
-  hdiutil create -quiet -volname Papertab -srcfolder "$out/dmg" -format UDZO "$out/BetterMS-native_${v}_mac.dmg"
-  mv "$out/dmg/BetterMS.app" "$app"
-fi
 ls -l "$out"/*.dmg
 lipo -info "$app/Contents/MacOS/Papertab"
